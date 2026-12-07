@@ -133,9 +133,14 @@ export async function handleToken(
       "code is invalid, used, or expired",
     );
   }
-  // The code is bound to the client + redirect it was issued to. Compare the
-  // redirect in the serialization `/authorize` stored it in, so a client that
-  // sends the same bare-origin URI at both endpoints matches.
+  // The code is bound to the client + redirect it was issued to. The redirect
+  // is compared after WHATWG normalization at both ends: `/authorize` stored
+  // it serialized, and the request's value is serialized the same way. This
+  // also merges case, default-port, dot-segment and percent-encoding variants
+  // of one URL, a deliberate reading of RFC 6749 §4.1.3's "identical"
+  // (https://www.rfc-editor.org/rfc/rfc6749#section-4.1.3). Do not change it
+  // back to a raw compare: a bare-origin `https://app.example` sent at both
+  // endpoints would then fail against the stored `https://app.example/`.
   if (
     record.clientId !== clientId ||
     record.redirectUri !== serializedUrl(redirectUri)

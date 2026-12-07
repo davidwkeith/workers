@@ -86,11 +86,12 @@ async function dpopProof(
 async function getCode(
   handler: ReturnType<typeof createSolidOidc>,
   challenge: string,
+  redirectUri: string = REDIRECT,
 ): Promise<string> {
   const url = new URL(`${ISSUER}/authorize`);
   url.searchParams.set("response_type", "code");
   url.searchParams.set("client_id", CLIENT_ID);
-  url.searchParams.set("redirect_uri", REDIRECT);
+  url.searchParams.set("redirect_uri", redirectUri);
   url.searchParams.set("scope", "openid webid");
   url.searchParams.set("state", "xyz");
   url.searchParams.set("nonce", "n-1");
@@ -231,18 +232,7 @@ describe("createSolidOidc — authorization-code + PKCE + DPoP flow", () => {
     const bareOrigin = "https://app.example";
     const handler = await makeHandler();
     const { verifier, challenge } = await pkce();
-    const url = new URL(`${ISSUER}/authorize`);
-    url.searchParams.set("response_type", "code");
-    url.searchParams.set("client_id", CLIENT_ID);
-    url.searchParams.set("redirect_uri", bareOrigin);
-    url.searchParams.set("scope", "openid webid");
-    url.searchParams.set("code_challenge", challenge);
-    url.searchParams.set("code_challenge_method", "S256");
-    const authRes = await handler(new Request(url.toString()), testEnv, ctx);
-    expect(authRes.status).toBe(302);
-    const code = new URL(authRes.headers.get("location")!).searchParams.get(
-      "code",
-    )!;
+    const code = await getCode(handler, challenge, bareOrigin);
 
     const { proof } = await dpopProof("POST", `${ISSUER}/token`);
     const res = await handler(
