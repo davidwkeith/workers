@@ -91,7 +91,10 @@ pnpm test        # full vitest suite, Node + workerd projects
    `fix`, `chore`, `docs`, `debug`, `ci`. Scope is the package name minus the `@dwk/` prefix
    (`fix(solid-pod): …`), a comma-separated list for several packages
    (`fix(store,solid-pod): …`), or omitted for a repo-wide change
-   (`chore: …`, `docs: …`).
+   (`chore: …`, `docs: …`). The one scope that is not a package name is
+   `release`, for the version-packages commit that
+   [`RELEASING.md`](./RELEASING.md) tells you to make:
+   `chore(release): version packages`.
 
    ✅ `fix(solid-pod): strip client-forged ldp:contains from container PUT`
    ❌ `Fix solid-pod: strip client-forged ldp:contains from container PUT` — capitalized, and a bare colon instead of a `(scope)`
