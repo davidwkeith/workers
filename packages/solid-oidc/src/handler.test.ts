@@ -225,6 +225,79 @@ describe("createSolidOidc — authorization-code + PKCE + DPoP flow", () => {
     expect(ok).toBe(true);
   });
 
+  it("accepts a bare-origin redirect_uri sent the same way at authorize and token", async () => {
+    // authorize stores the WHATWG serialization (`https://app.example/`); the
+    // token request's identical bare origin must still match it.
+    const bareOrigin = "https://app.example";
+    const handler = await makeHandler();
+    const { verifier, challenge } = await pkce();
+    const url = new URL(`${ISSUER}/authorize`);
+    url.searchParams.set("response_type", "code");
+    url.searchParams.set("client_id", CLIENT_ID);
+    url.searchParams.set("redirect_uri", bareOrigin);
+    url.searchParams.set("scope", "openid webid");
+    url.searchParams.set("code_challenge", challenge);
+    url.searchParams.set("code_challenge_method", "S256");
+    const authRes = await handler(new Request(url.toString()), testEnv, ctx);
+    expect(authRes.status).toBe(302);
+    const code = new URL(authRes.headers.get("location")!).searchParams.get(
+      "code",
+    )!;
+
+    const { proof } = await dpopProof("POST", `${ISSUER}/token`);
+    const res = await handler(
+      new Request(`${ISSUER}/token`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/x-www-form-urlencoded",
+          DPoP: proof,
+        },
+        body: new URLSearchParams({
+          grant_type: "authorization_code",
+          code,
+          redirect_uri: bareOrigin,
+          client_id: CLIENT_ID,
+          code_verifier: verifier,
+        }),
+      }),
+      testEnv,
+      ctx,
+    );
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as { token_type: string }).token_type).toBe(
+      "DPoP",
+    );
+  });
+
+  it("rejects an unparseable redirect_uri at the token endpoint", async () => {
+    const handler = await makeHandler();
+    const { verifier, challenge } = await pkce();
+    const code = await getCode(handler, challenge);
+    const { proof } = await dpopProof("POST", `${ISSUER}/token`);
+    const res = await handler(
+      new Request(`${ISSUER}/token`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/x-www-form-urlencoded",
+          DPoP: proof,
+        },
+        body: new URLSearchParams({
+          grant_type: "authorization_code",
+          code,
+          redirect_uri: "not a url",
+          client_id: CLIENT_ID,
+          code_verifier: verifier,
+        }),
+      }),
+      testEnv,
+      ctx,
+    );
+    expect(res.status).toBe(400);
+    expect(((await res.json()) as { error: string }).error).toBe(
+      "invalid_grant",
+    );
+  });
+
   it("rejects a replayed (already-used) code", async () => {
     const handler = await makeHandler();
     const { verifier, challenge } = await pkce();

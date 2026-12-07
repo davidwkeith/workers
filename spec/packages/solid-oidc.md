@@ -76,7 +76,10 @@ well-known path):
   (must be an absolute URL — a Solid client identifier) or `redirect_uri`
   (absolute http(s)) is a direct `400`, never an open-redirect error sink
   (RFC 6749 §4.1.2.1). The code is bound to its client + redirect and both are
-  re-checked at the token endpoint.
+  re-checked at the token endpoint. The redirect is stored in its WHATWG URL
+  serialization and the token request's `redirect_uri` is serialized the same
+  way before the exact comparison (so `https://app.example` matches
+  `https://app.example/`); a value that does not parse never matches.
 - The **ID token** carries `webid`/`sub` and echoes the request `nonce`.
 
 ## Deferred (follow-up increments)

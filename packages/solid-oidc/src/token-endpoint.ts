@@ -27,6 +27,19 @@ import { mintAccessToken, mintIdToken } from "./token.js";
 const MAX_TOKEN_BODY_BYTES = 8 * 1024;
 
 /**
+ * The WHATWG serialization of `value`, the form `/authorize` stores the
+ * code's `redirect_uri` in (so `https://app.example` is `https://app.example/`).
+ * `null` when it does not parse, so an unparseable value never matches.
+ */
+function serializedUrl(value: string): string | null {
+  try {
+    return new URL(value).toString();
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Emit a structured event on both the logger and metrics seams, which share
  * one vocabulary — the same dotted event name goes to each so a log line and
  * its counter line up. Only security-relevant rejections call this.
@@ -120,8 +133,13 @@ export async function handleToken(
       "code is invalid, used, or expired",
     );
   }
-  // The code is bound to the client + redirect it was issued to.
-  if (record.clientId !== clientId || record.redirectUri !== redirectUri) {
+  // The code is bound to the client + redirect it was issued to. Compare the
+  // redirect in the serialization `/authorize` stored it in, so a client that
+  // sends the same bare-origin URI at both endpoints matches.
+  if (
+    record.clientId !== clientId ||
+    record.redirectUri !== serializedUrl(redirectUri)
+  ) {
     emit(config, SolidOidcLogEvent.InvalidGrant, {
       reason: "client_or_redirect_mismatch",
     });
