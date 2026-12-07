@@ -50,6 +50,8 @@ export function writeTurtle(
       prefixes: options?.prefixes,
     });
     writer.addQuads(quads);
-    writer.end((error, result) => (error ? reject(error) : resolve(result)));
+    writer.end((error, result) =>
+      error ? reject(error) : resolve(result ?? ""),
+    );
   });
 }
