@@ -1,6 +1,8 @@
 <!--
 PR title must be Conventional Commits style: type(scope): subject
-(lowercase type, scope = package name minus "@dwk/", no capitalized subject).
+(lowercase type, scope = package name minus "@dwk/", no capitalized subject;
+the one non-package scope is "release", for the release commits in
+RELEASING.md, e.g. chore(release): version packages).
 This repo squash-merges, so the PR title becomes the permanent git log entry.
   Correct:   fix(solid-pod): strip client-forged ldp:contains from container PUT
   Incorrect: Fix solid-pod: strip client-forged ldp:contains from container PUT
