@@ -1,5 +1,11 @@
 # @dwk/vc
 
+## 1.0.0-beta.4
+
+### Minor Changes
+
+- e92aa5b: Publish the Data Integrity proof pipeline as the `@dwk/vc/data-integrity` subpath export (`importSigner`, `addProof`, `verifyProof`, `encodeEd25519Multikey`, `decodeMultikey`), so consumers that only need proofs avoid the credential and `did:web` endpoint code.
+
 ## 1.0.0-beta.3
 
 ### Patch Changes
