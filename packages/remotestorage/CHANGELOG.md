@@ -1,5 +1,11 @@
 # @dwk/remotestorage
 
+## 1.0.0-beta.4
+
+### Patch Changes
+
+- @dwk/store@1.0.0-beta.2
+
 ## 1.0.0-beta.3
 
 ### Patch Changes

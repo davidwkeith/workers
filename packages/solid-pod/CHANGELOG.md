@@ -1,5 +1,15 @@
 # @dwk/solid-pod
 
+## 1.0.0-beta.5
+
+### Patch Changes
+
+- Updated dependencies [6b731dc]
+  - @dwk/rdf@1.0.0-beta.2
+  - @dwk/ldn@1.0.0-beta.2
+  - @dwk/store@1.0.0-beta.2
+  - @dwk/wac@1.0.0-beta.2
+
 ## 1.0.0-beta.4
 
 ### Patch Changes

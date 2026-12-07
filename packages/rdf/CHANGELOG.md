@@ -1,5 +1,11 @@
 # @dwk/rdf
 
+## 1.0.0-beta.2
+
+### Patch Changes
+
+- 6b731dc: `writeTurtle` resolves an empty string, not `undefined`, when n3's writer yields no result (typed as possible by `@types/n3` 1.26.6).
+
 ## 1.0.0-beta.1
 
 ### Major Changes
