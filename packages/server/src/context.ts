@@ -93,4 +93,16 @@ export class HostExecutionContext implements ExecutionContext {
   abort(_reason?: unknown): void {
     throw new Error("abort is not supported on the @dwk/server Node host");
   }
+
+  /**
+   * Cloudflare's virtual-host mapping for a `Fetcher` (added to
+   * `ExecutionContext` in `@cloudflare/workers-types` 5.20261201). The Node
+   * host has no service bindings to map, so, like `abort`, calling it throws
+   * rather than silently doing nothing.
+   */
+  mapVirtualHost(_fetcher: Fetcher, _port: number): string {
+    throw new Error(
+      "mapVirtualHost is not supported on the @dwk/server Node host",
+    );
+  }
 }
