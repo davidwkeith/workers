@@ -76,7 +76,14 @@ well-known path):
   (must be an absolute URL — a Solid client identifier) or `redirect_uri`
   (absolute http(s)) is a direct `400`, never an open-redirect error sink
   (RFC 6749 §4.1.2.1). The code is bound to its client + redirect and both are
-  re-checked at the token endpoint.
+  re-checked at the token endpoint. The redirect is compared after WHATWG URL
+  normalization at both ends: `/authorize` stores its serialization and the
+  token request's `redirect_uri` is serialized the same way before the exact
+  comparison. So `https://app.example` matches `https://app.example/`, and
+  case, default-port, dot-segment and percent-encoding variants of one URL also
+  match (a deliberate reading of
+  [RFC 6749 §4.1.3](https://www.rfc-editor.org/rfc/rfc6749#section-4.1.3)'s
+  "identical"). A value that does not parse never matches.
 - The **ID token** carries `webid`/`sub` and echoes the request `nonce`.
 
 ## Deferred (follow-up increments)
