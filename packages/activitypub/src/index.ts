@@ -36,6 +36,12 @@ export {
   type ActivitypubMcpToolsConfig,
 } from "./mcp-tools.js";
 export {
+  listInteractions,
+  type Interaction,
+  type InteractionAuthor,
+  type ListInteractionsOptions,
+} from "./interactions.js";
+export {
   createActivitypubMastodonApi,
   type ActivitypubMastodonApiOptions,
 } from "./mastodon-api.js";

@@ -1,0 +1,276 @@
+import { env, runInDurableObject } from "cloudflare:test";
+import { beforeAll, describe, expect, it } from "vitest";
+
+import { forwardedConfig } from "./handler.js";
+import { createActivityPub, listInteractions } from "./index.js";
+import {
+  INTERNAL_HEADERS,
+  resolveConfig,
+  type ActivityPubConfig,
+  type ActivityPubEnv,
+  type ResolvedConfig,
+} from "./config.js";
+
+/**
+ * The backfeed seam: replies, likes and boosts of the actor's own posts,
+ * withdrawn when the peer undoes or deletes them.
+ */
+
+const testEnv = env as unknown as ActivityPubEnv;
+const ctx = {} as ExecutionContext;
+const BASE = "https://social.example";
+const ALICE = "https://remote.example/users/alice";
+const BOB = "https://other.example/users/bob";
+
+let publicKeyPem: string;
+beforeAll(async () => {
+  const pair = (await crypto.subtle.generateKey(
+    {
+      name: "RSASSA-PKCS1-v1_5",
+      modulusLength: 2048,
+      publicExponent: new Uint8Array([1, 0, 1]),
+      hash: "SHA-256",
+    },
+    true,
+    ["sign", "verify"],
+  )) as CryptoKeyPair;
+  const spki = (await crypto.subtle.exportKey(
+    "spki",
+    pair.publicKey,
+  )) as ArrayBuffer;
+  const b64 = btoa(String.fromCharCode(...new Uint8Array(spki)));
+  publicKeyPem = `-----BEGIN PUBLIC KEY-----\n${b64.match(/.{1,64}/g)!.join("\n")}\n-----END PUBLIC KEY-----\n`;
+});
+
+function setup() {
+  const raw: ActivityPubConfig = {
+    baseUrl: BASE,
+    actor: { username: `int-${crypto.randomUUID().slice(0, 8)}` },
+    publicKeyPem,
+    publishToken: "s3cret",
+  };
+  const config = resolveConfig(raw);
+  const handler = createActivityPub(raw);
+  const stub = testEnv.ACTOR.get(testEnv.ACTOR.idFromName(config.iris.id));
+  return { config, handler, stub };
+}
+
+async function publish(
+  handler: ReturnType<typeof createActivityPub>,
+  config: ResolvedConfig,
+  body: Record<string, unknown>,
+) {
+  const res = await handler(
+    new Request(`${config.iris.id}/publish?skipDelivery=1`, {
+      method: "POST",
+      headers: {
+        authorization: "Bearer s3cret",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify(body),
+    }),
+    testEnv,
+    ctx,
+  );
+  return (await res.json()) as { id: string; object: { id: string } };
+}
+
+/** Deliver an activity to the inbox as if its HTTP signature verified as `signer`. */
+async function deliver(
+  stub: DurableObjectStub,
+  config: ResolvedConfig,
+  activity: Record<string, unknown>,
+  signer = activity.actor as string,
+) {
+  const res = await stub.fetch(
+    new Request(config.iris.inbox, {
+      method: "POST",
+      headers: {
+        "content-type": "application/activity+json",
+        [INTERNAL_HEADERS.config]: JSON.stringify(forwardedConfig(config)),
+        [INTERNAL_HEADERS.signedActor]: signer,
+      },
+      body: JSON.stringify(activity),
+    }),
+  );
+  expect(res.status).toBeLessThan(300);
+}
+
+describe("listInteractions", () => {
+  it("returns replies, likes and boosts of the actor's own posts, with cached authors", async () => {
+    const { config, handler, stub } = setup();
+    const post = await publish(handler, config, {
+      kind: "note",
+      content: "hi",
+      url: "https://blog.example/p/1",
+    });
+    await runInDurableObject(stub, (_i, state) => {
+      state.storage.sql.exec(
+        `INSERT INTO actor_cache (actor, json, fetched_at) VALUES (?, ?, ?)`,
+        ALICE,
+        JSON.stringify({
+          id: ALICE,
+          name: "Alice",
+          url: "https://remote.example/@alice",
+          icon: { type: "Image", url: "https://remote.example/a.png" },
+        }),
+        Date.now(),
+      );
+    });
+    await deliver(stub, config, {
+      id: "https://remote.example/activities/r1",
+      type: "Create",
+      actor: ALICE,
+      object: {
+        id: "https://remote.example/notes/r1",
+        type: "Note",
+        attributedTo: ALICE,
+        inReplyTo: post.object.id,
+        content: "<p>Nice!</p>",
+        url: "https://remote.example/@alice/r1",
+        published: "2026-12-01T00:00:00Z",
+      },
+    });
+    await deliver(stub, config, {
+      id: "https://other.example/likes/1",
+      type: "Like",
+      actor: BOB,
+      object: post.object.id,
+    });
+    await deliver(stub, config, {
+      id: "https://other.example/boosts/1",
+      type: "Announce",
+      actor: BOB,
+      object: post.object.id,
+    });
+    // Not about our posts: ignored.
+    await deliver(stub, config, {
+      id: "https://other.example/likes/2",
+      type: "Like",
+      actor: BOB,
+      object: "https://elsewhere.example/n/1",
+    });
+    await deliver(stub, config, {
+      id: "https://remote.example/activities/r2",
+      type: "Create",
+      actor: ALICE,
+      object: {
+        id: "https://remote.example/notes/r2",
+        type: "Note",
+        attributedTo: ALICE,
+        content: "unrelated",
+      },
+    });
+
+    const items = await listInteractions({ config, actor: testEnv.ACTOR });
+    expect(items).toHaveLength(3);
+    expect(items.find((i) => i.type === "reply")).toEqual({
+      id: "https://remote.example/activities/r1",
+      type: "reply",
+      object: post.object.id,
+      objectUrl: "https://blog.example/p/1",
+      actor: {
+        id: ALICE,
+        name: "Alice",
+        url: "https://remote.example/@alice",
+        icon: "https://remote.example/a.png",
+      },
+      url: "https://remote.example/@alice/r1",
+      content: "<p>Nice!</p>",
+      published: "2026-12-01T00:00:00Z",
+    });
+    expect(items.find((i) => i.type === "like")).toMatchObject({
+      id: "https://other.example/likes/1",
+      object: post.object.id,
+      actor: { id: BOB },
+      url: "https://other.example/likes/1",
+    });
+    expect(items.find((i) => i.type === "repost")).toMatchObject({
+      id: "https://other.example/boosts/1",
+    });
+  });
+
+  it("drops undone likes and boosts and deleted replies, but only for their own actor", async () => {
+    const { config, handler, stub } = setup();
+    const post = await publish(handler, config, {
+      kind: "note",
+      content: "hi",
+    });
+    const reply = {
+      id: "https://remote.example/activities/r1",
+      type: "Create",
+      actor: ALICE,
+      object: {
+        id: "https://remote.example/notes/r1",
+        type: "Note",
+        attributedTo: ALICE,
+        inReplyTo: post.object.id,
+        content: "x",
+      },
+    };
+    await deliver(stub, config, reply);
+    await deliver(stub, config, {
+      id: "https://other.example/likes/1",
+      type: "Like",
+      actor: BOB,
+      object: post.object.id,
+    });
+    await deliver(stub, config, {
+      id: "https://other.example/boosts/1",
+      type: "Announce",
+      actor: BOB,
+      object: post.object.id,
+    });
+
+    // Someone else can't withdraw them.
+    await deliver(stub, config, {
+      id: "https://evil.example/u1",
+      type: "Undo",
+      actor: "https://evil.example/u",
+      object: "https://other.example/boosts/1",
+    });
+    await deliver(stub, config, {
+      id: "https://evil.example/d1",
+      type: "Delete",
+      actor: "https://evil.example/u",
+      object: "https://remote.example/notes/r1",
+    });
+    expect(
+      await listInteractions({ config, actor: testEnv.ACTOR }),
+    ).toHaveLength(3);
+
+    await deliver(stub, config, {
+      id: "https://other.example/u1",
+      type: "Undo",
+      actor: BOB,
+      object: { id: "https://other.example/boosts/1", type: "Announce" },
+    });
+    await deliver(stub, config, {
+      id: "https://other.example/u2",
+      type: "Undo",
+      actor: BOB,
+      object: "https://other.example/likes/1",
+    });
+    await deliver(stub, config, {
+      id: "https://remote.example/d1",
+      type: "Delete",
+      actor: ALICE,
+      object: { id: "https://remote.example/notes/r1", type: "Tombstone" },
+    });
+    expect(await listInteractions({ config, actor: testEnv.ACTOR })).toEqual(
+      [],
+    );
+  });
+
+  it("is not served to an outside request", async () => {
+    const { config, stub } = setup();
+    const res = await stub.fetch(
+      new Request(`${config.iris.id}/__interactions`, {
+        headers: {
+          [INTERNAL_HEADERS.config]: JSON.stringify(forwardedConfig(config)),
+        },
+      }),
+    );
+    expect(res.status).toBe(404);
+  });
+});
