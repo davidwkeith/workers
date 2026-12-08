@@ -331,9 +331,9 @@ password]` message and every test fails/aborts immediately** — the minted
   secret happens to start with `-` (a plausible outcome of the base64url
   alphabet), and litmus's C-style `getopt` argument parser reads it as an
   unrecognized option flag rather than the positional password argument.
-  Mint a fresh credential (Step 1) and retry; there's no way to force a
-  specific character, so this is just bad luck on the random draw, not a
-  bug in `@dwk/webdav`.
+  `run-suite.mjs` now passes `--` before the URL, so this only happens when
+  you call `litmus` directly: put `--` before the URL yourself, or mint a
+  fresh credential (Step 1). It is not a bug in `@dwk/webdav`.
 - **`begin` fails with `Could not create new collection '/dav/litmus/':
 405 Method Not Allowed` even though nothing looks wrong** — `begin` DELETEs
   the leftover `/dav/litmus/` (ignoring the status) before its `MKCOL`, and

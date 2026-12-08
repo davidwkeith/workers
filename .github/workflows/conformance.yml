@@ -246,38 +246,28 @@ jobs:
               exit 0
               ;;
           esac
-          # litmus reads a password that starts with "-" as a flag, so mint
-          # again (and revoke the unusable one) until it does not.
-          for _ in 1 2 3 4 5; do
-            expires=$(( ($(date +%s) + 3600) * 1000 ))
-            minted=$(curl -fsS -X POST "$origin/dav-credentials" \
-              -H "Authorization: Bearer $ADMIN_TOKEN" \
-              -H "Content-Type: application/json" \
-              -d "{\"label\":\"litmus-ci-$GITHUB_RUN_ID\",\"scope\":{\"modes\":[\"read\",\"write\"]},\"expiresAt\":$expires}")
-            id=$(jq -r .credentialId <<<"$minted")
-            username=$(jq -r .username <<<"$minted")
-            secret=$(jq -r .secret <<<"$minted")
-            echo "::add-mask::$secret"
-            case "$secret" in
-              -*)
-                curl -fsS -X DELETE "$origin/dav-credentials?id=$id" \
-                  -H "Authorization: Bearer $ADMIN_TOKEN"
-                ;;
-              *)
-                echo "id=$id" >> "$GITHUB_OUTPUT"
-                echo "username=$username" >> "$GITHUB_OUTPUT"
-                echo "password=$secret" >> "$GITHUB_OUTPUT"
-                # The pod is created on first write: PROPFIND on an empty
-                # pod 404s, even for the owner.
-                curl -fsS -o /dev/null -X PUT "$origin/dav/seed.txt" \
-                  -u "$username:$secret" -H "Content-Type: text/plain" -d seed
-                echo "Minted app password $id (expires in 1 h) and seeded the pod."
-                exit 0
-                ;;
-            esac
-          done
-          echo "::error::Five minted passwords in a row started with '-'."
-          exit 1
+          expires=$(( ($(date +%s) + 3600) * 1000 ))
+          minted=$(curl -fsS -X POST "$origin/dav-credentials" \
+            -H "Authorization: Bearer $ADMIN_TOKEN" \
+            -H "Content-Type: application/json" \
+            -d "{\"label\":\"litmus-ci-$GITHUB_RUN_ID\",\"scope\":{\"modes\":[\"read\",\"write\"]},\"expiresAt\":$expires}")
+          # -e: a missing field fails here, not later as a confusing
+          # "rejected Basic challenge" with the literal password "null".
+          if ! id=$(jq -er .credentialId <<<"$minted") ||
+             ! username=$(jq -er .username <<<"$minted") ||
+             ! secret=$(jq -er .secret <<<"$minted"); then
+            echo "::error::Unexpected /dav-credentials response (no credentialId/username/secret)."
+            exit 1
+          fi
+          echo "::add-mask::$secret"
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+          echo "username=$username" >> "$GITHUB_OUTPUT"
+          echo "password=$secret" >> "$GITHUB_OUTPUT"
+          # The pod is created on first write: PROPFIND on an empty pod 404s,
+          # even for the owner.
+          curl -fsS -o /dev/null -X PUT "$origin/dav/seed.txt" \
+            -u "$username:$secret" -H "Content-Type: text/plain" -d seed
+          echo "Minted app password $id (expires in 1 h) and seeded the pod."
       - name: Run hosted conformance suite
         env:
           # The weekly schedule carries no `inputs` (those only exist for
