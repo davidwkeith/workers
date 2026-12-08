@@ -65,6 +65,19 @@ import {
 } from "./integrity.js";
 import type { ActivityPubEnv } from "./config.js";
 
+/**
+ * The tables whose `next_at` the actor alarm is armed from (`#armAlarm`). Add a
+ * new queue here, not in the query: the test teardown
+ * (`test/clear-alarms.ts`, #604) empties this same list.
+ */
+export const ALARM_QUEUES = [
+  "delivery",
+  "pending_accept",
+  "verify_queue",
+  "actor_profile_queue",
+  "report_prune",
+] as const;
+
 /** How long a seen activity `id` is remembered for dedup (7 days). */
 const SEEN_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 /**
@@ -4536,17 +4549,9 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       .exec<{
         next_at: number | null;
       }>(
-        `SELECT MIN(next_at) AS next_at FROM (
-           SELECT next_at FROM delivery
-           UNION ALL
-           SELECT next_at FROM pending_accept
-           UNION ALL
-           SELECT next_at FROM verify_queue
-           UNION ALL
-           SELECT next_at FROM actor_profile_queue
-           UNION ALL
-           SELECT next_at FROM report_prune
-         )`,
+        `SELECT MIN(next_at) AS next_at FROM (${ALARM_QUEUES.map(
+          (table) => `SELECT next_at FROM ${table}`,
+        ).join(" UNION ALL ")})`,
       )
       .one().next_at;
     if (next === null) return;
