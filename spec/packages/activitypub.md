@@ -72,6 +72,22 @@ large media; bodies **MUST** stream and **MUST NOT** be buffered in the DO.
   value must not carry credentials; config resolution checks all three.
   Every entry is federated, though Mastodon shows only the first four by
   default. Omitted entirely when unset.
+- **Backfeed seam.** `listInteractions({ config, actor })` returns the
+  replies, likes (and emoji reactions) and boosts that currently stand on the
+  actor's own public posts, newest first (at most 1000; default 500): inbox
+  rows whose object, or whose reply target, is a `Create`d object in the
+  outbox. Each carries the actor's object and its `url`, the remote author
+  (name, url and icon from the actor cache when fetched), a link to the
+  interaction, and, for a reply, its raw HTML (untrusted: the consumer
+  sanitizes it). Read through an internal-only DO route (`__interactions`)
+  with no public equivalent. It is a snapshot: an `Undo` of a `Like`,
+  `EmojiReact` or `Announce`, and a `Delete` of a post, remove the stored row
+  when they come from the same actor that sent it, so a consumer reconciles
+  rather than appends. A reply shows its author's latest `Update`; posts the
+  owner has deleted drop out; relayed rows still `pending` verification (§2.2)
+  are left out, because the consumer publishes what it gets. Each inbox row's
+  interaction target is stored in an indexed `target` column, so the read is an
+  index seek per own post, not an inbox scan (the #501 rationale).
 - Optionally serve and advertise an instance-level **shared inbox** at
   `${baseUrl}/inbox` (§4.1 / §7.1.3) via `endpoints.sharedInbox`, so large peers
   can batch-deliver. Enabled by default; the single actor is the only recipient,
