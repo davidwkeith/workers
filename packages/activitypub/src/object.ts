@@ -103,10 +103,6 @@ const RELAYED_ACTIVITY_TYPES = [
   "Like",
   "Dislike",
 ];
-/**
- * Inbound activity types that count as a favourite and that an `Undo` from
- * the same actor retracts: a `Like` and a Pleroma/Akkoma `EmojiReact`.
- */
 /** An AS2 `url`/`icon` value as one http(s) href: a string, a `Link`, or the first of a list. */
 function linkHref(value: JsonValue | undefined): string | undefined {
   const first = Array.isArray(value) ? value[0] : value;
@@ -121,6 +117,29 @@ function linkHref(value: JsonValue | undefined): string | undefined {
     : undefined;
 }
 
+/**
+ * What an inbound activity interacts with, for the inbox `target` column:
+ * the object of a reaction or boost, or the post a `Create` replies to.
+ */
+function interactionTarget(activity: ActivityObject): string | undefined {
+  if (
+    typeof activity.type === "string" &&
+    UNDOABLE_TYPES.includes(activity.type)
+  ) {
+    return objectId(activity.object as JsonValue);
+  }
+  if (activity.type !== "Create") return undefined;
+  const object = activity.object;
+  if (!object || typeof object !== "object" || Array.isArray(object)) {
+    return undefined;
+  }
+  return objectId((object as Record<string, JsonValue>).inReplyTo);
+}
+
+/**
+ * Inbound activity types that count as a favourite and that an `Undo` from
+ * the same actor retracts: a `Like` and a Pleroma/Akkoma `EmojiReact`.
+ */
 const REACTION_TYPES: readonly string[] = ["Like", "EmojiReact"];
 /** Inbound activities an `Undo` from their own actor withdraws: reactions and boosts. */
 const UNDOABLE_TYPES: readonly string[] = [...REACTION_TYPES, "Announce"];
@@ -447,6 +466,27 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       `CREATE INDEX IF NOT EXISTS idx_inbox_removed_seq
          ON inbox (removed_at, seq)`,
     );
+    // What an interaction is about (`#listInteractions`, the backfeed): the
+    // object a `Like`/`EmojiReact`/`Announce` names, or the post a `Create`
+    // replies to. A column, not a JSON expression, so the lookup per own post
+    // is an index seek however large peers grow the inbox (#501). Filled by
+    // `#storeInbox`; rows predating it are backfilled once, when it is added.
+    if (this.#ensureColumn("inbox", "target", "TEXT")) {
+      this.#sql.exec(
+        `UPDATE inbox SET target = CASE
+           WHEN COALESCE(type, json_extract(json, '$.type'))
+                IN ('Like', 'EmojiReact', 'Announce')
+             THEN COALESCE(json_extract(json, '$.object.id'),
+                           json_extract(json, '$.object'))
+           WHEN COALESCE(type, json_extract(json, '$.type')) = 'Create'
+             THEN COALESCE(json_extract(json, '$.object.inReplyTo.id'),
+                           json_extract(json, '$.object.inReplyTo'))
+         END`,
+      );
+    }
+    this.#sql.exec(
+      `CREATE INDEX IF NOT EXISTS idx_inbox_target_seq ON inbox (target, seq)`,
+    );
     this.#ensureColumn("followers", "shared_inbox", "TEXT");
     // The rejected `Follow`'s own IRI, for owner follower-control (#447).
     this.#ensureColumn("followers", "follow_id", "TEXT");
@@ -567,6 +607,12 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     // depth): even if a future front-door route forwarded this path, the DO
     // refuses it — `404`, as if the route did not exist — without the marker
     // the trusted MCP/syndication callers set.
+    if (path === `${pathOf(iris.id)}/__inbox`) {
+      if (request.headers.get(INTERNAL_HEADERS.internal) !== "1") {
+        return text(404, "not found");
+      }
+      return this.#listInbox(request);
+    }
     // Owner-only snapshot of the interactions on the owner's own posts
     // (internal, like `__inbox`): backs `listInteractions` (backfeed).
     if (path === `${pathOf(iris.id)}/__interactions`) {
@@ -574,12 +620,6 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         return text(404, "not found");
       }
       return this.#listInteractions(request);
-    }
-    if (path === `${pathOf(iris.id)}/__inbox`) {
-      if (request.headers.get(INTERNAL_HEADERS.internal) !== "1") {
-        return text(404, "not found");
-      }
-      return this.#listInbox(request);
     }
     // Owner-only typed following listing (internal, like `__inbox`): accepted
     // follows with their resolved actor_type, for the community syndication
@@ -970,16 +1010,19 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     await this.#armAlarm();
   }
 
-  /** Handle `Undo` of a `Follow` (unfollow); other undos are ignored. */
+  /**
+   * Handle an `Undo`: of a `Follow` (unfollow), or of a reaction or boost
+   * (see `#undoReaction`); other undos are ignored.
+   */
   #onUndo(activity: ActivityObject): void {
     // Only an embedded `Follow` object is an unfollow. A bare string `object`
     // is an activity IRI this handler does not resolve, so treating it as a
     // `Follow` would let an `Undo Like`/`Undo Announce` carrying a string id
     // silently drop a follower. Require the typed form.
     const undone = objectType(activity.object);
-    // A bare IRI (or an untyped object) may name a reaction: that path only
-    // ever deletes the undoer's own `Like`/`EmojiReact` rows, never a
-    // follower, so it is safe to try where the `Follow` path above is not.
+    // A bare IRI (or an untyped object) may name a reaction or boost: that
+    // path only ever deletes the undoer's own `Like`/`EmojiReact`/`Announce`
+    // rows, never a follower, so it is safe to try where the `Follow` path above is not.
     if (undone === undefined || UNDOABLE_TYPES.includes(undone)) {
       this.#undoReaction(activity);
       return;
@@ -992,11 +1035,11 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
 
   /**
    * Handle an `Undo` of a `Like`, `EmojiReact` or `Announce`: delete the
-   * stored reaction or boost so it stops counting (and stops being backfed). The undone activity is named by id
-   * (a bare IRI or an embedded object's `id`), and only a row of a reaction
-   * type whose `actor` is the `Undo`'s actor (already bound to the HTTP signer)
-   * is deleted, so nobody can retract someone else's reaction. An unknown id is
-   * a no-op.
+   * stored reaction or boost so it stops counting (and stops being
+   * backfed). The undone activity is named by id (a bare IRI or an embedded
+   * object's `id`), and only a row of an undoable type whose `actor` is the
+   * `Undo`'s actor (already bound to the HTTP signer) is deleted, so nobody
+   * can retract someone else's reaction or boost. An unknown id is a no-op.
    */
   #undoReaction(activity: ActivityObject): void {
     const undoer = actorIri(activity.actor);
@@ -1423,8 +1466,8 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     const type = typeof activity.type === "string" ? activity.type : null;
     this.#sql.exec(
       `INSERT OR IGNORE INTO inbox
-         (id, json, received_at, object_type, audience, relayed_by, verify_state, type)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+         (id, json, received_at, object_type, audience, relayed_by, verify_state, type, target)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       id,
       JSON.stringify(activity),
       Date.now(),
@@ -1433,6 +1476,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       relay?.relayedBy ?? null,
       relay?.verifyState ?? null,
       type,
+      interactionTarget(activity) ?? null,
     );
     const actor = actorIri(activity.actor);
     if (actor && isSafeTarget(actor)) this.#queueActorProfile(actor);
@@ -2657,11 +2701,6 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
   }
 
   /**
-   * List accepted `following` rows with their typing columns for the
-   * internal `__following` route. Flat JSON (not an AS2 collection) — the
-   * only reader is the composing Worker's own trusted call.
-   */
-  /**
    * The replies, likes (and emoji reactions) and boosts that currently stand
    * on this actor's own public posts, newest first: inbox rows whose object,
    * or whose reply target, is one of the outbox's `Create`d objects. Undone
@@ -2685,23 +2724,44 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         ourl: string | null;
       }>(
         `WITH own AS (
-           SELECT id AS aid, json_extract(json, '$.object.id') AS oid,
-                  json_extract(json, '$.object.url') AS ourl
-             FROM outbox
-            WHERE json_extract(json, '$.type') = 'Create'
-              AND json_extract(json, '$.object.id') IS NOT NULL
-              AND COALESCE(restricted, 0) = 0
+           SELECT o.id AS aid, json_extract(o.json, '$.object.id') AS oid,
+                  json_extract(o.json, '$.object.url') AS ourl
+             FROM outbox o
+            WHERE json_extract(o.json, '$.type') = 'Create'
+              AND json_extract(o.json, '$.object.id') IS NOT NULL
+              AND COALESCE(o.restricted, 0) = 0
+              -- A post the owner has since deleted no longer counts.
+              AND NOT EXISTS (
+                SELECT 1 FROM outbox d
+                 WHERE json_extract(d.json, '$.type') = 'Delete'
+                   AND json_extract(d.json, '$.object')
+                       = json_extract(o.json, '$.object.id'))
+              AND NOT EXISTS (
+                SELECT 1 FROM outbox d
+                 WHERE json_extract(d.json, '$.object.id')
+                       = json_extract(o.json, '$.object.id')
+                   AND json_extract(d.json, '$.type') = 'Delete')
+         ),
+         -- CROSS JOIN pins own (the owner's posts) as the outer loop, so
+         -- each post is one seek on idx_inbox_target_seq, never an inbox scan.
+         hits AS (
+           SELECT i.seq, i.json, i.received_at, i.verify_state, i.removed_at,
+                  own.oid, own.ourl
+             FROM own CROSS JOIN inbox i
+            WHERE i.target = own.oid
+           UNION ALL
+           SELECT i.seq, i.json, i.received_at, i.verify_state, i.removed_at,
+                  own.oid, own.ourl
+             FROM own CROSS JOIN inbox i
+            WHERE i.target = own.aid AND own.aid <> own.oid
          )
-         SELECT i.json, i.received_at, own.oid, own.ourl
-           FROM inbox i JOIN own ON
-             (COALESCE(i.type, json_extract(i.json, '$.type')) IN ('Like', 'EmojiReact', 'Announce')
-               AND COALESCE(json_extract(i.json, '$.object.id'), json_extract(i.json, '$.object'))
-                   IN (own.oid, own.aid))
-             OR (COALESCE(i.type, json_extract(i.json, '$.type')) = 'Create'
-               AND COALESCE(json_extract(i.json, '$.object.inReplyTo.id'),
-                            json_extract(i.json, '$.object.inReplyTo')) = own.oid)
-          WHERE i.verify_state IS NOT 'failed' AND i.removed_at IS NULL
-          ORDER BY i.seq DESC
+         SELECT json, received_at, oid, ourl FROM hits
+          -- Only directly signed or verified rows: a group-relayed activity
+          -- stays 'pending' until its origin is verified (§2.2), and the
+          -- consumer publishes what this returns.
+          WHERE (verify_state IS NULL OR verify_state = 'verified')
+            AND removed_at IS NULL
+          ORDER BY seq DESC
           LIMIT ?`,
         limit,
       )
@@ -2717,12 +2777,16 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
           : activity.type === "Announce"
             ? "repost"
             : "like";
-      const object =
+      let object =
         activity.object &&
         typeof activity.object === "object" &&
         !Array.isArray(activity.object)
           ? (activity.object as Record<string, JsonValue>)
           : undefined;
+      // An edited reply: overlay its author's latest `Update`.
+      if (kind === "reply" && typeof object?.id === "string") {
+        object = { ...object, ...this.#latestUpdate(object.id, actor) };
+      }
       const published =
         (kind === "reply" &&
           typeof object?.published === "string" &&
@@ -2748,6 +2812,35 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       return [item];
     });
     return json(200, { items } as JsonValue);
+  }
+
+  /**
+   * The fields of the latest `Update` an actor sent for one of its own objects
+   * (verified or directly signed), or nothing when it was never edited.
+   */
+  #latestUpdate(
+    objectIri: string,
+    actor: string,
+  ): Record<string, JsonValue> | undefined {
+    const row = this.#sql
+      .exec<{ json: string }>(
+        `SELECT json FROM inbox
+          WHERE json_extract(json, '$.object.id') = ?
+            AND COALESCE(type, json_extract(json, '$.type')) = 'Update'
+            AND COALESCE(json_extract(json, '$.actor.id'),
+                         json_extract(json, '$.actor')) = ?
+            AND (verify_state IS NULL OR verify_state = 'verified')
+            AND removed_at IS NULL
+          ORDER BY seq DESC LIMIT 1`,
+        objectIri,
+        actor,
+      )
+      .toArray()[0];
+    if (!row) return undefined;
+    const fields = (JSON.parse(row.json) as Record<string, JsonValue>).object;
+    return fields && typeof fields === "object" && !Array.isArray(fields)
+      ? (fields as Record<string, JsonValue>)
+      : undefined;
   }
 
   /** An interaction's author, from the actor cache when it has the profile. */
@@ -2776,6 +2869,11 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     return author;
   }
 
+  /**
+   * List accepted `following` rows with their typing columns for the
+   * internal `__following` route. Flat JSON (not an AS2 collection) — the
+   * only reader is the composing Worker's own trusted call.
+   */
   #listFollowing(request: Request): Response {
     const url = new URL(request.url);
     const type = url.searchParams.get("type");

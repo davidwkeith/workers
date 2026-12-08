@@ -262,6 +262,106 @@ describe("listInteractions", () => {
     );
   });
 
+  it("leaves out relayed rows still pending verification", async () => {
+    const { config, handler, stub } = setup();
+    const post = await publish(handler, config, {
+      kind: "note",
+      content: "hi",
+    });
+    await deliver(stub, config, {
+      id: "https://remote.example/activities/forged",
+      type: "Create",
+      actor: ALICE,
+      object: {
+        id: "https://remote.example/notes/forged",
+        type: "Note",
+        attributedTo: ALICE,
+        inReplyTo: post.object.id,
+        content: "forged",
+      },
+    });
+    await runInDurableObject(stub, (_i, state) => {
+      state.storage.sql.exec(
+        `UPDATE inbox SET verify_state = 'pending' WHERE id = ?`,
+        "https://remote.example/activities/forged",
+      );
+    });
+    expect(await listInteractions({ config, actor: testEnv.ACTOR })).toEqual(
+      [],
+    );
+    await runInDurableObject(stub, (_i, state) => {
+      state.storage.sql.exec(
+        `UPDATE inbox SET verify_state = 'verified' WHERE id = ?`,
+        "https://remote.example/activities/forged",
+      );
+    });
+    expect(
+      await listInteractions({ config, actor: testEnv.ACTOR }),
+    ).toHaveLength(1);
+  });
+
+  it("drops interactions on a post the owner deleted", async () => {
+    const { config, handler, stub } = setup();
+    const post = await publish(handler, config, {
+      kind: "note",
+      content: "hi",
+    });
+    await deliver(stub, config, {
+      id: "https://other.example/likes/1",
+      type: "Like",
+      actor: BOB,
+      object: post.object.id,
+    });
+    expect(
+      await listInteractions({ config, actor: testEnv.ACTOR }),
+    ).toHaveLength(1);
+    const res = await handler(
+      new Request(config.iris.outbox, {
+        method: "POST",
+        headers: {
+          authorization: "Bearer s3cret",
+          "content-type": "application/activity+json",
+        },
+        body: JSON.stringify({ type: "Delete", object: post.object.id }),
+      }),
+      testEnv,
+      ctx,
+    );
+    expect(res.status).toBeLessThan(300);
+    expect(await listInteractions({ config, actor: testEnv.ACTOR })).toEqual(
+      [],
+    );
+  });
+
+  it("shows a reply as its author last edited it", async () => {
+    const { config, handler, stub } = setup();
+    const post = await publish(handler, config, {
+      kind: "note",
+      content: "hi",
+    });
+    const note = {
+      id: "https://remote.example/notes/r1",
+      type: "Note",
+      attributedTo: ALICE,
+      inReplyTo: post.object.id,
+      content: "v1",
+    };
+    await deliver(stub, config, {
+      id: "https://remote.example/activities/r1",
+      type: "Create",
+      actor: ALICE,
+      object: note,
+    });
+    await deliver(stub, config, {
+      id: "https://remote.example/activities/r1-edit",
+      type: "Update",
+      actor: ALICE,
+      object: { ...note, content: "v2" },
+    });
+    const [item] = await listInteractions({ config, actor: testEnv.ACTOR });
+    expect(item).toMatchObject({ type: "reply", content: "v2" });
+  });
+
   it("is not served to an outside request", async () => {
     const { config, stub } = setup();
     const res = await stub.fetch(
