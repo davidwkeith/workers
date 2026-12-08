@@ -137,6 +137,10 @@ jobs:
     if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
     runs-on: ubuntu-latest
     strategy:
+      # One suite's failure must not cancel the others: a stale WebDAV
+      # credential cancelled solid/activitypub/webmention on the weekly runs
+      # (#446), so those suites had no result although their code was fine.
+      fail-fast: false
       matrix:
         standard: ${{ github.event_name == 'workflow_dispatch' && fromJSON(format('["{0}"]', inputs.standard)) || fromJSON('["micropub","webmention","solid","webdav","activitypub"]') }}
     steps:
@@ -214,6 +218,56 @@ jobs:
           while [ "$base" != "${base%/}" ]; do base="${base%/}"; done
           echo "url=${base}/outbox" >> "$GITHUB_OUTPUT"
           echo "Owner publish URL: ${base}/outbox"
+      # WebDAV: mint a fresh app password for this run, seed the pod, and
+      # revoke the password after the run (pass or fail). The stored
+      # WEBDAV_USERNAME/WEBDAV_PASSWORD secrets went stale when a run revoked
+      # them, and every weekly litmus run then failed at `begin` (#446). Needs
+      # the deployed target's CONFORMANCE_ADMIN_TOKEN as a repo secret; when
+      # it is unset, the run falls back to those stored secrets. The token is
+      # only sent to conformance.dwk.io, never to an operator's target_url.
+      # The password also expires after an hour, in case the revoke step does
+      # not run.
+      - name: Mint WebDAV app password
+        id: davcred
+        if: matrix.standard == 'webdav'
+        env:
+          ADMIN_TOKEN: ${{ secrets.CONFORMANCE_ADMIN_TOKEN }}
+          TARGET_URL: ${{ inputs.target_url || 'https://conformance.dwk.io/dav/' }}
+        run: |
+          origin="https://conformance.dwk.io"
+          if [ -z "$ADMIN_TOKEN" ]; then
+            echo "CONFORMANCE_ADMIN_TOKEN unset; using the stored WEBDAV_USERNAME/WEBDAV_PASSWORD."
+            exit 0
+          fi
+          case "$TARGET_URL" in
+            "$origin"/*) ;;
+            *)
+              echo "target_url is not on $origin; using the stored WEBDAV_USERNAME/WEBDAV_PASSWORD."
+              exit 0
+              ;;
+          esac
+          expires=$(( ($(date +%s) + 3600) * 1000 ))
+          minted=$(curl -fsS -X POST "$origin/dav-credentials" \
+            -H "Authorization: Bearer $ADMIN_TOKEN" \
+            -H "Content-Type: application/json" \
+            -d "{\"label\":\"litmus-ci-$GITHUB_RUN_ID\",\"scope\":{\"modes\":[\"read\",\"write\"]},\"expiresAt\":$expires}")
+          # -e: a missing field fails here, not later as a confusing
+          # "rejected Basic challenge" with the literal password "null".
+          if ! id=$(jq -er .credentialId <<<"$minted") ||
+             ! username=$(jq -er .username <<<"$minted") ||
+             ! secret=$(jq -er .secret <<<"$minted"); then
+            echo "::error::Unexpected /dav-credentials response (no credentialId/username/secret)."
+            exit 1
+          fi
+          echo "::add-mask::$secret"
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+          echo "username=$username" >> "$GITHUB_OUTPUT"
+          echo "password=$secret" >> "$GITHUB_OUTPUT"
+          # The pod is created on first write: PROPFIND on an empty pod 404s,
+          # even for the owner.
+          curl -fsS -o /dev/null -X PUT "$origin/dav/seed.txt" \
+            -u "$username:$secret" -H "Content-Type: text/plain" -d seed
+          echo "Minted app password $id (expires in 1 h) and seeded the pod."
       - name: Run hosted conformance suite
         env:
           # The weekly schedule carries no `inputs` (those only exist for
@@ -228,10 +282,11 @@ jobs:
           # WebDAV targets its `/dav/` mount: run-suite.mjs hands the URL to
           # litmus verbatim, and the origin 404s litmus's first `MKCOL`.
           TARGET_URL: ${{ inputs.target_url || (matrix.standard == 'activitypub' && 'https://conformance.dwk.io/users/conformance' || matrix.standard == 'webdav' && 'https://conformance.dwk.io/dav/' || 'https://conformance.dwk.io') }}
-          # Basic credentials for the WebDAV mount (an app password minted via
-          # the owner-gated endpoint); unset for the other suites.
-          WEBDAV_USERNAME: ${{ secrets.WEBDAV_USERNAME }}
-          WEBDAV_PASSWORD: ${{ secrets.WEBDAV_PASSWORD }}
+          # Basic credentials for the WebDAV mount: the app password minted
+          # for this run above, else the stored secrets; unset for the other
+          # suites.
+          WEBDAV_USERNAME: ${{ steps.davcred.outputs.username || secrets.WEBDAV_USERNAME }}
+          WEBDAV_PASSWORD: ${{ steps.davcred.outputs.password || secrets.WEBDAV_PASSWORD }}
           # Publicly reachable callback URL for the ephemeral Fedify peer
           # (issue #246): the operator's peer_url override when given, else
           # the Quick Tunnel provisioned above (empty when neither — the
@@ -254,3 +309,12 @@ jobs:
           node scripts/conformance/run-suite.mjs "$STANDARD" \
             --target "$TARGET_URL" \
             --target-id "$TARGET_ID"
+      - name: Revoke WebDAV app password
+        if: always() && steps.davcred.outputs.id != ''
+        env:
+          ADMIN_TOKEN: ${{ secrets.CONFORMANCE_ADMIN_TOKEN }}
+          CREDENTIAL_ID: ${{ steps.davcred.outputs.id }}
+        run: |
+          curl -fsS -X DELETE "https://conformance.dwk.io/dav-credentials?id=$CREDENTIAL_ID" \
+            -H "Authorization: Bearer $ADMIN_TOKEN"
+          echo "Revoked app password $CREDENTIAL_ID."

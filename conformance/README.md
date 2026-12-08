@@ -156,9 +156,12 @@ WEBDAV_USERNAME=… WEBDAV_PASSWORD=… \
   node scripts/conformance/run-suite.mjs webdav --target https://pod.example
 ```
 
-The `hosted-suite` workflow installs litmus and supplies the credentials from the
-`WEBDAV_USERNAME` / `WEBDAV_PASSWORD` repo secrets on manual dispatch or the
-weekly schedule. See [`webdav-qa.md`](./webdav-qa.md) for the fillable,
+The `hosted-suite` workflow installs litmus and, on manual dispatch or the
+weekly schedule, mints a fresh app password for the run with the
+`CONFORMANCE_ADMIN_TOKEN` repo secret, seeds the pod, and revokes the password
+afterwards. Without that secret (or with a `target_url` that is not on
+`conformance.dwk.io`) it falls back to the `WEBDAV_USERNAME` /
+`WEBDAV_PASSWORD` repo secrets. See [`webdav-qa.md`](./webdav-qa.md) for the fillable,
 step-by-step QA runbook (credential minting, both invocation paths, a
 results checklist, and troubleshooting).
 

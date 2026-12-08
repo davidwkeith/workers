@@ -11,9 +11,11 @@ section. Intended to be re-run before every release that touches
 `@dwk/webdav`, not just once.
 
 Unlike micropub.rocks/webmention.rocks, litmus **is** wired into
-`scripts/conformance/run-suite.mjs` and the CI `hosted-suite` job — this
-runbook is mostly about the one-time-per-run credential setup that isn't
-(and shouldn't be) automated, plus the two ways to actually invoke it.
+`scripts/conformance/run-suite.mjs` and the CI `hosted-suite` job. When the
+`CONFORMANCE_ADMIN_TOKEN` repo secret is set, the CI job does Steps 1, 2,
+and 4 by itself on every run (#446): it mints an app password that expires
+after an hour, seeds the pod, runs litmus, and revokes the password. Do
+Steps 1–4 by hand only for a local run, or for CI without that secret.
 
 ## Scope
 
@@ -39,7 +41,10 @@ runbook is mostly about the one-time-per-run credential setup that isn't
 ## Prerequisites
 
 - [ ] The `CONFORMANCE_ADMIN_TOKEN` value for the deployed target.
-- [ ] Either `litmus` installed locally (`apt-get install litmus` / `brew
+- [ ] For CI: the `CONFORMANCE_ADMIN_TOKEN` repo secret, set to the same
+      value as the Worker secret. Then nothing below needs doing by hand
+      except Step 3b and recording the result.
+- [ ] Otherwise, either `litmus` installed locally (`apt-get install litmus` / `brew
 install litmus`) **or** the `WEBDAV_USERNAME`/`WEBDAV_PASSWORD` GitHub
       Actions repo secrets set, so the CI `hosted-suite` job can run it
       instead (Settings → Secrets and variables → Actions). Without either,
@@ -110,7 +115,9 @@ logic (unlike the ActivityPub path, which appends `/outbox` itself), so a
 bare domain 404s on litmus's very first `MKCOL` and the run aborts before
 any real group runs.
 
-This only succeeds if the `WEBDAV_USERNAME`/`WEBDAV_PASSWORD` repo secrets
+With the `CONFORMANCE_ADMIN_TOKEN` repo secret set, the job mints, seeds,
+and revokes its own credential, so skip Steps 1, 2, and 4. Without it, this
+only succeeds if the `WEBDAV_USERNAME`/`WEBDAV_PASSWORD` repo secrets
 are already set to the values from Step 1 — the workflow reads them from
 secrets, not from dispatch inputs (Basic credentials aren't something you'd
 want in a workflow_dispatch form field anyway). Update the secrets before
@@ -296,8 +303,13 @@ referencing this run.
 
 - **CI job fails immediately with "litmus needs Basic credentials"** — the
   `WEBDAV_USERNAME`/`WEBDAV_PASSWORD` repo secrets aren't set, or are stale
-  from a revoked credential. Mint a fresh one (Step 1) and update the
+  from a revoked credential. Set the `CONFORMANCE_ADMIN_TOKEN` repo secret so
+  the job mints its own, or mint a fresh one (Step 1) and update the
   secrets before re-dispatching.
+- **The `Mint WebDAV app password` step fails with `401`** — the
+  `CONFORMANCE_ADMIN_TOKEN` repo secret does not match the deployed Worker's
+  secret (for example, after the Worker secret was rotated). Set both to the
+  same value.
 - **`PROPFIND` on `/dav/` 404s** — the pod hasn't been seeded yet (Step 2);
   this is expected for a freshly-reset deployment, not a bug.
 - **`401` on the mount** — wrong username/secret, or the credential was
@@ -319,9 +331,9 @@ password]` message and every test fails/aborts immediately** — the minted
   secret happens to start with `-` (a plausible outcome of the base64url
   alphabet), and litmus's C-style `getopt` argument parser reads it as an
   unrecognized option flag rather than the positional password argument.
-  Mint a fresh credential (Step 1) and retry; there's no way to force a
-  specific character, so this is just bad luck on the random draw, not a
-  bug in `@dwk/webdav`.
+  `run-suite.mjs` now passes `--` before the URL, so this only happens when
+  you call `litmus` directly: put `--` before the URL yourself, or mint a
+  fresh credential (Step 1). It is not a bug in `@dwk/webdav`.
 - **`begin` fails with `Could not create new collection '/dav/litmus/':
 405 Method Not Allowed` even though nothing looks wrong** — `begin` DELETEs
   the leftover `/dav/litmus/` (ignoring the status) before its `MKCOL`, and

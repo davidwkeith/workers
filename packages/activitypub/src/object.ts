@@ -65,6 +65,19 @@ import {
 } from "./integrity.js";
 import type { ActivityPubEnv } from "./config.js";
 
+/**
+ * The tables whose `next_at` the actor alarm is armed from (`#armAlarm`). Add a
+ * new queue here, not in the query: the test teardown
+ * (`test/clear-alarms.ts`, #604) empties this same list.
+ */
+export const ALARM_QUEUES = [
+  "delivery",
+  "pending_accept",
+  "verify_queue",
+  "actor_profile_queue",
+  "report_prune",
+] as const;
+
 /** How long a seen activity `id` is remembered for dedup (7 days). */
 const SEEN_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 /**
@@ -103,11 +116,46 @@ const RELAYED_ACTIVITY_TYPES = [
   "Like",
   "Dislike",
 ];
+/** An AS2 `url`/`icon` value as one http(s) href: a string, a `Link`, or the first of a list. */
+function linkHref(value: JsonValue | undefined): string | undefined {
+  const first = Array.isArray(value) ? value[0] : value;
+  const href =
+    typeof first === "string"
+      ? first
+      : first && typeof first === "object" && !Array.isArray(first)
+        ? (first as Record<string, JsonValue>).href
+        : undefined;
+  return typeof href === "string" && /^https?:\/\//.test(href)
+    ? href
+    : undefined;
+}
+
+/**
+ * What an inbound activity interacts with, for the inbox `target` column:
+ * the object of a reaction or boost, or the post a `Create` replies to.
+ */
+function interactionTarget(activity: ActivityObject): string | undefined {
+  if (
+    typeof activity.type === "string" &&
+    UNDOABLE_TYPES.includes(activity.type)
+  ) {
+    return objectId(activity.object as JsonValue);
+  }
+  if (activity.type !== "Create") return undefined;
+  const object = activity.object;
+  if (!object || typeof object !== "object" || Array.isArray(object)) {
+    return undefined;
+  }
+  return objectId((object as Record<string, JsonValue>).inReplyTo);
+}
+
 /**
  * Inbound activity types that count as a favourite and that an `Undo` from
  * the same actor retracts: a `Like` and a Pleroma/Akkoma `EmojiReact`.
  */
 const REACTION_TYPES: readonly string[] = ["Like", "EmojiReact"];
+/** Inbound activities an `Undo` from their own actor withdraws: reactions and boosts. */
+const UNDOABLE_TYPES: readonly string[] = [...REACTION_TYPES, "Announce"];
 /** How long relayed votes wait for their batched verification sweep (§2.2). */
 const VOTE_SWEEP_MS = 10 * 60_000;
 /** Small debounce before a newly seen actor document is hydrated. */
@@ -431,6 +479,27 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       `CREATE INDEX IF NOT EXISTS idx_inbox_removed_seq
          ON inbox (removed_at, seq)`,
     );
+    // What an interaction is about (`#listInteractions`, the backfeed): the
+    // object a `Like`/`EmojiReact`/`Announce` names, or the post a `Create`
+    // replies to. A column, not a JSON expression, so the lookup per own post
+    // is an index seek however large peers grow the inbox (#501). Filled by
+    // `#storeInbox`; rows predating it are backfilled once, when it is added.
+    if (this.#ensureColumn("inbox", "target", "TEXT")) {
+      this.#sql.exec(
+        `UPDATE inbox SET target = CASE
+           WHEN COALESCE(type, json_extract(json, '$.type'))
+                IN ('Like', 'EmojiReact', 'Announce')
+             THEN COALESCE(json_extract(json, '$.object.id'),
+                           json_extract(json, '$.object'))
+           WHEN COALESCE(type, json_extract(json, '$.type')) = 'Create'
+             THEN COALESCE(json_extract(json, '$.object.inReplyTo.id'),
+                           json_extract(json, '$.object.inReplyTo'))
+         END`,
+      );
+    }
+    this.#sql.exec(
+      `CREATE INDEX IF NOT EXISTS idx_inbox_target_seq ON inbox (target, seq)`,
+    );
     this.#ensureColumn("followers", "shared_inbox", "TEXT");
     // The rejected `Follow`'s own IRI, for owner follower-control (#447).
     this.#ensureColumn("followers", "follow_id", "TEXT");
@@ -556,6 +625,14 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         return text(404, "not found");
       }
       return this.#listInbox(request);
+    }
+    // Owner-only snapshot of the interactions on the owner's own posts
+    // (internal, like `__inbox`): backs `listInteractions` (backfeed).
+    if (path === `${pathOf(iris.id)}/__interactions`) {
+      if (request.headers.get(INTERNAL_HEADERS.internal) !== "1") {
+        return text(404, "not found");
+      }
+      return this.#listInteractions(request);
     }
     // Owner-only typed following listing (internal, like `__inbox`): accepted
     // follows with their resolved actor_type, for the community syndication
@@ -946,17 +1023,20 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     await this.#armAlarm();
   }
 
-  /** Handle `Undo` of a `Follow` (unfollow); other undos are ignored. */
+  /**
+   * Handle an `Undo`: of a `Follow` (unfollow), or of a reaction or boost
+   * (see `#undoReaction`); other undos are ignored.
+   */
   #onUndo(activity: ActivityObject): void {
     // Only an embedded `Follow` object is an unfollow. A bare string `object`
     // is an activity IRI this handler does not resolve, so treating it as a
     // `Follow` would let an `Undo Like`/`Undo Announce` carrying a string id
     // silently drop a follower. Require the typed form.
     const undone = objectType(activity.object);
-    // A bare IRI (or an untyped object) may name a reaction: that path only
-    // ever deletes the undoer's own `Like`/`EmojiReact` rows, never a
-    // follower, so it is safe to try where the `Follow` path above is not.
-    if (undone === undefined || REACTION_TYPES.includes(undone)) {
+    // A bare IRI (or an untyped object) may name a reaction or boost: that
+    // path only ever deletes the undoer's own `Like`/`EmojiReact`/`Announce`
+    // rows, never a follower, so it is safe to try where the `Follow` path above is not.
+    if (undone === undefined || UNDOABLE_TYPES.includes(undone)) {
       this.#undoReaction(activity);
       return;
     }
@@ -967,12 +1047,12 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
   }
 
   /**
-   * Handle an `Undo` of a `Like` or `EmojiReact`: delete the stored reaction
-   * so it stops counting as a favourite. The undone activity is named by id
-   * (a bare IRI or an embedded object's `id`), and only a row of a reaction
-   * type whose `actor` is the `Undo`'s actor (already bound to the HTTP signer)
-   * is deleted, so nobody can retract someone else's reaction. An unknown id is
-   * a no-op.
+   * Handle an `Undo` of a `Like`, `EmojiReact` or `Announce`: delete the
+   * stored reaction or boost so it stops counting (and stops being
+   * backfed). The undone activity is named by id (a bare IRI or an embedded
+   * object's `id`), and only a row of an undoable type whose `actor` is the
+   * `Undo`'s actor (already bound to the HTTP signer) is deleted, so nobody
+   * can retract someone else's reaction or boost. An unknown id is a no-op.
    */
   #undoReaction(activity: ActivityObject): void {
     const undoer = actorIri(activity.actor);
@@ -984,10 +1064,10 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     this.#sql.exec(
       `DELETE FROM inbox WHERE id = ?
          AND COALESCE(type, json_extract(json, '$.type'))
-           IN (${REACTION_TYPES.map(() => "?").join(", ")})
+           IN (${UNDOABLE_TYPES.map(() => "?").join(", ")})
          AND COALESCE(json_extract(json, '$.actor.id'), json_extract(json, '$.actor')) = ?`,
       undoneId,
-      ...REACTION_TYPES,
+      ...UNDOABLE_TYPES,
       undoer,
     );
   }
@@ -1103,7 +1183,21 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
   /** Handle `Delete` of an actor: drop it from followers if present. */
   #onDelete(activity: ActivityObject): void {
     const gone = objectId(activity.object);
-    if (gone) this.#sql.exec(`DELETE FROM followers WHERE actor = ?`, gone);
+    if (!gone) return;
+    this.#sql.exec(`DELETE FROM followers WHERE actor = ?`, gone);
+    // A deleted post (a reply, say): drop the `Create`/`Update` rows that carry
+    // it, but only ones from the deleting actor (already bound to the HTTP
+    // signer), so nobody can delete someone else's post from this inbox.
+    const deleter = actorIri(activity.actor);
+    if (!deleter) return;
+    this.#sql.exec(
+      `DELETE FROM inbox
+         WHERE COALESCE(type, json_extract(json, '$.type')) IN ('Create', 'Update')
+           AND json_extract(json, '$.object.id') = ?
+           AND COALESCE(json_extract(json, '$.actor.id'), json_extract(json, '$.actor')) = ?`,
+      gone,
+      deleter,
+    );
   }
 
   /** Whether an actor is banned from this `Group` (#376). */
@@ -1385,8 +1479,8 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     const type = typeof activity.type === "string" ? activity.type : null;
     this.#sql.exec(
       `INSERT OR IGNORE INTO inbox
-         (id, json, received_at, object_type, audience, relayed_by, verify_state, type)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+         (id, json, received_at, object_type, audience, relayed_by, verify_state, type, target)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       id,
       JSON.stringify(activity),
       Date.now(),
@@ -1395,6 +1489,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       relay?.relayedBy ?? null,
       relay?.verifyState ?? null,
       type,
+      interactionTarget(activity) ?? null,
     );
     const actor = actorIri(activity.actor);
     if (actor && isSafeTarget(actor)) this.#queueActorProfile(actor);
@@ -2616,6 +2711,175 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       .toArray()
       .map((row) => JSON.parse(row.json) as JsonValue);
     return json(200, { items, total, page, pageSize } as JsonValue);
+  }
+
+  /**
+   * The replies, likes (and emoji reactions) and boosts that currently stand
+   * on this actor's own public posts, newest first: inbox rows whose object,
+   * or whose reply target, is one of the outbox's `Create`d objects. Undone
+   * reactions and boosts and deleted replies are gone from the inbox, so this
+   * is a snapshot a consumer can reconcile against. Authors come from the
+   * actor cache when it has them. Content is the peer's raw HTML: the consumer
+   * sanitizes it before display.
+   */
+  #listInteractions(request: Request): Response {
+    const url = new URL(request.url);
+    const requested = Number.parseInt(url.searchParams.get("limit") ?? "", 10);
+    const limit =
+      Number.isFinite(requested) && requested > 0
+        ? Math.min(requested, 1000)
+        : 500;
+    const rows = this.#sql
+      .exec<{
+        json: string;
+        received_at: number;
+        oid: string;
+        ourl: string | null;
+      }>(
+        `WITH own AS (
+           SELECT o.id AS aid, json_extract(o.json, '$.object.id') AS oid,
+                  json_extract(o.json, '$.object.url') AS ourl
+             FROM outbox o
+            WHERE json_extract(o.json, '$.type') = 'Create'
+              AND json_extract(o.json, '$.object.id') IS NOT NULL
+              AND COALESCE(o.restricted, 0) = 0
+              -- A post the owner has since deleted no longer counts.
+              AND NOT EXISTS (
+                SELECT 1 FROM outbox d
+                 WHERE json_extract(d.json, '$.type') = 'Delete'
+                   AND json_extract(d.json, '$.object')
+                       = json_extract(o.json, '$.object.id'))
+              AND NOT EXISTS (
+                SELECT 1 FROM outbox d
+                 WHERE json_extract(d.json, '$.object.id')
+                       = json_extract(o.json, '$.object.id')
+                   AND json_extract(d.json, '$.type') = 'Delete')
+         ),
+         -- CROSS JOIN pins own (the owner's posts) as the outer loop, so
+         -- each post is one seek on idx_inbox_target_seq, never an inbox scan.
+         hits AS (
+           SELECT i.seq, i.json, i.received_at, i.verify_state, i.removed_at,
+                  own.oid, own.ourl
+             FROM own CROSS JOIN inbox i
+            WHERE i.target = own.oid
+           UNION ALL
+           SELECT i.seq, i.json, i.received_at, i.verify_state, i.removed_at,
+                  own.oid, own.ourl
+             FROM own CROSS JOIN inbox i
+            WHERE i.target = own.aid AND own.aid <> own.oid
+         )
+         SELECT json, received_at, oid, ourl FROM hits
+          -- Only directly signed or verified rows: a group-relayed activity
+          -- stays 'pending' until its origin is verified (§2.2), and the
+          -- consumer publishes what this returns.
+          WHERE (verify_state IS NULL OR verify_state = 'verified')
+            AND removed_at IS NULL
+          ORDER BY seq DESC
+          LIMIT ?`,
+        limit,
+      )
+      .toArray();
+    const items = rows.flatMap((row): JsonValue[] => {
+      const activity = JSON.parse(row.json) as Record<string, JsonValue>;
+      const id = typeof activity.id === "string" ? activity.id : undefined;
+      const actor = actorIri(activity.actor);
+      if (!id || !actor) return [];
+      const kind =
+        activity.type === "Create"
+          ? "reply"
+          : activity.type === "Announce"
+            ? "repost"
+            : "like";
+      let object =
+        activity.object &&
+        typeof activity.object === "object" &&
+        !Array.isArray(activity.object)
+          ? (activity.object as Record<string, JsonValue>)
+          : undefined;
+      // An edited reply: overlay its author's latest `Update`.
+      if (kind === "reply" && typeof object?.id === "string") {
+        object = { ...object, ...this.#latestUpdate(object.id, actor) };
+      }
+      const published =
+        (kind === "reply" &&
+          typeof object?.published === "string" &&
+          object.published) ||
+        (typeof activity.published === "string" && activity.published) ||
+        new Date(row.received_at).toISOString();
+      const item: Record<string, JsonValue> = {
+        id,
+        type: kind,
+        object: row.oid,
+        actor: this.#interactionAuthor(actor),
+        url:
+          (kind === "reply" &&
+            (linkHref(object?.url) ??
+              (typeof object?.id === "string" ? object.id : undefined))) ||
+          id,
+        published,
+      };
+      if (row.ourl) item.objectUrl = row.ourl;
+      if (kind === "reply" && typeof object?.content === "string") {
+        item.content = object.content;
+      }
+      return [item];
+    });
+    return json(200, { items } as JsonValue);
+  }
+
+  /**
+   * The fields of the latest `Update` an actor sent for one of its own objects
+   * (verified or directly signed), or nothing when it was never edited.
+   */
+  #latestUpdate(
+    objectIri: string,
+    actor: string,
+  ): Record<string, JsonValue> | undefined {
+    const row = this.#sql
+      .exec<{ json: string }>(
+        `SELECT json FROM inbox
+          WHERE json_extract(json, '$.object.id') = ?
+            AND COALESCE(type, json_extract(json, '$.type')) = 'Update'
+            AND COALESCE(json_extract(json, '$.actor.id'),
+                         json_extract(json, '$.actor')) = ?
+            AND (verify_state IS NULL OR verify_state = 'verified')
+            AND removed_at IS NULL
+          ORDER BY seq DESC LIMIT 1`,
+        objectIri,
+        actor,
+      )
+      .toArray()[0];
+    if (!row) return undefined;
+    const fields = (JSON.parse(row.json) as Record<string, JsonValue>).object;
+    return fields && typeof fields === "object" && !Array.isArray(fields)
+      ? (fields as Record<string, JsonValue>)
+      : undefined;
+  }
+
+  /** An interaction's author, from the actor cache when it has the profile. */
+  #interactionAuthor(actor: string): Record<string, JsonValue> {
+    const cached = this.#sql
+      .exec<{ json: string }>(
+        `SELECT json FROM actor_cache WHERE actor = ?`,
+        actor,
+      )
+      .toArray()[0];
+    const author: Record<string, JsonValue> = { id: actor };
+    if (!cached) return author;
+    const doc = JSON.parse(cached.json) as Record<string, JsonValue>;
+    const name =
+      (typeof doc.name === "string" && doc.name) ||
+      (typeof doc.preferredUsername === "string" && doc.preferredUsername);
+    if (name) author.name = name;
+    const url = linkHref(doc.url);
+    if (url) author.url = url;
+    const icon = linkHref(
+      doc.icon && typeof doc.icon === "object" && !Array.isArray(doc.icon)
+        ? (doc.icon as Record<string, JsonValue>).url
+        : doc.icon,
+    );
+    if (icon) author.icon = icon;
+    return author;
   }
 
   /**
@@ -4285,17 +4549,9 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       .exec<{
         next_at: number | null;
       }>(
-        `SELECT MIN(next_at) AS next_at FROM (
-           SELECT next_at FROM delivery
-           UNION ALL
-           SELECT next_at FROM pending_accept
-           UNION ALL
-           SELECT next_at FROM verify_queue
-           UNION ALL
-           SELECT next_at FROM actor_profile_queue
-           UNION ALL
-           SELECT next_at FROM report_prune
-         )`,
+        `SELECT MIN(next_at) AS next_at FROM (${ALARM_QUEUES.map(
+          (table) => `SELECT next_at FROM ${table}`,
+        ).join(" UNION ALL ")})`,
       )
       .one().next_at;
     if (next === null) return;
