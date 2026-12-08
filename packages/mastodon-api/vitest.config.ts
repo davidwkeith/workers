@@ -12,5 +12,7 @@ export default defineConfig({
   ],
   test: {
     name: "@dwk/mastodon-api",
+    // No real network in tests: see test/no-network.ts at the repo root.
+    setupFiles: ["../../test/no-network.ts"],
   },
 });

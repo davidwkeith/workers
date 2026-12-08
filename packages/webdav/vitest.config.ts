@@ -20,5 +20,7 @@ export default defineConfig({
   ],
   test: {
     name: "@dwk/webdav",
+    // No real network in tests: see test/no-network.ts at the repo root.
+    setupFiles: ["../../test/no-network.ts"],
   },
 });
