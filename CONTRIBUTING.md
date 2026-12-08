@@ -153,7 +153,10 @@ right when adding or moving tests:
   `@cloudflare/vitest-pool-workers` (e.g. `@dwk/store`, `@dwk/solid-pod`,
   `@dwk/activitypub`, `@dwk/atproto-pds`). These keep their Miniflare setup in
   a `test-harness.ts` that is excluded from the build and the published
-  `files`.
+  `files`. A package whose Durable Object alarms or background work `fetch`
+  remote hosts should also list a `test-setup.ts` in `setupFiles` that makes
+  every unstubbed `fetch` reject at once, so tests make no real network calls
+  (see `packages/activitypub/src/test-setup.ts`); exclude it the same way.
   Their test secrets are throwaway values in `miniflare.bindings` in
   `vitest.config.ts`; no secret file (`.dev.vars`) is needed locally or in CI.
 
