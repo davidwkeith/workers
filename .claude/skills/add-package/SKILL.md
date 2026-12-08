@@ -38,7 +38,11 @@ Each package's `vitest.config.ts` picks one of two environments:
   bindings.
 
 Packages needing Miniflare setup keep a `test-harness.ts`, excluded from both
-the build and the published `files`.
+the build and the published `files`. If the package's Durable Object alarms or
+background work `fetch` remote hosts, also add a `test-setup.ts` to
+`setupFiles` that makes every unstubbed `fetch` reject at once (copy
+`packages/activitypub/src/test-setup.ts`), with the same two exclusions, so
+tests never wait on real DNS.
 
 The root `vitest.config.ts` aggregates all package projects, so `pnpm test` runs
 both groups in one pass — add the new project there.
