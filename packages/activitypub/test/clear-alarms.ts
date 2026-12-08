@@ -16,20 +16,14 @@
 import { env, listDurableObjectIds, runInDurableObject } from "cloudflare:test";
 import { afterAll } from "vitest";
 
-/** The tables `#armAlarm` (`src/object.ts`) reads `next_at` from. */
-const QUEUES = [
-  "delivery",
-  "pending_accept",
-  "verify_queue",
-  "actor_profile_queue",
-  "report_prune",
-];
+import type { ActivityPubEnv } from "../src/config.js";
+import { ALARM_QUEUES } from "../src/object.js";
 
 afterAll(async () => {
-  const namespace = (env as { ACTOR: DurableObjectNamespace }).ACTOR;
+  const namespace = (env as unknown as ActivityPubEnv).ACTOR;
   for (const id of await listDurableObjectIds(namespace)) {
     await runInDurableObject(namespace.get(id), async (_instance, state) => {
-      for (const table of QUEUES)
+      for (const table of ALARM_QUEUES)
         state.storage.sql.exec(`DELETE FROM ${table}`);
       await state.storage.deleteAlarm();
     });
