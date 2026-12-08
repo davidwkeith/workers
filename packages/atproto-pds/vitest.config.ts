@@ -17,5 +17,7 @@ export default defineConfig({
   ],
   test: {
     name: "@dwk/atproto-pds",
+    // No real network in tests: see test/no-network.ts at the repo root.
+    setupFiles: ["../../test/no-network.ts"],
   },
 });
