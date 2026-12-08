@@ -21,5 +21,7 @@ export default defineConfig({
   ],
   test: {
     name: "@dwk/activitypub",
+    // No real network in tests: see src/test-setup.ts.
+    setupFiles: ["./src/test-setup.ts"],
   },
 });
