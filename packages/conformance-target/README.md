@@ -79,7 +79,11 @@ in CI; template: `.env.example`). All commands run from `packages/conformance-ta
    # newline in the secret value).
    openssl rand -base64 32 | tr -d '\n' | wrangler secret put TOKEN_SIGNING_KEY
    openssl rand -base64 32 | tr -d '\n' | wrangler secret put CONFORMANCE_PASSWORD
-   openssl rand -base64 32 | tr -d '\n' | wrangler secret put CONFORMANCE_ADMIN_TOKEN
+   # The owner bearer. Keep the value: the CI hosted-suite job mints its own
+   # WebDAV app password with it, so mirror it into the CONFORMANCE_ADMIN_TOKEN
+   # repo secret (step 4).
+   value=$(openssl rand -base64 32 | tr -d '\n'); echo "CONFORMANCE_ADMIN_TOKEN=$value"
+   printf '%s' "$value" | wrangler secret put CONFORMANCE_ADMIN_TOKEN
    openssl rand -base64 32 | tr -d '\n' | wrangler secret put ATPROTO_PASSWORD
    openssl rand -base64 32 | tr -d '\n' | wrangler secret put ATPROTO_JWT_SECRET
 
@@ -113,8 +117,10 @@ in CI; template: `.env.example`). All commands run from `packages/conformance-ta
 
 4. In the GitHub repo, add the `CLOUDFLARE_API_TOKEN` (Workers Scripts:Edit,
    Workers Routes:Edit, D1:Edit, Queues:Edit, R2:Edit) and
-   `CLOUDFLARE_ACCOUNT_ID` secrets for the CI deploy job — plus, optionally,
-   `FEDIFY_PUBLISH_TOKEN` (the same value as `ACTIVITYPUB_PUBLISH_TOKEN`
+   `CLOUDFLARE_ACCOUNT_ID` secrets for the CI deploy job, and
+   `CONFORMANCE_ADMIN_TOKEN` (the same value as above) so the hosted litmus
+   run mints, uses, and revokes its own app password each time — plus,
+   optionally, `FEDIFY_PUBLISH_TOKEN` (the same value as `ACTIVITYPUB_PUBLISH_TOKEN`
    above) so the hosted fedify suite can run its fanout and announce-unwrap
    cases.
 

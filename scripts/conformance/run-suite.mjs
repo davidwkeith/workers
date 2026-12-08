@@ -153,7 +153,10 @@ function runLitmus(target, rest) {
   const failed = [];
   for (const group of groups) {
     stdout.write(`--- litmus group: ${group} ---\n`);
-    const result = spawnSync("litmus", [target, username, password], {
+    // `--` ends option parsing in each group binary (the wrapper passes it
+    // through), so a password that starts with "-" (base64url allows it) is
+    // read as the password, not as an unknown flag (#446).
+    const result = spawnSync("litmus", ["--", target, username, password], {
       stdio: "inherit",
       env: { ...env, TESTS: group },
     });
