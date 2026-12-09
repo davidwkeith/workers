@@ -107,7 +107,9 @@ large media; bodies **MUST** stream and **MUST NOT** be buffered in the DO.
 
 - Inbound `POST /inbox`: verify the HTTP signature, dedup by activity `id`, and
   handle `Follow` / `Undo` / `Create` / `Update` / `Like` / `EmojiReact` /
-  `Announce` / `Delete` / `Move`. A **temporary** signature-verification failure — the signer's key
+  `Announce` / `Delete` / `Move`. A `Delete` removes a follower only when its
+  `object` is its own (signer-bound) `actor`, so a signed peer cannot unfollow
+  someone else by naming that follower. A **temporary** signature-verification failure — the signer's key
   could not be resolved (e.g. their server was briefly unreachable, or an
   anti-scraper challenge layer the signer's host runs blocks an unidentified
   client — see `userAgent` below) — answers **`503` + `Retry-After`** so the

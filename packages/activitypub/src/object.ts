@@ -1193,12 +1193,19 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
   #onDelete(activity: ActivityObject): void {
     const gone = objectId(activity.object);
     if (!gone) return;
-    this.#sql.exec(`DELETE FROM followers WHERE actor = ?`, gone);
-    // A deleted post (a reply, say): drop the `Create`/`Update` rows that carry
-    // it, but only ones from the deleting actor (already bound to the HTTP
-    // signer), so nobody can delete someone else's post from this inbox.
+    // The deleting actor is already bound to the HTTP signer, so this is who
+    // really sent the `Delete`.
     const deleter = actorIri(activity.actor);
     if (!deleter) return;
+    // Only an actor's own `Delete` of itself removes it from followers: a
+    // signed peer must not be able to unfollow someone else on their behalf
+    // by naming that follower as the `Delete`'s object.
+    if (gone === deleter) {
+      this.#sql.exec(`DELETE FROM followers WHERE actor = ?`, gone);
+    }
+    // A deleted post (a reply, say): drop the `Create`/`Update` rows that carry
+    // it, but only ones from the deleting actor, so nobody can delete someone
+    // else's post from this inbox.
     this.#sql.exec(
       `DELETE FROM inbox
          WHERE COALESCE(type, json_extract(json, '$.type')) IN ('Create', 'Update')
