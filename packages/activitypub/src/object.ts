@@ -76,6 +76,7 @@ export const ALARM_QUEUES = [
   "verify_queue",
   "actor_profile_queue",
   "report_prune",
+  "gone_check",
 ] as const;
 
 /** How long a seen activity `id` is remembered for dedup (7 days). */
@@ -377,6 +378,16 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
          target TEXT NOT NULL, expect TEXT NOT NULL,
          attempts INTEGER NOT NULL DEFAULT 0, next_at INTEGER NOT NULL)`,
     );
+    // Followers whose signing key answered `410 Gone` (#610 follow-up): the
+    // front door cannot verify such an activity, so it only reports the
+    // claimed actor. One row per actor to re-check: the alarm fetches the
+    // actor IRI itself, and only a `410` from that IRI's own origin removes
+    // the follower. Queued only for actors already in `followers`.
+    this.#sql.exec(
+      `CREATE TABLE IF NOT EXISTS gone_check (
+         seq INTEGER PRIMARY KEY AUTOINCREMENT, actor TEXT NOT NULL UNIQUE,
+         attempts INTEGER NOT NULL DEFAULT 0, next_at INTEGER NOT NULL)`,
+    );
     // Remote actor documents used only to enrich the optional Mastodon client
     // API. They are populated from the alarm, never from a client request, so
     // a slow peer cannot hold the actor's input gate while a timeline renders.
@@ -611,7 +622,18 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       const due = await this.#processDeliveries();
       const verified = await this.#processVerifications();
       const profiles = await this.#processActorProfiles();
-      return json(200, { processed: due + resolved + verified + profiles });
+      const gone = await this.#processGoneChecks();
+      return json(200, {
+        processed: due + resolved + verified + profiles + gone,
+      });
+    }
+    // The front door reports the claimed actor of an inbound activity whose
+    // signing key answered `410` (see `#queueGoneCheck`). Internal-only.
+    if (path === `${pathOf(iris.id)}/__gone_check` && method === "POST") {
+      if (request.headers.get(INTERNAL_HEADERS.internal) !== "1") {
+        return text(404, "not found");
+      }
+      return this.#queueGoneCheck(request);
     }
     // Owner-only inbox listing for the `@dwk/mcp` tool contribution
     // (`activitypub_list_inbox`). Distinct from `iris.inbox`, which stays
@@ -1184,12 +1206,19 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
   #onDelete(activity: ActivityObject): void {
     const gone = objectId(activity.object);
     if (!gone) return;
-    this.#sql.exec(`DELETE FROM followers WHERE actor = ?`, gone);
-    // A deleted post (a reply, say): drop the `Create`/`Update` rows that carry
-    // it, but only ones from the deleting actor (already bound to the HTTP
-    // signer), so nobody can delete someone else's post from this inbox.
+    // The deleting actor is already bound to the HTTP signer, so this is who
+    // really sent the `Delete`.
     const deleter = actorIri(activity.actor);
     if (!deleter) return;
+    // Only an actor's own `Delete` of itself removes it from followers: a
+    // signed peer must not be able to unfollow someone else on their behalf
+    // by naming that follower as the `Delete`'s object.
+    if (gone === deleter) {
+      this.#sql.exec(`DELETE FROM followers WHERE actor = ?`, gone);
+    }
+    // A deleted post (a reply, say): drop the `Create`/`Update` rows that carry
+    // it, but only ones from the deleting actor, so nobody can delete someone
+    // else's post from this inbox.
     this.#sql.exec(
       `DELETE FROM inbox
          WHERE COALESCE(type, json_extract(json, '$.type')) IN ('Create', 'Update')
@@ -4146,6 +4175,92 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     return due.length;
   }
 
+  /**
+   * Queue a re-check of an actor the front door could not verify because its
+   * signing key answered `410 Gone` (the body is `{ "actor": IRI }`). The
+   * claim is unauthenticated, so it only schedules a fetch: nothing changes
+   * until `#processGoneChecks` sees the actor IRI's own origin answer `410`.
+   * Queued only for a current follower (anything else has nothing to remove),
+   * at most once per actor.
+   */
+  async #queueGoneCheck(request: Request): Promise<Response> {
+    let actor: unknown;
+    try {
+      actor = ((await request.json()) as { actor?: unknown }).actor;
+    } catch {
+      return text(400, "Malformed body");
+    }
+    if (typeof actor !== "string" || !isSafeTarget(actor)) {
+      return json(202, { queued: false });
+    }
+    const isFollower =
+      this.#sql
+        .exec(`SELECT 1 FROM followers WHERE actor = ? LIMIT 1`, actor)
+        .toArray().length > 0;
+    if (!isFollower) return json(202, { queued: false });
+    this.#sql.exec(
+      `INSERT INTO gone_check (actor, attempts, next_at) VALUES (?, 0, ?)
+         ON CONFLICT(actor) DO NOTHING`,
+      actor,
+      Date.now(),
+    );
+    await this.#armAlarm();
+    return json(202, { queued: true });
+  }
+
+  /**
+   * Re-check followers whose signing key answered `410` (see
+   * `#queueGoneCheck`): fetch each actor IRI, signed, through `safeFetch`.
+   * Only a `410` from the actor IRI itself removes the follower — the origin
+   * that owns the account says it is gone for good. A `2xx` (still there) or a
+   * `404` (can be temporary) ends the check with no change; a network error or
+   * any other status backs off and, at the attempts ceiling, gives up with no
+   * change.
+   */
+  async #processGoneChecks(): Promise<number> {
+    const due = this.#sql
+      .exec<{ seq: number; actor: string; attempts: number }>(
+        `SELECT seq, actor, attempts FROM gone_check
+           WHERE next_at <= ? ORDER BY next_at ASC LIMIT ?`,
+        Date.now(),
+        DELIVERY_BATCH,
+      )
+      .toArray();
+    for (const row of due) {
+      const isFollower =
+        this.#sql
+          .exec(`SELECT 1 FROM followers WHERE actor = ? LIMIT 1`, row.actor)
+          .toArray().length > 0;
+      if (!isFollower || !isSafeTarget(row.actor)) {
+        this.#sql.exec(`DELETE FROM gone_check WHERE seq = ?`, row.seq);
+        continue;
+      }
+      let status: number | null;
+      try {
+        const { response } = await safeFetch(
+          fetch,
+          row.actor,
+          { headers: await this.#signedGetHeaders(row.actor) },
+          { allowedSchemes: ["https:"], timeoutMs: OUTBOUND_TIMEOUT_MS },
+        );
+        status = response.status;
+        await response.body?.cancel();
+      } catch {
+        status = null;
+      }
+      if (status === 410) {
+        this.#sql.exec(`DELETE FROM followers WHERE actor = ?`, row.actor);
+        this.#sql.exec(`DELETE FROM gone_check WHERE seq = ?`, row.seq);
+      } else if (status !== null && (status === 404 || status < 300)) {
+        this.#sql.exec(`DELETE FROM gone_check WHERE seq = ?`, row.seq);
+      } else {
+        this.#rescheduleOrDrop("gone_check", row.seq, row.attempts);
+      }
+    }
+    if (due.length > 0) await this.#armAlarm();
+    return due.length;
+  }
+
   /** Queue one actor-document hydration without duplicating work. */
   #queueActorProfile(actor: string): void {
     this.#sql.exec(
@@ -4287,7 +4402,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
 
   /** Reschedules with backoff, or deletes at the attempts ceiling. Returns whether it dropped. */
   #rescheduleOrDrop(
-    table: "delivery" | "pending_accept" | "verify_queue",
+    table: "delivery" | "pending_accept" | "verify_queue" | "gone_check",
     seq: number,
     attempts: number,
   ): boolean {
@@ -4545,16 +4660,20 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
 
   /** Schedule the alarm for the earliest pending delivery or accept, if any. */
   async #armAlarm(): Promise<void> {
-    const next = this.#sql
-      .exec<{
-        next_at: number | null;
-      }>(
-        `SELECT MIN(next_at) AS next_at FROM (${ALARM_QUEUES.map(
-          (table) => `SELECT next_at FROM ${table}`,
-        ).join(" UNION ALL ")})`,
+    // One scalar subquery per queue, not a `UNION ALL`: Durable Object SQLite
+    // caps a compound SELECT at 5 terms, and there are more queues than that.
+    const row = this.#sql
+      .exec<Record<string, number | null>>(
+        `SELECT ${ALARM_QUEUES.map(
+          (table, i) => `(SELECT MIN(next_at) FROM ${table}) AS q${i}`,
+        ).join(", ")}`,
       )
-      .one().next_at;
-    if (next === null) return;
+      .one();
+    const due = Object.values(row).filter(
+      (value): value is number => typeof value === "number",
+    );
+    if (due.length === 0) return;
+    const next = Math.min(...due);
     await this.ctx.storage.setAlarm(next);
   }
 
@@ -4566,6 +4685,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     await this.#processVerifications();
     await this.#processActorProfiles();
     await this.#pruneResolvedReports();
+    await this.#processGoneChecks();
   }
 
   // -- helpers ---------------------------------------------------------------

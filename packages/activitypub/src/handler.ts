@@ -15,7 +15,12 @@ import { hostFromUrl, type LogFields } from "@dwk/log";
 
 import { isHandleShaped, resolveHandleGuarded } from "./discovery.js";
 
-import { as2ContentType, buildActorDocument, type JsonValue } from "./as2.js";
+import {
+  actorIri,
+  as2ContentType,
+  buildActorDocument,
+  type JsonValue,
+} from "./as2.js";
 import { readRequestBodyCapped } from "./body.js";
 import { buildAssertionMethod } from "./integrity.js";
 import {
@@ -227,6 +232,47 @@ function logInboxOutcome(config: ResolvedConfig, response: Response): Response {
   });
 }
 
+/**
+ * Report the claimed `actor` of an inbound activity whose signing key answered
+ * `410 Gone` to the DO's internal `__gone_check` route. Best effort: a body
+ * that does not parse, or a DO error, changes nothing about the `202` the
+ * inbox answers.
+ */
+async function reportGoneActor(
+  config: ResolvedConfig,
+  env: ActivityPubEnv,
+  body: Uint8Array,
+): Promise<void> {
+  let actor: string | undefined;
+  try {
+    const parsed = JSON.parse(new TextDecoder().decode(body)) as {
+      actor?: JsonValue;
+    };
+    actor = actorIri(parsed.actor);
+  } catch {
+    return;
+  }
+  if (!actor) return;
+  try {
+    const response = await forwardToDo(
+      config,
+      env,
+      `${config.iris.id}/__gone_check`,
+      {
+        method: "POST",
+        body: JSON.stringify({ actor }),
+        extra: {
+          [INTERNAL_HEADERS.internal]: "1",
+          "content-type": "application/json",
+        },
+      },
+    );
+    await response.body?.cancel();
+  } catch {
+    // Best effort only.
+  }
+}
+
 /** Verify an inbound `POST /inbox` signature, via the override or the built-in. */
 async function verifySignature(config: ResolvedConfig, inbox: InboxRequest) {
   if (config.verifyInboxSignature) {
@@ -360,6 +406,10 @@ export function createActivityPub(
         emit(resolved, "info", ActivityPubLogEvent.SignatureRejected, {
           reason: result.reason,
         });
+        // If the claimed actor is one of our followers, the DO re-checks that
+        // actor itself and removes it only on its own origin's `410` — the
+        // unverified body is never trusted for anything more than that.
+        await reportGoneActor(resolved, env, bodyBytes);
         return text(202, "Accepted");
       }
       if (!result.ok) {

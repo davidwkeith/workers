@@ -388,6 +388,49 @@ describe("inbox", () => {
     ).toBe(false);
   });
 
+  it("queues a re-check of a follower whose signing key is gone", async () => {
+    // The front door can't verify the activity, so it only reports the claimed
+    // actor; the DO queues a re-check because that actor is a follower.
+    const config = makeConfig({
+      verifyInboxSignature: () => ({ ok: false, reason: "key_gone" }),
+    });
+    const handler = createActivityPub(config);
+    const stub = testEnv.ACTOR.get(testEnv.ACTOR.idFromName(actorUrl(config)));
+    await runInDurableObject(stub, async (_instance, state) => {
+      state.storage.sql.exec(
+        `INSERT INTO followers (actor, inbox, added_at) VALUES (?, ?, 1)`,
+        REMOTE,
+        `${REMOTE}/inbox`,
+      );
+    });
+    const res = await handler(
+      new Request(`${actorUrl(config)}/inbox`, {
+        method: "POST",
+        headers: { "content-type": "application/activity+json" },
+        body: JSON.stringify({
+          id: `${REMOTE}#delete`,
+          type: "Delete",
+          actor: REMOTE,
+          object: REMOTE,
+        }),
+      }),
+      testEnv,
+      ctx,
+    );
+    expect(res.status).toBe(202);
+    await runInDurableObject(stub, async (_instance, state) => {
+      const queued = state.storage.sql
+        .exec<{ actor: string }>(`SELECT actor FROM gone_check`)
+        .toArray();
+      expect(queued).toEqual([{ actor: REMOTE }]);
+      // Unverified: the follower stays until the DO's own fetch sees a 410.
+      const followers = state.storage.sql
+        .exec<{ n: number }>(`SELECT COUNT(*) AS n FROM followers`)
+        .one().n;
+      expect(followers).toBe(1);
+    });
+  });
+
   it("keeps 401 for a permanent (cryptographic) signature failure", async () => {
     const config = makeConfig({
       verifyInboxSignature: () => ({ ok: false, reason: "signature_invalid" }),

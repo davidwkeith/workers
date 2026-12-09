@@ -187,6 +187,9 @@ signature is rejected as `key_gone`, and the inbox answers **`202`**, not
 `503`, so the peer stops redelivering an activity that can never verify. The
 activity is dropped unprocessed. A `404` stays `key_unresolved` and `503`,
 because it can be temporary. A custom `KeyResolver` can return `KEY_GONE` too.
+If the dropped activity's `actor` is a follower, the actor's Durable Object
+re-fetches that actor IRI from the alarm and removes the follower only when the
+IRI itself answers `410`; a `2xx` or `404` leaves the follower in place.
 
 ## Delivery safety
 

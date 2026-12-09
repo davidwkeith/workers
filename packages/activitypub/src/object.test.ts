@@ -313,6 +313,34 @@ describe("inbox handling", () => {
     });
   });
 
+  it("does not drop a follower on another actor's Delete naming it", async () => {
+    // A signed peer must not unfollow someone else by naming that follower as
+    // the object of its own `Delete`.
+    const { username, stub } = freshUser();
+    await runInDurableObject(stub, async (instance, state) => {
+      state.storage.sql.exec(
+        `INSERT INTO followers (actor, inbox, added_at) VALUES (?, NULL, ?)`,
+        REMOTE,
+        1,
+      );
+      const res = await instance.fetch(
+        inboxRequest(
+          username,
+          JSON.stringify({
+            type: "Delete",
+            actor: "https://evil.example/users/mallory",
+            object: REMOTE,
+          }),
+        ),
+      );
+      expect(res.status).toBe(202);
+      const remaining = state.storage.sql
+        .exec<{ n: number }>(`SELECT COUNT(*) AS n FROM followers`)
+        .one().n;
+      expect(remaining).toBe(1);
+    });
+  });
+
   it("ignores an Undo carrying an embedded Follow with no actor", async () => {
     const { username, stub } = freshUser();
     await runInDurableObject(stub, async (instance) => {
@@ -5158,6 +5186,123 @@ describe("__client/follow_requests (#473)", () => {
         "https://remote.example/users/older-pending",
         "https://remote.example/users/newer-pending",
       ]);
+    });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Gone-key follower re-check (`__gone_check`)
+// ---------------------------------------------------------------------------
+
+/** A request to the internal `__gone_check` route, as the front door sends it. */
+function goneCheckRequest(
+  username: string,
+  actor: string,
+  internal = true,
+): Request {
+  const iris = deriveIris(BASE, username);
+  return new Request(`${iris.id}/__gone_check`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      [INTERNAL_HEADERS.config]: cfgHeader(username),
+      ...(internal ? { [INTERNAL_HEADERS.internal]: "1" } : {}),
+    },
+    body: JSON.stringify({ actor }),
+  });
+}
+
+describe("gone-key follower re-check", () => {
+  it("is internal-only", async () => {
+    const { username, stub } = freshUser();
+    await runInDurableObject(stub, async (instance, state) => {
+      seedFollower(state);
+      const res = await instance.fetch(
+        goneCheckRequest(username, REMOTE, false),
+      );
+      expect(res.status).toBe(404);
+      expect(counts(state, "gone_check")).toBe(0);
+    });
+  });
+
+  it("queues only a current follower, once", async () => {
+    const { username, stub } = freshUser();
+    await runInDurableObject(stub, async (instance, state) => {
+      const stranger = await instance.fetch(goneCheckRequest(username, REMOTE));
+      expect(stranger.status).toBe(202);
+      expect(await stranger.json()).toEqual({ queued: false });
+      expect(counts(state, "gone_check")).toBe(0);
+
+      seedFollower(state);
+      const first = await instance.fetch(goneCheckRequest(username, REMOTE));
+      expect(await first.json()).toEqual({ queued: true });
+      await instance.fetch(goneCheckRequest(username, REMOTE));
+      expect(counts(state, "gone_check")).toBe(1);
+    });
+  });
+
+  it("removes the follower only when the actor IRI itself answers 410", async () => {
+    const { username, stub } = freshUser();
+    await runInDurableObject(stub, async (instance, state) => {
+      seedFollower(state);
+      await instance.fetch(goneCheckRequest(username, REMOTE));
+      const fetched: string[] = [];
+      await withFetch(
+        async (url) => {
+          fetched.push(String(url));
+          return new Response("Gone", { status: 410 });
+        },
+        async () => {
+          await instance.fetch(deliverRequest(username, {}));
+        },
+      );
+      expect(fetched).toEqual([REMOTE]);
+      expect(counts(state, "followers")).toBe(0);
+      expect(counts(state, "gone_check")).toBe(0);
+    });
+  });
+
+  it.each([200, 404])(
+    "keeps the follower and ends the check on a %i",
+    async (status) => {
+      // 2xx: the account is still there. 404: can be temporary, so it is never
+      // taken as proof the account is gone.
+      const { username, stub } = freshUser();
+      await runInDurableObject(stub, async (instance, state) => {
+        seedFollower(state);
+        await instance.fetch(goneCheckRequest(username, REMOTE));
+        await withFetch(
+          async () => new Response(status === 200 ? "{}" : "nope", { status }),
+          async () => {
+            await instance.fetch(deliverRequest(username, {}));
+          },
+        );
+        expect(counts(state, "followers")).toBe(1);
+        expect(counts(state, "gone_check")).toBe(0);
+      });
+    },
+  );
+
+  it("backs off on a transient failure, keeping the follower", async () => {
+    const { username, stub } = freshUser();
+    await runInDurableObject(stub, async (instance, state) => {
+      seedFollower(state);
+      await instance.fetch(goneCheckRequest(username, REMOTE));
+      await withFetch(
+        async () => new Response("busy", { status: 503 }),
+        async () => {
+          await instance.fetch(deliverRequest(username, {}));
+        },
+      );
+      expect(counts(state, "followers")).toBe(1);
+      const row = state.storage.sql
+        .exec<{
+          attempts: number;
+          next_at: number;
+        }>(`SELECT attempts, next_at FROM gone_check`)
+        .one();
+      expect(row.attempts).toBe(1);
+      expect(row.next_at).toBeGreaterThan(Date.now());
     });
   });
 });

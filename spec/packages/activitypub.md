@@ -121,7 +121,15 @@ large media; bodies **MUST** stream and **MUST NOT** be buffered in the DO.
   be temporary (a replica answering before the actor row exists, a misroute
   during a migration, or a server that answers `404` to a requester it has
   blocked), and dropping a real activity on it would be a silent loss, so it
-  stays `key_unresolved` and `503`. The default key resolver logs *why*
+  stays `key_unresolved` and `503`. If the dropped activity's claimed `actor`
+  is one of the owner's followers, the front door reports it to the DO's
+  internal `__gone_check` route, which queues a re-check (`gone_check` table,
+  off the critical path on the alarm). The DO fetches that actor IRI itself,
+  signed, and removes the follower only on a `410` from it: the origin that
+  owns the account says it is gone. A `2xx` or a `404` ends the check with no
+  change; other failures back off like deliveries. A `Delete` removes a
+  follower only when its `object` is its own (signer-bound) `actor`, so a peer
+  cannot unfollow someone else on their behalf. The default key resolver logs *why*
   resolution failed (`activitypub.key_resolution.failed`: `reason`, `host`,
   `status` when available) rather than only the generic rejection reason,
   since `key_unresolved` alone doesn't distinguish a network error from a
