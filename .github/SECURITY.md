@@ -16,7 +16,7 @@ to understand and address the issue before any public disclosure.
 
 ## Supported versions
 
-All `@dwk/*` packages are currently pre-1.0 (`0.1.0-beta.N`, see
+All `@dwk/*` packages are currently pre-1.0 (`1.0.0-beta.N`, see
 [`.changeset/pre.json`](../.changeset/pre.json)). Security fixes land on the
 latest prerelease of each affected package; there are no older maintained
 release lines yet.

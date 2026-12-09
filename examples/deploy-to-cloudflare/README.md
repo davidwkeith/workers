@@ -48,6 +48,6 @@ or rewrite protocol traffic, and the canonical-domain rules identity depends on.
 ## Note on isolation
 
 This directory is deliberately **not** part of the pnpm workspace: its `@dwk`
-dependencies come from npm (the published `0.1.0-beta.N` prereleases), so
+dependencies come from npm (the published `1.0.0-beta.N` prereleases), so
 Cloudflare's deploy button can build it in isolation — and so it exercises
 exactly what a third-party consumer of the published packages gets.
