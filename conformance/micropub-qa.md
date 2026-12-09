@@ -38,6 +38,12 @@ paper-trailed.
 | Token endpoint         | `https://conformance.dwk.io/token`                                                                                                     |
 | Consent auth           | `CONFORMANCE_PASSWORD` (Cloudflare Worker secret)                                                                                      |
 
+micropub.rocks sends no DPoP proof, so the target opts into unbound Bearer
+tokens for Micropub only: its IndieAuth issues them for the Micropub scopes
+(`create`, `update`, `delete`, `undelete`, `media`) and `@dwk/micropub` accepts
+them (`acceptBearerTokens`, `packages/conformance-target/src/config.ts`). Every
+other mount stays DPoP-only.
+
 Discovery is confirmed wired up — the homepage's `<link>` tags mean
 micropub.rocks (or any IndieAuth client) can go straight from the "Me" URL to
 every endpoint below without being told them individually.
