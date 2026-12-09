@@ -1281,14 +1281,24 @@ describe("buildMastodonBackend", () => {
         // else's — either still queued in `delivery` (our `/__resolve` drive
         // got there first) or already POSTed through the stub (the real alarm
         // did, and its 202 removed the row). Which one is alarm-scheduling
-        // luck; the end state is not.
+        // luck; the end state is not. The alarm can also be mid-delivery:
+        // the stub has recorded its POST, but the 202 has not yet deleted
+        // the row. Then the same `Accept` shows in both lists, so count each
+        // activity `id` once.
         const delivered = [
-          ...state.storage.sql
-            .exec<{ inbox: string; json: string }>(
-              `SELECT inbox, json FROM delivery`,
-            )
-            .toArray(),
-          ...inboxPosts,
+          ...new Map(
+            [
+              ...state.storage.sql
+                .exec<{ inbox: string; json: string }>(
+                  `SELECT inbox, json FROM delivery`,
+                )
+                .toArray(),
+              ...inboxPosts,
+            ].map((d) => [
+              `${d.inbox}\n${(JSON.parse(d.json) as { id?: string }).id ?? d.json}`,
+              d,
+            ]),
+          ).values(),
         ];
         expect(delivered).toHaveLength(1);
         expect(delivered[0]?.inbox).toBe(`${follower}/inbox`);
