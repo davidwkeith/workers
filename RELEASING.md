@@ -47,8 +47,14 @@ section before proceeding to the version bump below.
 
 - **Changesets**, independent semver per package. Config in `.changeset/config.json`
   (`access: public`, `commit: false`, changelog via `@changesets/cli/changelog`).
-- **Pre mode is active.** `.changeset/pre.json` exists with `tag: beta`, so every
-  package currently sits at `0.1.0-beta.N`. Nothing has hit a stable `1.0.0` yet.
+- **Pre mode is active.** `.changeset/pre.json` exists and holds only
+  `"mode": "pre"` and `"tag": "beta"`. Every package sits at `1.0.0-beta.N`
+  (each package has its own `N`). Nothing has hit a stable `1.0.0` yet. A
+  newly added package (at `0.0.0`) joins at whatever its first changeset
+  implies: `minor` gives `0.1.0-beta.0`, `major` gives `1.0.0-beta.0`.
+  Changesets 3 keeps the changesets already applied in this pre-release line
+  as files in `.changeset/pre/`, not in `pre.json`. A pending changeset is a
+  file directly in `.changeset/`.
   **Dist-tag caveat:** despite the `beta` pre-mode tag, `changeset publish`
   publishes packages that have _never had a stable release_ to the **`latest`**
   dist-tag, not `beta` (see the "Dist-tags" gotcha below). So until a `1.0.0`
@@ -108,9 +114,13 @@ section before proceeding to the version bump below.
    pnpm changeset          # pick affected packages + bump type; commit the .md
    ```
 
-2. **Apply versions locally.** In pre mode this bumps `0.1.0-beta.N` →
-   `0.1.0-beta.(N+1)`, consumes the pending changesets into `pre.json`, and
-   writes CHANGELOGs:
+2. **Apply versions locally.** In pre mode this bumps each affected package
+   from `1.0.0-beta.N` to `1.0.0-beta.(N+1)`, writes its CHANGELOG entry, and
+   moves each applied changeset file from `.changeset/` into `.changeset/pre/`.
+   `pre.json` does not change. Packages that depend on a bumped package also
+   get a bump and an "Updated dependencies" entry
+   (`updateInternalDependencies: patch`). With no pending changesets, it
+   changes nothing:
 
    ```bash
    pnpm changeset version
@@ -148,8 +158,8 @@ When the packages are ready for a real `>=1.0.0` on the `latest` tag:
 2. Exit pre mode and re-version:
 
    ```bash
-   pnpm changeset pre exit          # removes pre.json
-   pnpm changeset version           # collapses the betas into the next stable
+   pnpm changeset pre exit          # sets "mode": "exit" in pre.json
+   pnpm changeset version           # 1.0.0-beta.N → 1.0.0; deletes pre.json and the consumed .changeset/pre/ files
    git add -A && git commit -m "chore(release): 1.0.0"
    git push origin main
    ```
@@ -236,27 +246,29 @@ publish` sends packages that have _never had a stable release_ to the `latest`
 - **Build before test.** Any CI step that runs the test suite must build first;
   vitest resolves sibling `@dwk/*` deps through their `dist/` `exports`.
 
-## Recovering from a bad publish / inconsistent `pre.json`
+## Recovering from a bad publish / inconsistent pre-release state
 
-If a package's `package.json` version and `.changeset/pre.json` disagree — e.g. a
-package sits at `0.0.0` (a bad/partial publish) while one of its changesets is
-already listed in `pre.json`'s applied `changesets` array but the version was
-never bumped — do **not** just run `changeset version` to fix it: in pre mode
+If a package's `package.json` version and the applied changesets disagree — e.g.
+a package sits at `0.0.0` (a bad/partial publish) while one of its changesets is
+already in `.changeset/pre/` (applied) but the version was never bumped — do
+**not** just run `changeset version` to fix it: in pre mode
 that consumes _every_ pending changeset across the whole workspace (bumping many
 unrelated packages) and still skips the already-applied changeset, silently
 losing its changelog entry. Instead reconstruct the intended end-state by hand
-for that one package (this is what PR #321 did for `@dwk/mcp`):
+for that one package (this is what PR #321 did for `@dwk/mcp`, when the
+older Changesets layout still listed `initialVersions` and the applied
+`changesets` in `pre.json`):
 
 1. Identify **only** the changesets that bump the affected package — grep the
    frontmatter, since an `mcp-*`-named changeset may actually bump a different
    package (e.g. the endpoint packages that contribute tools).
-2. Set `package.json` `version` to what those changesets imply from the package's
-   `initialVersions[...]` anchor in `pre.json` (e.g. `0.0.0` + a `minor`
-   changeset → `0.1.0-beta.0`; the first prerelease is `-beta.0`).
-3. In `pre.json`, add any of that package's not-yet-applied changesets to the
-   applied `changesets` array so all of them are marked consumed into that
-   version. Leave `initialVersions[...]` alone — it's the pre-enter anchor, not
-   the published version.
+2. Set `package.json` `version` to what those changesets imply: apply the
+   highest bump type to the last stable version (e.g. `0.0.0` + `minor` →
+   `0.1.0-beta.0`, `0.0.0` + `major` → `1.0.0-beta.0`); each later prerelease
+   of the same version adds 1 to `N`.
+3. Move any of that package's not-yet-applied changesets from `.changeset/`
+   into `.changeset/pre/` (`git mv`), so all of them are marked consumed into
+   that version. Do not edit `pre.json`; it holds only `mode` and `tag`.
 4. Write/extend the package's `CHANGELOG.md` with the new version's entry,
    copying the changeset bodies verbatim and prefixing each bullet with the short
    hash of the commit that added the changeset

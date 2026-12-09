@@ -19,8 +19,9 @@ host (marked `"private": true`, ships only as a Docker image), and
 `@dwk/conformance-target`, the deployed conformance Worker (`conformance.dwk.io`)
 every endpoint package composes into for the hosted suites.
 
-Versioning is via Changesets **pre mode** (`.changeset/pre.json`, tag `beta`);
-packages publish as `0.1.0-beta.N` prereleases, independent per package. Note
+Versioning is via Changesets **pre mode** (`.changeset/pre.json`, tag `beta`;
+applied changesets move to `.changeset/pre/`); packages publish as
+`1.0.0-beta.N` prereleases, independent per package. Note
 that in pre mode, packages with no prior stable release publish to the
 **`latest`** dist-tag, not `beta`, so plain `npm i @dwk/<pkg>` is the channel —
 see [`RELEASING.md`](./RELEASING.md) for the full release runbook.

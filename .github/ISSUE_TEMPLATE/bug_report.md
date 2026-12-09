@@ -7,7 +7,7 @@ labels: bug
 
 ## Package + version
 
-<!-- e.g. @dwk/solid-pod 0.1.0-beta.7 -->
+<!-- e.g. @dwk/solid-pod 1.0.0-beta.7 -->
 
 ## What happened
 
