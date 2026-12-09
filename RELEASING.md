@@ -49,7 +49,9 @@ section before proceeding to the version bump below.
   (`access: public`, `commit: false`, changelog via `@changesets/cli/changelog`).
 - **Pre mode is active.** `.changeset/pre.json` exists and holds only
   `"mode": "pre"` and `"tag": "beta"`. Every package sits at `1.0.0-beta.N`
-  (each package has its own `N`). Nothing has hit a stable `1.0.0` yet.
+  (each package has its own `N`). Nothing has hit a stable `1.0.0` yet. A
+  newly added package (at `0.0.0`) joins at whatever its first changeset
+  implies: `minor` gives `0.1.0-beta.0`, `major` gives `1.0.0-beta.0`.
   Changesets 3 keeps the changesets already applied in this pre-release line
   as files in `.changeset/pre/`, not in `pre.json`. A pending changeset is a
   file directly in `.changeset/`.
@@ -260,8 +262,10 @@ older Changesets layout still listed `initialVersions` and the applied
 1. Identify **only** the changesets that bump the affected package — grep the
    frontmatter, since an `mcp-*`-named changeset may actually bump a different
    package (e.g. the endpoint packages that contribute tools).
-2. Set `package.json` `version` to what those changesets imply (the first
-   prerelease is `-beta.0`; each later version adds 1 to `N`).
+2. Set `package.json` `version` to what those changesets imply: apply the
+   highest bump type to the last stable version (e.g. `0.0.0` + `minor` →
+   `0.1.0-beta.0`, `0.0.0` + `major` → `1.0.0-beta.0`); each later prerelease
+   of the same version adds 1 to `N`.
 3. Move any of that package's not-yet-applied changesets from `.changeset/`
    into `.changeset/pre/` (`git mv`), so all of them are marked consumed into
    that version. Do not edit `pre.json`; it holds only `mode` and `tag`.
