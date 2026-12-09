@@ -10,6 +10,7 @@ import {
   type ActivityPubConfig,
 } from "./config.js";
 import { ActivityPubLogEvent } from "./log.js";
+import { KEY_GONE } from "./signature.js";
 
 /**
  * Tests for config resolution and the default key resolver. The resolver is the
@@ -567,6 +568,45 @@ describe("default key resolver", () => {
         }),
       );
     });
+
+    it("returns KEY_GONE for a 410 key document, logged at debug", async () => {
+      // Mastodon answers 410 for a deleted account's actor document, then
+      // broadcasts that account's `Delete`: the key is gone for good, which
+      // the inbox must tell apart from a temporary miss (`null`).
+      const { logger, debug, warn } = fakeLogger();
+      const resolve = resolverWithLogger(
+        vi.fn(
+          async () => new Response("Gone", { status: 410 }),
+        ) as unknown as typeof fetch,
+        logger,
+      );
+      expect(await resolve(KEY_ID)).toBe(KEY_GONE);
+      expect(debug).toHaveBeenCalledWith(
+        ActivityPubLogEvent.KeyResolutionFailed,
+        expect.objectContaining({
+          reason: "gone",
+          host: "remote.example",
+          status: 410,
+        }),
+      );
+      expect(warn).not.toHaveBeenCalled();
+    });
+
+    it.each([404, 503])(
+      "returns null (a temporary miss) for a %i key document",
+      async (status) => {
+        // A 404 can be temporary (a replica that lacks the actor row yet, a
+        // migration misroute, a block hidden behind 404), so it must keep the
+        // peer redelivering rather than drop the activity.
+        const resolve = resolveConfig({
+          ...VALID,
+          fetch: vi.fn(
+            async () => new Response("nope", { status }),
+          ) as unknown as typeof fetch,
+        }).keyResolver;
+        expect(await resolve(KEY_ID)).toBeNull();
+      },
+    );
 
     it("logs attacker-trivial-to-trigger failures at debug, not warn", async () => {
       // A malformed `keyId` and a malformed/missing-key document are both

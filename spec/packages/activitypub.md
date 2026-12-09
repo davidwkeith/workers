@@ -112,11 +112,19 @@ large media; bodies **MUST** stream and **MUST NOT** be buffered in the DO.
   anti-scraper challenge layer the signer's host runs blocks an unidentified
   client — see `userAgent` below) — answers **`503` + `Retry-After`** so the
   peer redelivers, rather than `401` which permanently drops the activity
-  (Mastodon 4.6). Cryptographic/format failures stay `401`. The default key
-  resolver logs *why* resolution failed
-  (`activitypub.key_resolution.failed`: `reason`, `host`, `status` when
-  available) rather than only the generic rejection reason, since
-  `key_unresolved` alone doesn't distinguish a network error from a
+  (Mastodon 4.6). Cryptographic/format failures stay `401`. A **permanent**
+  key miss — the key document answers `410 Gone`, as a deleted Mastodon
+  account's does while that account's `Delete` is broadcast — is reported as
+  `key_gone` (the resolver returns `KEY_GONE`) and answers **`202`**: the
+  activity can never be verified, so it is dropped unprocessed and the peer
+  stops redelivering it. A `404` is deliberately *not* treated as gone: it can
+  be temporary (a replica answering before the actor row exists, a misroute
+  during a migration, or a server that answers `404` to a requester it has
+  blocked), and dropping a real activity on it would be a silent loss, so it
+  stays `key_unresolved` and `503`. The default key resolver logs *why*
+  resolution failed (`activitypub.key_resolution.failed`: `reason`, `host`,
+  `status` when available) rather than only the generic rejection reason,
+  since `key_unresolved` alone doesn't distinguish a network error from a
   challenge/redirect loop (or, on Cloudflare, a same-zone key fetch looped by
   the zone's Flexible SSL/TLS mode — see the package README).
 - Inbound **quote posts** are stored like any `Create`. For the client API,

@@ -25,7 +25,9 @@ import { assertIntegrityKey } from "./integrity.js";
 import { DEFAULT_USER_AGENT } from "./http.js";
 import { ActivityPubLogEvent } from "./log.js";
 import {
+  KEY_GONE,
   signGetRequest,
+  type KeyGone,
   type KeyResolver,
   type ResolvedKey,
   type SignerKey,
@@ -374,7 +376,7 @@ function defaultKeyResolver(
   userAgent: string,
   signer: SignerKey | null,
 ): KeyResolver {
-  return async (keyId: string): Promise<ResolvedKey | null> => {
+  return async (keyId: string): Promise<ResolvedKey | KeyGone | null> => {
     // The key IRI is the actor (or key) document URL with its fragment
     // stripped. Parse it as a URL so the fragment is removed per the URL spec
     // (rather than by string surgery) and an unparseable `keyId` is rejected
@@ -444,6 +446,23 @@ function defaultKeyResolver(
           : {}),
       });
       return null;
+    }
+    if (response.status === 410) {
+      // `410 Gone` means the key document is gone for good — Mastodon answers
+      // it for a deleted account, then broadcasts that account's `Delete` to
+      // every inbox it knows. No retry will ever verify such an activity, so
+      // this is `KEY_GONE`, not a `null` miss that asks the peer to redeliver.
+      // `404` stays a `null` miss: it can be temporary (a replica answering
+      // before the actor row exists, a misroute during a migration, or a
+      // server that hides a block behind `404`), and dropping a real activity
+      // on it would be a silent loss. `debug`: any `keyId` can point at a
+      // `410`, so it's no operator-facing signal.
+      logger.debug(ActivityPubLogEvent.KeyResolutionFailed, {
+        reason: "gone",
+        host,
+        status: response.status,
+      });
+      return KEY_GONE;
     }
     if (!response.ok) {
       logger.warn(ActivityPubLogEvent.KeyResolutionFailed, {

@@ -350,6 +350,18 @@ export function createActivityPub(
         body: bodyBytes,
       };
       const result = await verifySignature(resolved, inbox);
+      if (!result.ok && result.reason === "key_gone") {
+        // The signer's key document is permanently gone (`410`): most
+        // often a deleted account's own `Delete`, which Mastodon broadcasts to
+        // every inbox it knows. The activity can never be verified, so it is
+        // dropped unprocessed and answered `202`: a `503` asks the peer to
+        // redeliver, and Mastodon before 4.6 also redelivers a `401`. `info`,
+        // not `warn`: this is routine fediverse traffic.
+        emit(resolved, "info", ActivityPubLogEvent.SignatureRejected, {
+          reason: result.reason,
+        });
+        return text(202, "Accepted");
+      }
       if (!result.ok) {
         emit(resolved, "warn", ActivityPubLogEvent.SignatureRejected, {
           reason: result.reason,
