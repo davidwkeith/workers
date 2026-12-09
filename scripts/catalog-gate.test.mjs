@@ -54,9 +54,9 @@ function fixture() {
       },
     },
     packages: [
-      { name: "@dwk/webmention", version: "0.1.0-beta.2" },
-      { name: "@dwk/solid-pod", version: "0.1.0-beta.2" },
-      { name: "@dwk/rdf", version: "0.1.0-beta.2" },
+      { name: "@dwk/webmention", version: "1.0.0-beta.2" },
+      { name: "@dwk/solid-pod", version: "1.0.0-beta.2" },
+      { name: "@dwk/rdf", version: "1.0.0-beta.2" },
     ],
   };
 }
@@ -164,7 +164,7 @@ test("requires must reference known catalog ids, never itself", () => {
 
 test("a workspace package missing from both workers and libraries is a violation", () => {
   const input = fixture();
-  input.packages.push({ name: "@dwk/dpop", version: "0.1.0-beta.2" });
+  input.packages.push({ name: "@dwk/dpop", version: "1.0.0-beta.2" });
   const violations = evaluateCatalog(input);
   assert.equal(violations.length, 1);
   assert.match(violations[0], /@dwk\/dpop/);
