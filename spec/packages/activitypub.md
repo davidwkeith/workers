@@ -134,13 +134,22 @@ large media; bodies **MUST** stream and **MUST NOT** be buffered in the DO.
   per actor and returns; otherwise it does nothing. The alarm fetches the
   actor document again (signed, SSRF-safe). Only a `410` whose final URL has
   the actor's origin deletes the `followers` row
-  (`activitypub.follower.gone`, `outcome: "removed"`). A `2xx` keeps the
+  (`activitypub.follower.gone`, `outcome: "removed"`) and deletes the queued
+  `delivery` rows to that follower's personal inbox (`purged`). It never
+  purges a shared inbox (the instance is still live, and its rows can carry
+  activities for other actors there), nor an inbox another `followers` or
+  `following` row still names. A `2xx` keeps the
   follower and drops the row (`outcome: "kept"`). Any other result (network
   error, `404`, `5xx`, a `410` from another origin) never removes a follower:
   the row retries with the delivery backoff (`activitypub.delivery.failed`,
   `stage: "gone"`) and is dropped at the attempts ceiling. A follower who
   leaves before the alarm runs cancels the check. The `following` side
-  (accounts this actor follows) is not changed.
+  (accounts this actor follows) is not changed. The IRI must match
+  `followers.actor` exactly: the reported IRI is WHATWG-canonical
+  (`new URL(…).href`), but `followers.actor` is stored as the `Follow` sent it,
+  so a follower whose stored IRI is not canonical (an uppercase host, an
+  explicit `:443`) is not removed. The `Undo`, `Delete` and `Reject` lookups
+  match exactly in the same way.
 - The default key resolver logs *why*
   resolution failed (`activitypub.key_resolution.failed`: `reason`, `host`,
   `status` when available) rather than only the generic rejection reason,

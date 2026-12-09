@@ -5362,6 +5362,98 @@ describe("gone followers (410 actor document)", () => {
     });
   });
 
+  function queueDelivery(sql: SqlStorage, inbox: string): void {
+    sql.exec(
+      `INSERT INTO delivery (inbox, json, attempts, next_at) VALUES (?, '{}', 0, ?)`,
+      inbox,
+      Date.now() + 3_600_000,
+    );
+  }
+
+  function deliveriesTo(sql: SqlStorage, inbox: string): number {
+    return sql
+      .exec<{
+        n: number;
+      }>(`SELECT COUNT(*) AS n FROM delivery WHERE inbox = ?`, inbox)
+      .one().n;
+  }
+
+  async function removeGone(
+    instance: { fetch(request: Request): Promise<Response> },
+    username: string,
+  ): Promise<void> {
+    await instance.fetch(goneReport(username, GONE));
+    await withFetch(
+      async () => new Response("Gone", { status: 410 }),
+      () => instance.fetch(resolveRequest(username)),
+    );
+  }
+
+  it("purges the queued deliveries to a removed follower's personal inbox", async () => {
+    const { username, stub } = freshUser();
+    const personal = `${GONE}/inbox`;
+    const other = "https://elsewhere.example/inbox";
+    await runInDurableObject(stub, async (instance, state) => {
+      const sql = state.storage.sql;
+      seedFollower(sql, GONE, personal);
+      queueDelivery(sql, personal);
+      queueDelivery(sql, personal);
+      queueDelivery(sql, other);
+      await removeGone(instance, username);
+      expect(isFollower(sql, GONE)).toBe(false);
+      expect(deliveriesTo(sql, personal)).toBe(0);
+      expect(deliveriesTo(sql, other)).toBe(1);
+    });
+  });
+
+  it("keeps the queued deliveries to a shared inbox, which serves the live instance", async () => {
+    const { username, stub } = freshUser();
+    const shared = "https://remote.example/inbox";
+    await runInDurableObject(stub, async (instance, state) => {
+      const sql = state.storage.sql;
+      sql.exec(
+        `INSERT INTO followers (actor, inbox, shared_inbox, added_at) VALUES (?, ?, ?, ?)`,
+        GONE,
+        shared,
+        shared,
+        Date.now(),
+      );
+      queueDelivery(sql, shared);
+      await removeGone(instance, username);
+      expect(isFollower(sql, GONE)).toBe(false);
+      expect(deliveriesTo(sql, shared)).toBe(1);
+    });
+  });
+
+  it("keeps the queued deliveries to an inbox another follower still uses", async () => {
+    const { username, stub } = freshUser();
+    const inbox = "https://remote.example/inbox";
+    await runInDurableObject(stub, async (instance, state) => {
+      const sql = state.storage.sql;
+      seedFollower(sql, GONE, inbox);
+      seedFollower(sql, REMOTE, inbox);
+      queueDelivery(sql, inbox);
+      await removeGone(instance, username);
+      expect(isFollower(sql, GONE)).toBe(false);
+      expect(deliveriesTo(sql, inbox)).toBe(1);
+    });
+  });
+
+  it("matches the follower IRI exactly, so a non-canonical stored IRI is not removed", async () => {
+    // `goneActor` is WHATWG-canonical (`new URL(...).href`); `followers.actor`
+    // is stored as the `Follow` sent it. Like the `Undo`/`Delete`/`Reject`
+    // lookups, the report matches only the exact string.
+    const { username, stub } = freshUser();
+    const stored = "https://REMOTE.example:443/users/gone";
+    await runInDurableObject(stub, async (instance, state) => {
+      seedFollower(state.storage.sql, stored);
+      const res = await instance.fetch(goneReport(username, GONE));
+      expect(res.status).toBe(202);
+      expect(goneRows(state.storage.sql)).toBe(0);
+      expect(isFollower(state.storage.sql, stored)).toBe(true);
+    });
+  });
+
   it("drops a queued check, without a fetch, when the follower already left", async () => {
     const { username, stub } = freshUser();
     await runInDurableObject(stub, async (instance, state) => {

@@ -82,7 +82,8 @@ export const ActivityPubLogEvent = {
    * A follower whose own origin answered `410 Gone` for its actor document
    * (a deleted account) was checked again from the alarm. Fields: `host`,
    * `outcome`: `removed` (the alarm's own fetch also got `410` from that
-   * origin, so the `followers` row was deleted) or `kept` (the document
+   * origin, so the `followers` row was deleted; `purged` counts the queued
+   * deliveries to its personal inbox that were deleted with it) or `kept` (the document
    * answered `2xx` again); or, from the front door, `report_failed` (the
    * inbox could not hand the report to the Durable Object). A check whose
    * fetch fails or answers any other status is retried and surfaces as

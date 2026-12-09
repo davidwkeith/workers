@@ -4626,14 +4626,54 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       });
       return;
     }
+    let purged = 0;
     if (outcome === "gone") {
+      const follower = this.#sql
+        .exec<{
+          inbox: string | null;
+          shared_inbox: string | null;
+        }>(
+          `SELECT inbox, shared_inbox FROM followers WHERE actor = ?`,
+          row.actor,
+        )
+        .toArray()[0];
       this.#sql.exec(`DELETE FROM followers WHERE actor = ?`, row.actor);
+      if (follower) purged = this.#purgeDeadInbox(follower);
     }
     this.#sql.exec(`DELETE FROM pending_accept WHERE seq = ?`, row.seq);
     this.#logDelivery(ActivityPubLogEvent.FollowerGone, {
       host,
       outcome: outcome === "gone" ? "removed" : "kept",
+      ...(outcome === "gone" ? { purged } : {}),
     });
+  }
+
+  /**
+   * Delete the queued deliveries to a removed follower's own inbox, so they
+   * stop retrying it until the attempts ceiling. Only a personal inbox is
+   * purged: a shared inbox (stored in `inbox` when the actor has one) serves
+   * the whole instance, which is still live, and its queued rows can carry
+   * activities for other actors there. A personal inbox that another
+   * follower or followed row still names is kept too. Returns the rows
+   * deleted.
+   */
+  #purgeDeadInbox(follower: {
+    inbox: string | null;
+    shared_inbox: string | null;
+  }): number {
+    const inbox = follower.inbox;
+    if (!inbox || inbox === follower.shared_inbox) return 0;
+    const shared =
+      this.#sql
+        .exec<{ n: number }>(
+          `SELECT (SELECT COUNT(*) FROM followers WHERE inbox = ?1 OR shared_inbox = ?1)
+                + (SELECT COUNT(*) FROM following WHERE inbox = ?1 OR shared_inbox = ?1) AS n`,
+          inbox,
+        )
+        .one().n > 0;
+    if (shared) return 0;
+    return this.#sql.exec(`DELETE FROM delivery WHERE inbox = ?`, inbox)
+      .rowsWritten;
   }
 
   /**
