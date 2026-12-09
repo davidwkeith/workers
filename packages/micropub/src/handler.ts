@@ -57,7 +57,14 @@ import {
   type MicropubVenueStore,
   type Venue,
 } from "./venues.js";
-import { authorize, hasScope, tokenFromHeader, type AuthEnv } from "./auth.js";
+import {
+  authorize,
+  hasScope,
+  insufficientScope,
+  tokenFromHeader,
+  type AuthEnv,
+  type AuthFailure,
+} from "./auth.js";
 import {
   createMicropubMediaStore,
   MEDIA_EXTENSIONS,
@@ -90,6 +97,7 @@ const CORS_HEADERS = {
   "access-control-allow-origin": "*",
   "access-control-allow-methods": "GET, POST, OPTIONS",
   "access-control-allow-headers": "Authorization, DPoP, Content-Type",
+  "access-control-expose-headers": "Location, WWW-Authenticate",
 } as const;
 
 function json(body: unknown, status = 200): Response {
@@ -111,6 +119,13 @@ function sourceListItem(record: PostRecord): Mf2Object {
 /** A Micropub error body (`{ error, error_description }`) at `status`. */
 function error(code: string, description: string, status: number): Response {
   return json({ error: code, error_description: description }, status);
+}
+
+/** The error response for a failed authorization, with its challenge. */
+function authError(auth: AuthFailure): Response {
+  const response = error(auth.error, auth.description, auth.status);
+  if (auth.challenge) response.headers.set("WWW-Authenticate", auth.challenge);
+  return response;
 }
 
 function noContent(): Response {
@@ -497,7 +512,7 @@ async function handleMediaUpload(
       reason: auth.error,
       status: auth.status,
     });
-    return error(auth.error, auth.description, auth.status);
+    return authError(auth);
   }
 
   // Reject oversized uploads before `formData()` buffers the whole body.
@@ -631,7 +646,7 @@ async function handleMediaQuery(
       reason: auth.error,
       status: auth.status,
     });
-    return error(auth.error, auth.description, auth.status);
+    return authError(auth);
   }
 
   const params = new URL(request.url).searchParams;
@@ -701,7 +716,7 @@ async function handleMediaAction(
       reason: auth.error,
       status: auth.status,
     });
-    return error(auth.error, auth.description, auth.status);
+    return authError(auth);
   }
 
   const contentType = request.headers.get("content-type") ?? "";
@@ -739,12 +754,16 @@ async function handleMediaAction(
   if (!hasScope(auth.claims.scope, [action])) {
     emit(config, "warn", MicropubLogEvent.AuthRejected, {
       reason: "insufficient_scope",
-      status: 403,
+      status: 401,
     });
-    return error(
-      "insufficient_scope",
-      `media \`${action}\` requires both the \`${action}\` and \`media\` scopes`,
-      403,
+    return authError(
+      insufficientScope(
+        request,
+        config,
+        auth.claims,
+        [action],
+        `media \`${action}\` requires both the \`${action}\` and \`media\` scopes`,
+      ),
     );
   }
   if (!url) {
@@ -920,7 +939,7 @@ async function handleQuery(
       reason: auth.error,
       status: auth.status,
     });
-    return error(auth.error, auth.description, auth.status);
+    return authError(auth);
   }
 
   const params = new URL(request.url).searchParams;
@@ -1309,7 +1328,7 @@ async function handleAction(
       reason: auth.error,
       status: auth.status,
     });
-    return error(auth.error, auth.description, auth.status);
+    return authError(auth);
   }
 
   // Authorized: only now stream any uploaded multipart files to R2 and fold
