@@ -339,6 +339,32 @@ describe("inbox", () => {
     expect(res.headers.get("retry-after")).toBe("60");
   });
 
+  it("answers 202, without processing, when the signer key is gone", async () => {
+    // A deleted account's `Delete` arrives signed by a key whose document now
+    // answers 410. It can never verify; 202 stops the peer redelivering it,
+    // where 503 (and, before Mastodon 4.6, 401) would be retried.
+    const config = makeConfig({
+      verifyInboxSignature: () => ({ ok: false, reason: "key_gone" }),
+    });
+    const handler = createActivityPub(config);
+    const res = await handler(
+      new Request(`${actorUrl(config)}/inbox`, {
+        method: "POST",
+        headers: { "content-type": "application/activity+json" },
+        body: JSON.stringify({
+          id: "https://remote.example/users/gone#delete",
+          type: "Delete",
+          actor: "https://remote.example/users/gone",
+          object: "https://remote.example/users/gone",
+        }),
+      }),
+      testEnv,
+      ctx,
+    );
+    expect(res.status).toBe(202);
+    expect(res.headers.get("retry-after")).toBeNull();
+  });
+
   it("keeps 401 for a permanent (cryptographic) signature failure", async () => {
     const config = makeConfig({
       verifyInboxSignature: () => ({ ok: false, reason: "signature_invalid" }),

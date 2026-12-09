@@ -10,6 +10,7 @@ import {
   type ActivityPubConfig,
 } from "./config.js";
 import { ActivityPubLogEvent } from "./log.js";
+import { KEY_GONE } from "./signature.js";
 
 /**
  * Tests for config resolution and the default key resolver. The resolver is the
@@ -566,6 +567,42 @@ describe("default key resolver", () => {
           status: 301,
         }),
       );
+    });
+
+    it.each([404, 410])(
+      "returns KEY_GONE for a %i key document, logged at debug",
+      async (status) => {
+        // Mastodon answers 410 for a deleted account's actor document, then
+        // broadcasts that account's `Delete`: the key is gone for good, which
+        // the inbox must tell apart from a temporary miss (`null`).
+        const { logger, debug, warn } = fakeLogger();
+        const resolve = resolverWithLogger(
+          vi.fn(
+            async () => new Response("Gone", { status }),
+          ) as unknown as typeof fetch,
+          logger,
+        );
+        expect(await resolve(KEY_ID)).toBe(KEY_GONE);
+        expect(debug).toHaveBeenCalledWith(
+          ActivityPubLogEvent.KeyResolutionFailed,
+          expect.objectContaining({
+            reason: "gone",
+            host: "remote.example",
+            status,
+          }),
+        );
+        expect(warn).not.toHaveBeenCalled();
+      },
+    );
+
+    it("returns null (a temporary miss) for a 5xx key document", async () => {
+      const resolve = resolveConfig({
+        ...VALID,
+        fetch: vi.fn(
+          async () => new Response("busy", { status: 503 }),
+        ) as unknown as typeof fetch,
+      }).keyResolver;
+      expect(await resolve(KEY_ID)).toBeNull();
     });
 
     it("logs attacker-trivial-to-trigger failures at debug, not warn", async () => {

@@ -147,10 +147,35 @@ export interface ResolvedKey {
   readonly publicKeyPem: string;
 }
 
-/** Resolve a `keyId` to its owning actor + PEM public key (caller-supplied). */
+/**
+ * What a {@link KeyResolver} returns when the signer's key document is
+ * *permanently* gone — the remote answered `404` or `410`, as Mastodon does
+ * for a deleted account. Distinct from `null` (a miss that may be temporary,
+ * such as a network error), so the inbox can stop the peer redelivering an
+ * activity it can never verify. Build it with {@link KEY_GONE}.
+ */
+export interface KeyGone {
+  readonly gone: true;
+}
+
+/** The one {@link KeyGone} value a resolver returns for a permanently missing key. */
+export const KEY_GONE: KeyGone = Object.freeze({ gone: true as const });
+
+/** Whether a {@link KeyResolver} result is {@link KeyGone}. */
+export function isKeyGone(
+  value: ResolvedKey | KeyGone | null,
+): value is KeyGone {
+  return value !== null && "gone" in value && value.gone === true;
+}
+
+/**
+ * Resolve a `keyId` to its owning actor + PEM public key (caller-supplied).
+ * Return `null` when the key cannot be resolved right now (the inbox asks the
+ * peer to redeliver), or {@link KEY_GONE} when it never will be.
+ */
 export type KeyResolver = (
   keyId: string,
-) => Promise<ResolvedKey | null> | ResolvedKey | null;
+) => Promise<ResolvedKey | KeyGone | null> | ResolvedKey | KeyGone | null;
 
 /** Machine-readable reason an inbound signature was rejected. */
 export type VerifyFailureReason =
@@ -162,6 +187,7 @@ export type VerifyFailureReason =
   | "digest_mismatch"
   | "stale_date"
   | "key_unresolved"
+  | "key_gone"
   | "bad_key"
   | "signature_invalid";
 
@@ -269,6 +295,7 @@ async function verifyInboxSignatureCavage(
 
   const resolved = await resolveKey(keyId);
   if (!resolved) return { ok: false, reason: "key_unresolved" };
+  if (isKeyGone(resolved)) return { ok: false, reason: "key_gone" };
 
   let key: CryptoKey;
   try {
@@ -308,15 +335,18 @@ function headersRecord(headers: Headers): Record<string, string> {
  * diagnostic block, tests) only ever see one stable set of reasons regardless
  * of which profile rejected the request. `importFailed` distinguishes a
  * `key_unresolved` the library reported because our own PEM import threw
- * (`bad_key`, matching the draft-cavage path) from a genuine resolver miss.
+ * (`bad_key`, matching the draft-cavage path) from a genuine resolver miss;
+ * `keyGone` marks a miss where our resolver returned {@link KEY_GONE}.
  */
 function mapRfc9421Reason(
   reason: SignatureFailureReason,
   importFailed: boolean,
+  keyGone: boolean,
 ): VerifyFailureReason {
   switch (reason) {
     case "key_unresolved":
-      return importFailed ? "bad_key" : "key_unresolved";
+      if (importFailed) return "bad_key";
+      return keyGone ? "key_gone" : "key_unresolved";
     case "key_alg_mismatch":
     case "key_too_small":
     case "key_invalid":
@@ -368,10 +398,15 @@ async function verifyInboxSignatureRfc9421(
 ): Promise<VerifyResult> {
   let resolvedOwner: string | null = null;
   let importFailed = false;
+  let keyGone = false;
   const libResolveKey: HttpSigKeyResolver = async ({ keyId }) => {
     if (keyId === null) return null;
     const resolved = await resolveKey(keyId);
     if (!resolved) return null;
+    if (isKeyGone(resolved)) {
+      keyGone = true;
+      return null;
+    }
     resolvedOwner = resolved.owner;
     try {
       return await importPublicKey(resolved.publicKeyPem);
@@ -404,6 +439,7 @@ async function verifyInboxSignatureRfc9421(
       reason: mapRfc9421Reason(
         result.reason ?? "signature_invalid",
         importFailed,
+        keyGone,
       ),
     };
   }
