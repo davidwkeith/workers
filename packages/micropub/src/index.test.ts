@@ -412,7 +412,7 @@ describe("@dwk/micropub create", () => {
       harness,
       ctx,
     );
-    expect(res.status).toBe(403);
+    expect(res.status).toBe(401);
     expect(((await res.json()) as { error: string }).error).toBe(
       "insufficient_scope",
     );
@@ -693,7 +693,7 @@ describe("@dwk/micropub delete / undelete", () => {
       harness,
       ctx,
     );
-    expect(res.status).toBe(403);
+    expect(res.status).toBe(401);
   });
 });
 
@@ -776,7 +776,7 @@ describe("@dwk/micropub media endpoint", () => {
     );
     // A `create`-only token does not authorize arbitrary blob uploads to the
     // media endpoint; that requires the dedicated `media` scope.
-    expect(res.status).toBe(403);
+    expect(res.status).toBe(401);
     expect(((await res.json()) as { error: string }).error).toBe(
       "insufficient_scope",
     );
@@ -2158,7 +2158,7 @@ describe("@dwk/micropub proposed contacts", () => {
       harness,
       ctx,
     );
-    expect(deniedDelete.status).toBe(403);
+    expect(deniedDelete.status).toBe(401);
     expect(((await deniedDelete.json()) as { error: string }).error).toBe(
       "insufficient_scope",
     );
@@ -2652,7 +2652,7 @@ describe("@dwk/micropub media-endpoint extensions", () => {
 
   it("requires the media scope for the media listing", async () => {
     const res = await mediaQuery("create", "q=source");
-    expect(res.status).toBe(403);
+    expect(res.status).toBe(401);
     expect(((await res.json()) as { error: string }).error).toBe(
       "insufficient_scope",
     );
@@ -2703,7 +2703,7 @@ describe("@dwk/micropub media-endpoint extensions", () => {
     const url = uploaded.headers.get("location")!;
     for (const scope of ["media", "delete"]) {
       const res = await mediaAction(scope, "delete", url);
-      expect(res.status).toBe(403);
+      expect(res.status).toBe(401);
       expect(((await res.json()) as { error: string }).error).toBe(
         "insufficient_scope",
       );
@@ -2853,7 +2853,7 @@ describe("@dwk/micropub media-endpoint extensions", () => {
     await mediaAction("delete media", "delete", url);
     for (const scope of ["media", "undelete"]) {
       const res = await mediaAction(scope, "undelete", url);
-      expect(res.status).toBe(403);
+      expect(res.status).toBe(401);
       expect(((await res.json()) as { error: string }).error).toBe(
         "insufficient_scope",
       );
@@ -3157,7 +3157,7 @@ describe("@dwk/micropub opt-in Bearer tokens", () => {
     expect(
       (await bearerHandler(create(`Bearer ${readOnly.token}`), harness, ctx))
         .status,
-    ).toBe(403);
+    ).toBe(401);
     const revoked = await mintBearerToken("create");
     await createIndieAuthStore(harness).revokeToken(revoked.jti);
     expect(

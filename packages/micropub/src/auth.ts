@@ -224,11 +224,14 @@ export async function authorize(
     }
   }
 
+  // Micropub maps `insufficient_scope` to 401, not RFC 6750's 403
+  // (https://micropub.spec.w3.org/#error-response); micropub.rocks test 804
+  // checks for it.
   if (requiredScopes.length > 0 && !hasScope(claims.scope, requiredScopes)) {
     return failure(
       "insufficient_scope",
       `this action requires one of the scopes: ${requiredScopes.join(", ")}`,
-      403,
+      401,
     );
   }
 

@@ -630,8 +630,9 @@ Error bodies use the Micropub/OAuth shape
 `{ "error": string, "error_description": string }` with the error codes from
 the [Micropub error table][mp-errors]
 (`invalid_request`, `unauthorized`, `insufficient_scope`, `forbidden`, …) and
-their mapped HTTP statuses (`invalid_request` → 400, `unauthorized` → 401, and
-so on).
+their mapped HTTP statuses (`invalid_request` → 400, `unauthorized` → 401,
+`insufficient_scope` → 401 — the Micropub table's status, not RFC 6750's 403 —
+and so on).
 
 - **Missing-post `404`s are a deliberate extension.** When an action or query
   targets a URL that has no post (`q=source`, `update`, `delete`, `undelete` on

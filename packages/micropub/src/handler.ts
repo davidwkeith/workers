@@ -739,12 +739,12 @@ async function handleMediaAction(
   if (!hasScope(auth.claims.scope, [action])) {
     emit(config, "warn", MicropubLogEvent.AuthRejected, {
       reason: "insufficient_scope",
-      status: 403,
+      status: 401,
     });
     return error(
       "insufficient_scope",
       `media \`${action}\` requires both the \`${action}\` and \`media\` scopes`,
-      403,
+      401,
     );
   }
   if (!url) {
