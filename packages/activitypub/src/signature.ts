@@ -149,8 +149,8 @@ export interface ResolvedKey {
 
 /**
  * What a {@link KeyResolver} returns when the signer's key document is
- * *permanently* gone — the remote answered `404` or `410`, as Mastodon does
- * for a deleted account. Distinct from `null` (a miss that may be temporary,
+ * *permanently* gone — the remote answered `410`, as Mastodon does for a
+ * deleted account. Distinct from `null` (a miss that may be temporary,
  * such as a network error), so the inbox can stop the peer redelivering an
  * activity it can never verify. Build it with {@link KEY_GONE}.
  */

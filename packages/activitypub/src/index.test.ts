@@ -8,6 +8,7 @@ import {
 } from "./index.js";
 import { INTERNAL_HEADERS, type ForwardedConfig } from "./config.js";
 import { deriveIris } from "./config.js";
+import { ActivityPubLogEvent } from "./log.js";
 
 /**
  * End-to-end tests over the real ActivityPub front door + per-actor Durable
@@ -342,9 +343,23 @@ describe("inbox", () => {
   it("answers 202, without processing, when the signer key is gone", async () => {
     // A deleted account's `Delete` arrives signed by a key whose document now
     // answers 410. It can never verify; 202 stops the peer redelivering it,
-    // where 503 (and, before Mastodon 4.6, 401) would be retried.
+    // where 503 (and, before Mastodon 4.6, 401) would be retried. The DO also
+    // answers 202 for an activity it accepts, so the status alone can't show
+    // the drop: `SignatureAccepted` is emitted just before the activity is
+    // forwarded to the DO, so its absence shows it never was.
+    const events: Array<{ level: string; event: string; fields?: unknown }> =
+      [];
+    const record =
+      (level: string) => (event: string, fields?: Record<string, unknown>) =>
+        events.push({ level, event, fields });
     const config = makeConfig({
       verifyInboxSignature: () => ({ ok: false, reason: "key_gone" }),
+      logger: {
+        debug: record("debug"),
+        info: record("info"),
+        warn: record("warn"),
+        error: record("error"),
+      },
     });
     const handler = createActivityPub(config);
     const res = await handler(
@@ -363,6 +378,14 @@ describe("inbox", () => {
     );
     expect(res.status).toBe(202);
     expect(res.headers.get("retry-after")).toBeNull();
+    expect(events).toContainEqual({
+      level: "info",
+      event: ActivityPubLogEvent.SignatureRejected,
+      fields: { reason: "key_gone" },
+    });
+    expect(
+      events.some((e) => e.event === ActivityPubLogEvent.SignatureAccepted),
+    ).toBe(false);
   });
 
   it("keeps 401 for a permanent (cryptographic) signature failure", async () => {

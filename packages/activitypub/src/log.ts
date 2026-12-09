@@ -86,7 +86,7 @@ export const ActivityPubLogEvent = {
    * challenge the remote host runs in front of its actor documents). Fields:
    * `reason`; `host`, when derivable from the `keyId` (absent only for
    * `bad_key_id`, where it never parsed); and `status`, when an HTTP response
-   * was received. `gone` (the key document answered `404`/`410`, so the
+   * was received. `gone` (the key document answered `410`, so the
    * inbox drops the activity with `202`), `bad_key_id`, `bad_shape`, and
    * `no_public_key` log at
    * `debug` rather than `warn` — the `keyId` and the fetched document are

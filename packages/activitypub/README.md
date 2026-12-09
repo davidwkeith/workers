@@ -179,6 +179,15 @@ signature-rejection reason. Causes seen in practice:
   (strict)** on the zone; no `User-Agent` changes it
   ([dwk.io#62](https://github.com/davidwkeith/dwk.io/pull/62)).
 
+A key document that answers `410 Gone` is different: the signer's account was
+deleted (Mastodon answers `410` for it, then broadcasts the account's `Delete`
+to every inbox it knows). The default key resolver returns `KEY_GONE` and logs
+`activitypub.key_resolution.failed` with `reason: "gone"` at `debug`; the
+signature is rejected as `key_gone`, and the inbox answers **`202`**, not
+`503`, so the peer stops redelivering an activity that can never verify. The
+activity is dropped unprocessed. A `404` stays `key_unresolved` and `503`,
+because it can be temporary. A custom `KeyResolver` can return `KEY_GONE` too.
+
 ## Delivery safety
 
 Outbound deliveries target attacker-influenced URLs (a follower's advertised

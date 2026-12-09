@@ -351,7 +351,7 @@ export function createActivityPub(
       };
       const result = await verifySignature(resolved, inbox);
       if (!result.ok && result.reason === "key_gone") {
-        // The signer's key document is permanently gone (`404`/`410`): most
+        // The signer's key document is permanently gone (`410`): most
         // often a deleted account's own `Delete`, which Mastodon broadcasts to
         // every inbox it knows. The activity can never be verified, so it is
         // dropped unprocessed and answered `202`: a `503` asks the peer to

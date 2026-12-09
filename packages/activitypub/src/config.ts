@@ -447,12 +447,16 @@ function defaultKeyResolver(
       });
       return null;
     }
-    if (response.status === 404 || response.status === 410) {
-      // The key document is permanently gone — Mastodon answers `410` for a
-      // deleted account, then broadcasts that account's `Delete` to every
-      // inbox it knows. No retry will ever verify such an activity, so this is
-      // `KEY_GONE`, not a `null` miss that asks the peer to redeliver. `debug`:
-      // any `keyId` can point at a 404, so it's no operator-facing signal.
+    if (response.status === 410) {
+      // `410 Gone` means the key document is gone for good — Mastodon answers
+      // it for a deleted account, then broadcasts that account's `Delete` to
+      // every inbox it knows. No retry will ever verify such an activity, so
+      // this is `KEY_GONE`, not a `null` miss that asks the peer to redeliver.
+      // `404` stays a `null` miss: it can be temporary (a replica answering
+      // before the actor row exists, a misroute during a migration, or a
+      // server that hides a block behind `404`), and dropping a real activity
+      // on it would be a silent loss. `debug`: any `keyId` can point at a
+      // `410`, so it's no operator-facing signal.
       logger.debug(ActivityPubLogEvent.KeyResolutionFailed, {
         reason: "gone",
         host,
