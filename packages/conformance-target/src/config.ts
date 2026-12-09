@@ -34,6 +34,16 @@ import {
 import { timingSafeEqual } from "./timing-safe-equal.js";
 
 /** The local part of the test identity's `acct:` handle and AP username. */
+
+/** The scopes micropub.rocks requests; the only ones a Bearer token may carry. */
+const MICROPUB_BEARER_SCOPES = [
+  "create",
+  "update",
+  "delete",
+  "undelete",
+  "media",
+] as const;
+
 export const USERNAME = "conformance";
 
 /**
@@ -157,6 +167,12 @@ export function configsFor(env: ConformanceEnv): TargetConfigs {
     indieauth: {
       baseUrl: base,
       approveAuthorization: approveAuthorization(env),
+      // micropub.rocks only sends Bearer tokens, so without this it can't
+      // authenticate here and the Micropub suite can't run
+      // (conformance/micropub-qa.md). Narrowed to the Micropub scopes, and
+      // only Micropub accepts them (`acceptBearerTokens` below): the rest of
+      // the target stays DPoP-only.
+      bearerTokens: { scopes: MICROPUB_BEARER_SCOPES },
     },
     mastodonApi: {
       baseUrl: base,
@@ -175,7 +191,7 @@ export function configsFor(env: ConformanceEnv): TargetConfigs {
       },
       approveAuthorization: approveMastodonAuthorization(env),
     },
-    micropub: { baseUrl: base, me },
+    micropub: { baseUrl: base, me, acceptBearerTokens: true },
     microsub: { baseUrl: base, me },
     webmention: { baseUrl: base },
     websub: {

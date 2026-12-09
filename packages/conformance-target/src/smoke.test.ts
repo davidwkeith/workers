@@ -200,6 +200,49 @@ describe("@dwk/indieauth", () => {
     expect(redirect.searchParams.get("code")).toBeTruthy();
     expect(redirect.searchParams.get("state")).toBe("s1");
   });
+
+  // micropub.rocks sends no DPoP proof, so it needs an unbound Bearer token
+  // that the Micropub mount accepts (conformance/micropub-qa.md).
+  it("issues a Bearer token without DPoP that Micropub accepts", async () => {
+    const scoped = (password: string): RequestInit => {
+      const init = consentBody(password);
+      const body = new URLSearchParams(init.body as string);
+      body.set("scope", "create update");
+      return { ...init, body: body.toString() };
+    };
+    const consent = await call("/consent", scoped("conformance-test-password"));
+    const back = new URL(consent.headers.get("location") ?? "");
+    const authorized = await call(`${back.pathname}${back.search}`);
+    const code = new URL(
+      authorized.headers.get("location") ?? "",
+    ).searchParams.get("code");
+    expect(code).toBeTruthy();
+
+    const token = await call("/token", {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        grant_type: "authorization_code",
+        code: code ?? "",
+        client_id: "https://app.example/",
+        redirect_uri: "https://app.example/callback",
+        // RFC 7636 Appendix B: the verifier for the challenge above.
+        code_verifier: "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk",
+      }).toString(),
+    });
+    expect(token.status, await token.clone().text()).toBe(200);
+    const granted = (await token.json()) as {
+      access_token: string;
+      token_type: string;
+      scope: string;
+    };
+    expect(granted.token_type).toBe("Bearer");
+
+    const config = await call("/micropub?q=config", {
+      headers: { authorization: `Bearer ${granted.access_token}` },
+    });
+    expect(config.status, await config.clone().text()).toBe(200);
+  });
 });
 
 describe("IndieWeb endpoints", () => {
