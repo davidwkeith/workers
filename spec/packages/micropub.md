@@ -634,6 +634,15 @@ their mapped HTTP statuses (`invalid_request` → 400, `unauthorized` → 401,
 `insufficient_scope` → 401 — the Micropub table's status, not RFC 6750's 403 —
 and so on).
 
+- **Every `401` carries a `WWW-Authenticate` challenge** ([RFC 6750 §3][rfc6750-3],
+  [RFC 9449 §7.1][rfc9449-7.1]), since a 401 can mean either a bad token or a
+  good one lacking scope: `DPoP algs="…"` for a DPoP-bound token, `Bearer` for
+  an opt-in unbound one (both offered when the request sent none), with
+  `error="invalid_request" | "invalid_token" | "insufficient_scope"` and, for
+  `insufficient_scope`, `scope="…"` naming the scopes that would be accepted.
+  A request without a token gets no `error` attribute (RFC 6750 §3.1).
+  `WWW-Authenticate` is CORS-exposed so browser clients can read it.
+
 - **Missing-post `404`s are a deliberate extension.** When an action or query
   targets a URL that has no post (`q=source`, `update`, `delete`, `undelete` on
   a non-existent or already-deleted URL), the endpoint responds `404 Not Found`
@@ -677,3 +686,6 @@ and so on).
 - [micropub.rocks](https://micropub.rocks/) and publish an entry in the
   [implementation reports](https://micropub.net/implementation-reports/). See
   [conformance-and-testing.md](../conformance-and-testing.md).
+
+[rfc6750-3]: https://www.rfc-editor.org/rfc/rfc6750#section-3
+[rfc9449-7.1]: https://www.rfc-editor.org/rfc/rfc9449#section-7.1

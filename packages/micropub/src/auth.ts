@@ -40,6 +40,8 @@ export interface AuthFailure {
   readonly description: string;
   /** HTTP status to respond with (401, 403, …). */
   readonly status: number;
+  /** `WWW-Authenticate` value for a `401` (RFC 6750 §3, RFC 9449 §7.1). */
+  readonly challenge?: string;
 }
 
 /** A successful authorization: the verified token claims. */
@@ -54,8 +56,93 @@ function failure(
   error: string,
   description: string,
   status: number,
+  challenge?: string,
 ): AuthFailure {
-  return { ok: false, error, description, status };
+  return challenge === undefined
+    ? { ok: false, error, description, status }
+    : { ok: false, error, description, status, challenge };
+}
+
+/** DPoP proof algorithms `@dwk/dpop` verifies, advertised as `algs`. */
+const DPOP_ALGS = "ES256 ES384 ES512 EdDSA RS256 PS256";
+
+/** RFC 6750 §3.1 error codes; anything else carries no `error` attribute. */
+const CHALLENGE_ERRORS = new Set([
+  "invalid_request",
+  "invalid_token",
+  "insufficient_scope",
+]);
+
+/**
+ * The `WWW-Authenticate` value for a `401`, so a client can tell a bad token
+ * (`invalid_token`) from one that is fine but lacks scope
+ * (`insufficient_scope`, which Micropub also answers with 401). `scheme` is
+ * the scheme the token needs; left unset (no token, or one that didn't verify)
+ * it follows the scheme the request tried, and with none it offers every
+ * scheme this server accepts. A request with no token gets no `error`
+ * (RFC 6750 §3.1).
+ */
+function challenge(
+  request: Request,
+  config: ResolvedConfig,
+  error: string,
+  options: { scheme?: "DPoP" | "Bearer"; scope?: string } = {},
+): string {
+  let schemes: ("DPoP" | "Bearer")[];
+  if (options.scheme) {
+    schemes = [options.scheme];
+  } else {
+    const tried = /^(DPoP|Bearer)\s/i
+      .exec(request.headers.get("Authorization") ?? "")?.[1]
+      ?.toLowerCase();
+    if (tried === "dpop") schemes = ["DPoP"];
+    else if (tried === "bearer" && config.acceptBearerTokens)
+      schemes = ["Bearer"];
+    else schemes = config.acceptBearerTokens ? ["DPoP", "Bearer"] : ["DPoP"];
+  }
+  const params: string[] = [];
+  if (CHALLENGE_ERRORS.has(error)) params.push(`error="${error}"`);
+  if (options.scope) params.push(`scope="${options.scope}"`);
+  return schemes
+    .map((scheme) =>
+      [scheme === "DPoP" ? `DPoP algs="${DPOP_ALGS}"` : "Bearer", ...params]
+        .join(", ")
+        .replace(/^(DPoP|Bearer), /, "$1 "),
+    )
+    .join(", ");
+}
+
+/** A `401` failure carrying its `WWW-Authenticate` challenge. */
+function unauthorized(
+  request: Request,
+  config: ResolvedConfig,
+  error: string,
+  description: string,
+  options?: { scheme?: "DPoP" | "Bearer"; scope?: string },
+): AuthFailure {
+  return failure(
+    error,
+    description,
+    401,
+    challenge(request, config, error, options),
+  );
+}
+
+/**
+ * The `401 insufficient_scope` failure for a verified token: the challenge
+ * names the token's own scheme and the scopes that would have been accepted.
+ */
+export function insufficientScope(
+  request: Request,
+  config: ResolvedConfig,
+  claims: AccessTokenClaims,
+  scopes: readonly string[],
+  description: string,
+): AuthFailure {
+  return unauthorized(request, config, "insufficient_scope", description, {
+    scheme: claims.cnf === undefined ? "Bearer" : "DPoP",
+    scope: scopes.join(" "),
+  });
 }
 
 /**
@@ -93,17 +180,21 @@ function checkUnboundToken(
   config: ResolvedConfig,
 ): AuthFailure | null {
   if (!config.acceptBearerTokens) {
-    return failure(
+    return unauthorized(
+      request,
+      config,
       "invalid_token",
       "access token is not DPoP-bound, and this server requires DPoP",
-      401,
+      { scheme: "DPoP" },
     );
   }
   if (/^DPoP\s/i.test(request.headers.get("Authorization") ?? "")) {
-    return failure(
+    return unauthorized(
+      request,
+      config,
       "invalid_token",
       "an unbound access token must use the Bearer scheme, not DPoP",
-      401,
+      { scheme: "Bearer" },
     );
   }
   return null;
@@ -129,17 +220,23 @@ export async function authorize(
   expectedHtu: string,
 ): Promise<AuthResult> {
   if (!token) {
-    return failure("unauthorized", "a bearer access token is required", 401);
+    return unauthorized(
+      request,
+      config,
+      "unauthorized",
+      "a bearer access token is required",
+    );
   }
 
   const verified = await verifyAccessToken(token, env.TOKEN_SIGNING_KEY, {
     issuer: config.tokenIssuer,
   });
   if (!verified.valid) {
-    return failure(
+    return unauthorized(
+      request,
+      config,
       "invalid_token",
       `access token rejected: ${verified.reason}`,
-      401,
     );
   }
   const claims = verified.claims;
@@ -169,10 +266,12 @@ export async function authorize(
     // Bearer token above, never a bound token presented without its proof.
     const proof = request.headers.get("DPoP");
     if (!proof) {
-      return failure(
+      return unauthorized(
+        request,
+        config,
         "invalid_request",
         "a DPoP proof is required for token-bound requests",
-        401,
+        { scheme: "DPoP" },
       );
     }
     const dpop = await verifyDpopProof({
@@ -183,10 +282,12 @@ export async function authorize(
       expectedJkt: claims.cnf.jkt,
     });
     if (!dpop.valid) {
-      return failure(
+      return unauthorized(
+        request,
+        config,
         "invalid_token",
         `DPoP proof verification failed: ${dpop.reason}`,
-        401,
+        { scheme: "DPoP" },
       );
     }
 
@@ -205,10 +306,12 @@ export async function authorize(
         now,
       );
       if (!fresh) {
-        return failure(
+        return unauthorized(
+          request,
+          config,
           "invalid_token",
           "DPoP proof has already been used (replay detected)",
-          401,
+          { scheme: "DPoP" },
         );
       }
     }
@@ -220,7 +323,13 @@ export async function authorize(
     const store = createIndieAuthStore(env);
     const now = Math.floor(Date.now() / 1000);
     if (!(await store.isTokenActive(claims.jti, now))) {
-      return failure("invalid_token", "access token has been revoked", 401);
+      return unauthorized(
+        request,
+        config,
+        "invalid_token",
+        "access token has been revoked",
+        { scheme: claims.cnf === undefined ? "Bearer" : "DPoP" },
+      );
     }
   }
 
@@ -228,10 +337,12 @@ export async function authorize(
   // (https://micropub.spec.w3.org/#error-response); micropub.rocks test 804
   // checks for it.
   if (requiredScopes.length > 0 && !hasScope(claims.scope, requiredScopes)) {
-    return failure(
-      "insufficient_scope",
+    return insufficientScope(
+      request,
+      config,
+      claims,
+      requiredScopes,
       `this action requires one of the scopes: ${requiredScopes.join(", ")}`,
-      401,
     );
   }
 

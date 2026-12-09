@@ -416,6 +416,48 @@ describe("@dwk/micropub create", () => {
     expect(((await res.json()) as { error: string }).error).toBe(
       "insufficient_scope",
     );
+    // The challenge tells a client to step up its scope, not discard the token.
+    expect(res.headers.get("www-authenticate")).toBe(
+      'DPoP algs="ES256 ES384 ES512 EdDSA RS256 PS256", error="insufficient_scope", scope="create post"',
+    );
+  });
+
+  it("challenges a request without a token with no error attribute", async () => {
+    const res = await handler(
+      new Request(MICROPUB, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ type: ["h-entry"], properties: {} }),
+      }),
+      harness,
+      ctx,
+    );
+    expect(res.status).toBe(401);
+    expect(res.headers.get("www-authenticate")).toBe(
+      'DPoP algs="ES256 ES384 ES512 EdDSA RS256 PS256"',
+    );
+    expect(res.headers.get("access-control-expose-headers")).toContain(
+      "WWW-Authenticate",
+    );
+  });
+
+  it("challenges an invalid token with invalid_token", async () => {
+    const res = await handler(
+      new Request(MICROPUB, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          Authorization: "DPoP not-a-token",
+        },
+        body: JSON.stringify({ type: ["h-entry"], properties: {} }),
+      }),
+      harness,
+      ctx,
+    );
+    expect(res.status).toBe(401);
+    expect(res.headers.get("www-authenticate")).toBe(
+      'DPoP algs="ES256 ES384 ES512 EdDSA RS256 PS256", error="invalid_token"',
+    );
   });
 });
 
@@ -3140,6 +3182,21 @@ describe("@dwk/micropub opt-in Bearer tokens", () => {
     const { token } = await mintBearerToken("create");
     const res = await bearerHandler(create(`DPoP ${token}`), harness, ctx);
     expect(res.status).toBe(401);
+    expect(res.headers.get("www-authenticate")).toBe(
+      'Bearer error="invalid_token"',
+    );
+  });
+
+  it("offers both schemes to a request without a token", async () => {
+    const res = await bearerHandler(
+      new Request(MICROPUB, { method: "POST" }),
+      harness,
+      ctx,
+    );
+    expect(res.status).toBe(401);
+    expect(res.headers.get("www-authenticate")).toBe(
+      'DPoP algs="ES256 ES384 ES512 EdDSA RS256 PS256", Bearer',
+    );
   });
 
   it("still requires the proof for a DPoP-bound token", async () => {
@@ -3154,10 +3211,15 @@ describe("@dwk/micropub opt-in Bearer tokens", () => {
 
   it("honours revocation and scope for a Bearer token", async () => {
     const readOnly = await mintBearerToken("media");
-    expect(
-      (await bearerHandler(create(`Bearer ${readOnly.token}`), harness, ctx))
-        .status,
-    ).toBe(401);
+    const denied = await bearerHandler(
+      create(`Bearer ${readOnly.token}`),
+      harness,
+      ctx,
+    );
+    expect(denied.status).toBe(401);
+    expect(denied.headers.get("www-authenticate")).toBe(
+      'Bearer error="insufficient_scope", scope="create post"',
+    );
     const revoked = await mintBearerToken("create");
     await createIndieAuthStore(harness).revokeToken(revoked.jti);
     expect(
