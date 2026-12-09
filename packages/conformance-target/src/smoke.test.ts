@@ -203,22 +203,19 @@ describe("@dwk/indieauth", () => {
 
   // micropub.rocks sends no DPoP proof, so it needs an unbound Bearer token
   // that the Micropub mount accepts (conformance/micropub-qa.md).
-  it("issues a Bearer token without DPoP that Micropub accepts", async () => {
-    const scoped = (password: string): RequestInit => {
-      const init = consentBody(password);
-      const body = new URLSearchParams(init.body as string);
-      body.set("scope", "create update");
-      return { ...init, body: body.toString() };
-    };
-    const consent = await call("/consent", scoped("conformance-test-password"));
+  /** Runs consent → authorize → token with no DPoP proof for `scope`. */
+  const bearerTokenRequest = async (scope: string): Promise<Response> => {
+    const init = consentBody("conformance-test-password");
+    const body = new URLSearchParams(init.body as string);
+    body.set("scope", scope);
+    const consent = await call("/consent", { ...init, body: body.toString() });
     const back = new URL(consent.headers.get("location") ?? "");
     const authorized = await call(`${back.pathname}${back.search}`);
     const code = new URL(
       authorized.headers.get("location") ?? "",
     ).searchParams.get("code");
     expect(code).toBeTruthy();
-
-    const token = await call("/token", {
+    return call("/token", {
       method: "POST",
       headers: { "content-type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams({
@@ -230,6 +227,10 @@ describe("@dwk/indieauth", () => {
         code_verifier: "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk",
       }).toString(),
     });
+  };
+
+  it("issues a Bearer token without DPoP that only Micropub accepts", async () => {
+    const token = await bearerTokenRequest("create update read");
     expect(token.status, await token.clone().text()).toBe(200);
     const granted = (await token.json()) as {
       access_token: string;
@@ -237,11 +238,24 @@ describe("@dwk/indieauth", () => {
       scope: string;
     };
     expect(granted.token_type).toBe("Bearer");
+    // `read` is not a Micropub scope, so the Bearer policy strips it.
+    expect(granted.scope).toBe("create update");
 
-    const config = await call("/micropub?q=config", {
-      headers: { authorization: `Bearer ${granted.access_token}` },
-    });
+    const auth = { authorization: `Bearer ${granted.access_token}` };
+    const config = await call("/micropub?q=config", { headers: auth });
     expect(config.status, await config.clone().text()).toBe(200);
+
+    // Every other mount stays DPoP-only.
+    const microsub = await call("/microsub?action=channels", { headers: auth });
+    expect(microsub.status).toBe(401);
+  });
+
+  it("refuses a Bearer token for non-Micropub scopes only", async () => {
+    const token = await bearerTokenRequest("read");
+    expect(token.status).toBe(400);
+    expect(((await token.json()) as { error: string }).error).toBe(
+      "invalid_scope",
+    );
   });
 });
 

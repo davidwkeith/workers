@@ -34,6 +34,7 @@ import {
 import { timingSafeEqual } from "./timing-safe-equal.js";
 
 /** The local part of the test identity's `acct:` handle and AP username. */
+export const USERNAME = "conformance";
 
 /** The scopes micropub.rocks requests; the only ones a Bearer token may carry. */
 const MICROPUB_BEARER_SCOPES = [
@@ -43,8 +44,6 @@ const MICROPUB_BEARER_SCOPES = [
   "undelete",
   "media",
 ] as const;
-
-export const USERNAME = "conformance";
 
 /**
  * Union of every mounted package's Env fragment, plus this Worker's own vars
