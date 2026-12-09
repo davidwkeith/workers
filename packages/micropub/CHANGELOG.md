@@ -1,5 +1,12 @@
 # @dwk/micropub
 
+## 1.0.0-beta.9
+
+### Patch Changes
+
+- a8e70cc: Answer `insufficient_scope` with HTTP 401, as the Micropub error table specifies (not RFC 6750's 403); micropub.rocks test 804 checks for it.
+- a8e70cc: Send a `WWW-Authenticate` challenge on every 401 (RFC 6750 §3, RFC 9449 §7.1): the `DPoP` or `Bearer` scheme the token needs, with `error` and, for `insufficient_scope`, the accepted `scope`, so clients can tell a bad token from one lacking scope. The header is CORS-exposed.
+
 ## 1.0.0-beta.8
 
 ### Minor Changes
