@@ -5212,6 +5212,17 @@ function goneCheckRequest(
   });
 }
 
+/** Whether the one `gone_check` row has finished (cooling down, not queued). */
+function finishedCheck(state: DurableObjectState): boolean {
+  const row = state.storage.sql
+    .exec<{
+      next_at: number | null;
+      checked_at: number | null;
+    }>(`SELECT next_at, checked_at FROM gone_check`)
+    .one();
+  return row.next_at === null && row.checked_at !== null;
+}
+
 describe("gone-key follower re-check", () => {
   it("is internal-only", async () => {
     const { username, stub } = freshUser();
@@ -5278,10 +5289,97 @@ describe("gone-key follower re-check", () => {
           },
         );
         expect(counts(state, "followers")).toBe(1);
-        expect(counts(state, "gone_check")).toBe(0);
+        expect(finishedCheck(state)).toBe(true);
       });
     },
   );
+
+  it("keeps the follower when a redirect to another origin answers 410", async () => {
+    // Only the actor IRI's own origin may say the account is gone.
+    const { username, stub } = freshUser();
+    await runInDurableObject(stub, async (instance, state) => {
+      seedFollower(state);
+      await instance.fetch(goneCheckRequest(username, REMOTE));
+      const fetched: string[] = [];
+      await withFetch(
+        async (url) => {
+          fetched.push(String(url));
+          return String(url) === REMOTE
+            ? new Response(null, {
+                status: 302,
+                headers: { location: "https://elsewhere.example/gone" },
+              })
+            : new Response("Gone", { status: 410 });
+        },
+        async () => {
+          await instance.fetch(deliverRequest(username, {}));
+        },
+      );
+      expect(fetched).toEqual([REMOTE, "https://elsewhere.example/gone"]);
+      expect(counts(state, "followers")).toBe(1);
+      expect(finishedCheck(state)).toBe(true);
+    });
+  });
+
+  it("gives up at the attempts ceiling, keeping the follower", async () => {
+    const { username, stub } = freshUser();
+    await runInDurableObject(stub, async (instance, state) => {
+      seedFollower(state);
+      await instance.fetch(goneCheckRequest(username, REMOTE));
+      state.storage.sql.exec(`UPDATE gone_check SET attempts = 7`);
+      await withFetch(
+        async () => new Response("busy", { status: 503 }),
+        async () => {
+          await instance.fetch(deliverRequest(username, {}));
+        },
+      );
+      expect(counts(state, "followers")).toBe(1);
+      expect(finishedCheck(state)).toBe(true);
+    });
+  });
+
+  it("ignores a new report during the cooldown, re-queues after it", async () => {
+    const { username, stub } = freshUser();
+    await runInDurableObject(stub, async (instance, state) => {
+      seedFollower(state);
+      await instance.fetch(goneCheckRequest(username, REMOTE));
+      await withFetch(
+        async () => new Response("{}", { status: 200 }),
+        async () => {
+          await instance.fetch(deliverRequest(username, {}));
+        },
+      );
+      expect(finishedCheck(state)).toBe(true);
+
+      const during = await instance.fetch(goneCheckRequest(username, REMOTE));
+      expect(await during.json()).toEqual({ queued: false });
+      expect(finishedCheck(state)).toBe(true);
+
+      // 24 h later the actor can be checked again.
+      state.storage.sql.exec(
+        `UPDATE gone_check SET checked_at = ?`,
+        Date.now() - 25 * 60 * 60 * 1000,
+      );
+      const after = await instance.fetch(goneCheckRequest(username, REMOTE));
+      expect(await after.json()).toEqual({ queued: true });
+      expect(finishedCheck(state)).toBe(false);
+    });
+  });
+
+  it("arms the alarm when gone_check is the only queue with work", async () => {
+    // #armAlarm reads one scalar subquery per queue (DO SQLite caps a compound
+    // SELECT at 5 terms, and there are 6 queues): the earliest next_at wins.
+    const { username, stub } = freshUser();
+    await runInDurableObject(stub, async (instance, state) => {
+      await state.storage.deleteAlarm();
+      seedFollower(state);
+      await instance.fetch(goneCheckRequest(username, REMOTE));
+      const nextAt = state.storage.sql
+        .exec<{ next_at: number }>(`SELECT next_at FROM gone_check`)
+        .one().next_at;
+      expect(await state.storage.getAlarm()).toBe(nextAt);
+    });
+  });
 
   it("backs off on a transient failure, keeping the follower", async () => {
     const { username, stub } = freshUser();

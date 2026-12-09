@@ -189,7 +189,9 @@ activity is dropped unprocessed. A `404` stays `key_unresolved` and `503`,
 because it can be temporary. A custom `KeyResolver` can return `KEY_GONE` too.
 If the dropped activity's `actor` is a follower, the actor's Durable Object
 re-fetches that actor IRI from the alarm and removes the follower only when the
-IRI itself answers `410`; a `2xx` or `404` leaves the follower in place.
+IRI's own origin answers `410` (a redirect to another origin does not count); a
+`2xx` or `404` leaves the follower in place, and the actor is not re-checked for
+24 hours.
 
 ## Delivery safety
 

@@ -74,8 +74,10 @@ Also contributes a read-only `@dwk/mcp` tool (`createActivitypubMcpTools` →
   as `pending_accept`/`verify_queue`/`actor_profile_queue`/`gone_check`.
 - **Gone followers.** On a `key_gone` inbox rejection the front door reports
   the claimed `actor` to the DO's internal `__gone_check` route; the DO queues
-  a re-check only for a current follower and removes it only when its own
-  signed fetch of that actor IRI answers `410`. A `Delete` removes a follower
+  a re-check only for a current follower (24 h cooldown per actor after a
+  finished check) and removes it only when its own signed fetch of that actor
+  IRI answers `410` from the IRI's own origin (redirects elsewhere don't
+  count). A `Delete` removes a follower
   only when `object === actor`. `ALARM_QUEUES` now has 6 tables, past DO
   SQLite's 5-term compound-SELECT cap, so `#armAlarm` uses one scalar
   subquery per queue instead of a `UNION ALL`.

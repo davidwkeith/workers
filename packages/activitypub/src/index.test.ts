@@ -395,6 +395,10 @@ describe("inbox", () => {
       verifyInboxSignature: () => ({ ok: false, reason: "key_gone" }),
     });
     const handler = createActivityPub(config);
+    const pending: Promise<unknown>[] = [];
+    const waitCtx = {
+      waitUntil: (promise: Promise<unknown>) => pending.push(promise),
+    } as unknown as ExecutionContext;
     const stub = testEnv.ACTOR.get(testEnv.ACTOR.idFromName(actorUrl(config)));
     await runInDurableObject(stub, async (_instance, state) => {
       state.storage.sql.exec(
@@ -415,9 +419,12 @@ describe("inbox", () => {
         }),
       }),
       testEnv,
-      ctx,
+      waitCtx,
     );
     expect(res.status).toBe(202);
+    // Best effort, off the critical path: the report runs under waitUntil.
+    expect(pending).toHaveLength(1);
+    await Promise.all(pending);
     await runInDurableObject(stub, async (_instance, state) => {
       const queued = state.storage.sql
         .exec<{ actor: string }>(`SELECT actor FROM gone_check`)

@@ -310,7 +310,7 @@ export function createActivityPub(
   const nodeInfo20Path = new URL(`${resolved.baseUrl}/nodeinfo/2.0`).pathname;
   const nodeInfo21Path = new URL(`${resolved.baseUrl}/nodeinfo/2.1`).pathname;
 
-  return async (request, env, _ctx) => {
+  return async (request, env, ctx) => {
     assertBindings(env);
     const url = new URL(request.url);
     const path = url.pathname;
@@ -409,7 +409,10 @@ export function createActivityPub(
         // If the claimed actor is one of our followers, the DO re-checks that
         // actor itself and removes it only on its own origin's `410` — the
         // unverified body is never trusted for anything more than that.
-        await reportGoneActor(resolved, env, bodyBytes);
+        // Off the critical path where the runtime allows it.
+        const report = reportGoneActor(resolved, env, bodyBytes);
+        if (typeof ctx?.waitUntil === "function") ctx.waitUntil(report);
+        else await report;
         return text(202, "Accepted");
       }
       if (!result.ok) {

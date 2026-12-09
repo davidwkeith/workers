@@ -105,6 +105,8 @@ const CIRCUIT_MAX_COOLDOWN_MS = 24 * 60 * 60 * 1000;
  * a success — or any signed activity from the host — closes the circuit.
  */
 const CIRCUIT_DEAD_AFTER_MS = 7 * 24 * 60 * 60 * 1000;
+/** How long a finished gone-key follower check ignores new reports (24 h). */
+const GONE_CHECK_COOLDOWN_MS = 24 * 60 * 60 * 1000;
 /** Max delivery rows processed per alarm wake. */
 const DELIVERY_BATCH = 20;
 /** Timeout (ms) bounding any single outbound fetch (actor lookup / delivery). */
@@ -382,11 +384,15 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     // front door cannot verify such an activity, so it only reports the
     // claimed actor. One row per actor to re-check: the alarm fetches the
     // actor IRI itself, and only a `410` from that IRI's own origin removes
-    // the follower. Queued only for actors already in `followers`.
+    // the follower. Queued only for actors already in `followers`. A finished
+    // check keeps its row with `next_at` NULL and `checked_at` set, so a new
+    // report of the same actor is ignored until `GONE_CHECK_COOLDOWN_MS` has
+    // passed (the DO is no convenient way to send signed GETs on demand).
     this.#sql.exec(
       `CREATE TABLE IF NOT EXISTS gone_check (
          seq INTEGER PRIMARY KEY AUTOINCREMENT, actor TEXT NOT NULL UNIQUE,
-         attempts INTEGER NOT NULL DEFAULT 0, next_at INTEGER NOT NULL)`,
+         attempts INTEGER NOT NULL DEFAULT 0, next_at INTEGER,
+         checked_at INTEGER)`,
     );
     // Remote actor documents used only to enrich the optional Mastodon client
     // API. They are populated from the alarm, never from a client request, so
@@ -4198,24 +4204,48 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         .exec(`SELECT 1 FROM followers WHERE actor = ? LIMIT 1`, actor)
         .toArray().length > 0;
     if (!isFollower) return json(202, { queued: false });
-    this.#sql.exec(
-      `INSERT INTO gone_check (actor, attempts, next_at) VALUES (?, 0, ?)
-         ON CONFLICT(actor) DO NOTHING`,
-      actor,
-      Date.now(),
-    );
-    await this.#armAlarm();
-    return json(202, { queued: true });
+    const now = Date.now();
+    // A row already queued stays as it is; a finished one is re-queued only
+    // once its cooldown has passed.
+    const existing = this.#sql
+      .exec<{
+        next_at: number | null;
+        checked_at: number | null;
+      }>(`SELECT next_at, checked_at FROM gone_check WHERE actor = ?`, actor)
+      .toArray()[0];
+    let queued = false;
+    if (!existing) {
+      this.#sql.exec(
+        `INSERT INTO gone_check (actor, attempts, next_at) VALUES (?, 0, ?)`,
+        actor,
+        now,
+      );
+      queued = true;
+    } else if (
+      existing.next_at === null &&
+      (existing.checked_at ?? 0) <= now - GONE_CHECK_COOLDOWN_MS
+    ) {
+      this.#sql.exec(
+        `UPDATE gone_check SET attempts = 0, next_at = ?, checked_at = NULL
+           WHERE actor = ?`,
+        now,
+        actor,
+      );
+      queued = true;
+    }
+    if (queued) await this.#armAlarm();
+    return json(202, { queued });
   }
 
   /**
    * Re-check followers whose signing key answered `410` (see
    * `#queueGoneCheck`): fetch each actor IRI, signed, through `safeFetch`.
-   * Only a `410` from the actor IRI itself removes the follower — the origin
-   * that owns the account says it is gone for good. A `2xx` (still there) or a
-   * `404` (can be temporary) ends the check with no change; a network error or
-   * any other status backs off and, at the attempts ceiling, gives up with no
-   * change.
+   * Only a `410` served from the actor IRI's own origin (after any redirects)
+   * removes the follower — the origin that owns the account says it is gone
+   * for good. A `2xx` (still there), a `404` (can be temporary) or a `410`
+   * from another origin ends the check with no change; a network error or any
+   * other status backs off and, at the attempts ceiling, gives up with no
+   * change. A finished check starts the actor's cooldown.
    */
   async #processGoneChecks(): Promise<number> {
     const due = this.#sql
@@ -4226,6 +4256,13 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         DELIVERY_BATCH,
       )
       .toArray();
+    const finish = (seq: number): void => {
+      this.#sql.exec(
+        `UPDATE gone_check SET next_at = NULL, checked_at = ? WHERE seq = ?`,
+        Date.now(),
+        seq,
+      );
+    };
     for (const row of due) {
       const isFollower =
         this.#sql
@@ -4236,25 +4273,43 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         continue;
       }
       let status: number | null;
+      let sameOrigin = false;
       try {
-        const { response } = await safeFetch(
+        const { response, url } = await safeFetch(
           fetch,
           row.actor,
           { headers: await this.#signedGetHeaders(row.actor) },
           { allowedSchemes: ["https:"], timeoutMs: OUTBOUND_TIMEOUT_MS },
         );
         status = response.status;
+        // Only the actor IRI's own origin may say the account is gone: a
+        // redirect elsewhere that answers `410` proves nothing about it.
+        sameOrigin = new URL(url).origin === new URL(row.actor).origin;
         await response.body?.cancel();
       } catch {
         status = null;
       }
-      if (status === 410) {
+      if (status === 410 && sameOrigin) {
         this.#sql.exec(`DELETE FROM followers WHERE actor = ?`, row.actor);
         this.#sql.exec(`DELETE FROM gone_check WHERE seq = ?`, row.seq);
-      } else if (status !== null && (status === 404 || status < 300)) {
-        this.#sql.exec(`DELETE FROM gone_check WHERE seq = ?`, row.seq);
+      } else if (
+        status !== null &&
+        (status === 410 || status === 404 || status < 300)
+      ) {
+        finish(row.seq);
       } else {
-        this.#rescheduleOrDrop("gone_check", row.seq, row.attempts);
+        const next = row.attempts + 1;
+        if (next >= this.#deliveryPolicy("deliveryMaxAttempts", 8)) {
+          finish(row.seq);
+        } else {
+          const base = this.#deliveryPolicy("deliveryBaseDelayMs", 60_000);
+          this.#sql.exec(
+            `UPDATE gone_check SET attempts = ?, next_at = ? WHERE seq = ?`,
+            next,
+            Date.now() + base * 2 ** row.attempts,
+            row.seq,
+          );
+        }
       }
     }
     if (due.length > 0) await this.#armAlarm();
@@ -4402,7 +4457,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
 
   /** Reschedules with backoff, or deletes at the attempts ceiling. Returns whether it dropped. */
   #rescheduleOrDrop(
-    table: "delivery" | "pending_accept" | "verify_queue" | "gone_check",
+    table: "delivery" | "pending_accept" | "verify_queue",
     seq: number,
     attempts: number,
   ): boolean {
