@@ -58,7 +58,7 @@ package), pnpm workspaces, Changesets (pre mode, tag `beta`).
 ```json
 {
   "name": "@dwk/safe-fetch",
-  "version": "0.1.0-beta.1",
+  "version": "1.0.0-beta.1",
   "description": "SSRF-safe outbound fetch and capped body reads. Cross-standard reusable; no Workers runtime dependency.",
   "keywords": ["ssrf", "fetch", "security", "http", "redirect"],
   "type": "module",

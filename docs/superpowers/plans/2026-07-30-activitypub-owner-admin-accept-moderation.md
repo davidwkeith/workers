@@ -2027,7 +2027,7 @@ Run: `pnpm changeset`
 When prompted:
 
 - Select both `@dwk/activitypub` and `@dwk/mastodon-api`.
-- Bump type: `patch` for both (this repo is in Changesets pre mode — `0.1.0-beta.N` prereleases — per root `CLAUDE.md`; a `patch` bump is correct for an additive, backward-compatible feature under a pre-1.0 prerelease line, matching how #447/#376's follow-on features were released. If unsure, check `.changeset/pre.json` and the most recent merged changeset under `.changeset/` for the convention this repo actually uses before choosing.).
+- Bump type: `patch` for both (this repo is in Changesets pre mode — `1.0.0-beta.N` prereleases — per root `CLAUDE.md`; a `patch` bump is correct for an additive, backward-compatible feature under a pre-1.0 prerelease line, matching how #447/#376's follow-on features were released. If unsure, check `.changeset/pre.json` and the most recent merged changeset under `.changeset/` for the convention this repo actually uses before choosing.).
 - Summary text (edit the generated file directly if the interactive prompt's editor is inconvenient):
 
 ```markdown
