@@ -59,6 +59,13 @@ section before proceeding to the version bump below.
   publishes packages that have _never had a stable release_ to the **`latest`**
   dist-tag, not `beta` (see the "Dist-tags" gotcha below). So until a `1.0.0`
   ships, `latest` tracks the newest beta and plain `npm i @dwk/<pkg>` installs it.
+- **Version history: `0.1.0-beta.N`, then `1.0.0-beta.N`.** Until July 2026
+  the packages were on `0.1.0-beta.N`. PR #463 (2026-07-28) moved all 33
+  workspace packages to `1.0.0-beta.1` in one release, with a temporary
+  `fixed` group that it removed after versioning, so each package then went
+  back to its own version. The older `0.1.0-beta.N` versions are on npm, and
+  the CHANGELOG entries for them (headings and "Updated dependencies" lines)
+  are correct history: do not change them to `1.0.0-beta.N`.
 - **Release gate.** `pnpm release:gate` (`scripts/release-gate.mjs`) blocks any
   package at a **stable** version (`major >= 1`, no prerelease tag) whose
   conformance/integration status in `conformance/status.json` isn't `passing` or
