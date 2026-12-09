@@ -613,6 +613,15 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       const profiles = await this.#processActorProfiles();
       return json(200, { processed: due + resolved + verified + profiles });
     }
+    // The front door's report that a signer's actor document answered `410`
+    // from its own origin (see handler.ts `reportGoneActor`). Internal only.
+    if (path === `${pathOf(iris.id)}/__gone`) {
+      if (request.headers.get(INTERNAL_HEADERS.internal) !== "1") {
+        return text(404, "not found");
+      }
+      if (method !== "POST") return text(405, "Method Not Allowed");
+      return this.#onGoneReport(request);
+    }
     // Owner-only inbox listing for the `@dwk/mcp` tool contribution
     // (`activitypub_list_inbox`). Distinct from `iris.inbox`, which stays
     // write-only to peers (§7.1). This internal route has no public front-door
@@ -1814,6 +1823,76 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       Date.now(),
     );
     await this.#armAlarm();
+  }
+
+  /**
+   * Handle the front door's report that `actor`'s own origin answered `410
+   * Gone` for its actor document (a deleted account, whose `Delete` could not
+   * be verified). When `actor` is exactly a `followers` row, queue a `gone`
+   * row: the alarm fetches the document again and removes the follower only
+   * if its origin still answers `410` (#onGoneChecked). Anything else is a
+   * no-op, so the many `Delete`s of accounts that never followed this actor
+   * cost one indexed read. At most one `gone` row is queued per actor.
+   */
+  async #onGoneReport(request: Request): Promise<Response> {
+    let actor: unknown;
+    try {
+      actor = ((await request.json()) as { actor?: unknown }).actor;
+    } catch {
+      return text(400, "bad gone report");
+    }
+    if (typeof actor !== "string") return text(400, "bad gone report");
+    const follower =
+      this.#sql
+        .exec<{
+          n: number;
+        }>(`SELECT COUNT(*) AS n FROM followers WHERE actor = ?`, actor)
+        .one().n > 0;
+    const queued =
+      this.#sql
+        .exec<{ n: number }>(
+          `SELECT COUNT(*) AS n FROM pending_accept WHERE kind = 'gone' AND actor = ?`,
+          actor,
+        )
+        .one().n > 0;
+    if (!follower || queued) return text(202, "Accepted");
+    this.#sql.exec(
+      `INSERT INTO pending_accept (kind, actor, event, json, attempts, next_at)
+         VALUES ('gone', ?, NULL, '{}', 0, ?)`,
+      actor,
+      Date.now(),
+    );
+    await this.#armAlarm();
+    return text(202, "Accepted");
+  }
+
+  /**
+   * Fetch a reported-gone follower's actor document again, from the alarm.
+   * `gone`: its own origin answered `410` (after any same-origin redirects),
+   * so the follower is removed. `present`: it answered `2xx`, so the follower
+   * stays. `retry`: anything else (a network error, a `404`, a `5xx`, or a
+   * `410` served from another origin), which never removes a follower.
+   */
+  async #checkGone(actor: string): Promise<"gone" | "present" | "retry"> {
+    try {
+      assertPublicHttpsTarget(actor);
+    } catch {
+      return "retry";
+    }
+    try {
+      const { response, url } = await safeFetch(
+        fetch,
+        actor,
+        { headers: await this.#signedGetHeaders(actor) },
+        { allowedSchemes: ["https:"], timeoutMs: OUTBOUND_TIMEOUT_MS },
+      );
+      await response.body?.cancel();
+      if (response.status === 410 && sameOrigin(url, actor)) return "gone";
+      if (response.ok) return "present";
+      return "retry";
+    } catch {
+      return "retry";
+    }
   }
 
   /**
@@ -3667,7 +3746,8 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     const level: "info" | "warn" | "error" =
       event === ActivityPubLogEvent.DeliverySucceeded ||
       event === ActivityPubLogEvent.DeliveryDeferred ||
-      event === ActivityPubLogEvent.CircuitClosed
+      event === ActivityPubLogEvent.CircuitClosed ||
+      event === ActivityPubLogEvent.FollowerGone
         ? "info"
         : fields.dropped === true
           ? "error"
@@ -4350,7 +4430,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
           .one().n > 0
       );
     }
-    if (row.kind === "follow") {
+    if (row.kind === "follow" || row.kind === "gone") {
       return (
         this.#sql
           .exec<{
@@ -4420,6 +4500,10 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     for (const row of due) {
       if (!this.#pendingAcceptStillActive(row)) {
         this.#sql.exec(`DELETE FROM pending_accept WHERE seq = ?`, row.seq);
+        continue;
+      }
+      if (row.kind === "gone") {
+        await this.#processGoneRow(row);
         continue;
       }
       const resolved = await this.#resolveInbox(row.actor);
@@ -4512,6 +4596,84 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     }
 
     return due.length;
+  }
+
+  /**
+   * One due `gone` row (see {@link #onGoneReport}): remove the follower when
+   * its origin still answers `410`, keep it when the document is back, and
+   * otherwise retry with the delivery backoff until the attempts ceiling,
+   * which drops the row and keeps the follower.
+   */
+  async #processGoneRow(row: {
+    seq: number;
+    actor: string;
+    attempts: number;
+  }): Promise<void> {
+    const host = hostFromUrl(row.actor) ?? "unknown";
+    const outcome = await this.#checkGone(row.actor);
+    if (outcome === "retry") {
+      const dropped = this.#rescheduleOrDrop(
+        "pending_accept",
+        row.seq,
+        row.attempts,
+      );
+      this.#logDelivery(ActivityPubLogEvent.DeliveryFailed, {
+        targetHost: host,
+        status: 0,
+        attempts: row.attempts + 1,
+        dropped,
+        stage: "gone",
+      });
+      return;
+    }
+    let purged = 0;
+    if (outcome === "gone") {
+      const follower = this.#sql
+        .exec<{
+          inbox: string | null;
+          shared_inbox: string | null;
+        }>(
+          `SELECT inbox, shared_inbox FROM followers WHERE actor = ?`,
+          row.actor,
+        )
+        .toArray()[0];
+      this.#sql.exec(`DELETE FROM followers WHERE actor = ?`, row.actor);
+      if (follower) purged = this.#purgeDeadInbox(follower);
+    }
+    this.#sql.exec(`DELETE FROM pending_accept WHERE seq = ?`, row.seq);
+    this.#logDelivery(ActivityPubLogEvent.FollowerGone, {
+      host,
+      outcome: outcome === "gone" ? "removed" : "kept",
+      ...(outcome === "gone" ? { purged } : {}),
+    });
+  }
+
+  /**
+   * Delete the queued deliveries to a removed follower's own inbox, so they
+   * stop retrying it until the attempts ceiling. Only a personal inbox is
+   * purged: a shared inbox (stored in `inbox` when the actor has one) serves
+   * the whole instance, which is still live, and its queued rows can carry
+   * activities for other actors there. A personal inbox that another
+   * follower or followed row still names is kept too. Returns the rows
+   * deleted.
+   */
+  #purgeDeadInbox(follower: {
+    inbox: string | null;
+    shared_inbox: string | null;
+  }): number {
+    const inbox = follower.inbox;
+    if (!inbox || inbox === follower.shared_inbox) return 0;
+    const shared =
+      this.#sql
+        .exec<{ n: number }>(
+          `SELECT (SELECT COUNT(*) FROM followers WHERE inbox = ?1 OR shared_inbox = ?1)
+                + (SELECT COUNT(*) FROM following WHERE inbox = ?1 OR shared_inbox = ?1) AS n`,
+          inbox,
+        )
+        .one().n > 0;
+    if (shared) return 0;
+    return this.#sql.exec(`DELETE FROM delivery WHERE inbox = ?`, inbox)
+      .rowsWritten;
   }
 
   /**

@@ -152,14 +152,28 @@ export interface ResolvedKey {
  * *permanently* gone — the remote answered `410`, as Mastodon does for a
  * deleted account. Distinct from `null` (a miss that may be temporary,
  * such as a network error), so the inbox can stop the peer redelivering an
- * activity it can never verify. Build it with {@link KEY_GONE}.
+ * activity it can never verify. Build it with {@link KEY_GONE}, or with
+ * {@link keyGone} to name the gone document.
  */
 export interface KeyGone {
   readonly gone: true;
+  /**
+   * The IRI of the document that answered `410` (the `keyId` without its
+   * fragment), set only when that document's own origin served the `410`.
+   * The inbox asks the actor's Durable Object to remove a follower with
+   * exactly this IRI. The verifier ignores it unless it has the `keyId`'s
+   * origin.
+   */
+  readonly actor?: string;
 }
 
-/** The one {@link KeyGone} value a resolver returns for a permanently missing key. */
+/** The {@link KeyGone} value for a permanently missing key that names no document. */
 export const KEY_GONE: KeyGone = Object.freeze({ gone: true as const });
+
+/** A {@link KeyGone} that names the document (`actor`) whose origin answered `410`. */
+export function keyGone(actor: string): KeyGone {
+  return Object.freeze({ gone: true as const, actor });
+}
 
 /** Whether a {@link KeyResolver} result is {@link KeyGone}. */
 export function isKeyGone(
@@ -194,7 +208,39 @@ export type VerifyFailureReason =
 /** Outcome of {@link verifyInboxSignature}. */
 export type VerifyResult =
   | { readonly ok: true; readonly keyId: string; readonly actor: string }
-  | { readonly ok: false; readonly reason: VerifyFailureReason };
+  | {
+      readonly ok: false;
+      readonly reason: VerifyFailureReason;
+      /**
+       * Only with `key_gone`: the IRI whose own origin answered `410` (see
+       * {@link KeyGone.actor}). Always on the `keyId`'s origin.
+       */
+      readonly goneActor?: string;
+    };
+
+/**
+ * The `key_gone` failure for a resolver's {@link KeyGone}. It carries the
+ * gone IRI only when that IRI has the `keyId`'s origin, so a custom resolver
+ * cannot make the inbox act on an IRI of another origin than the one the
+ * signature names.
+ */
+function keyGoneFailure(gone: KeyGone, keyId: string): VerifyResult {
+  const actor = gone.actor;
+  if (actor !== undefined) {
+    try {
+      const actorUrl = new URL(actor);
+      if (
+        actorUrl.protocol === "https:" &&
+        actorUrl.origin === new URL(keyId).origin
+      ) {
+        return { ok: false, reason: "key_gone", goneActor: actorUrl.href };
+      }
+    } catch {
+      // An unparseable IRI names nothing: fall through to a bare `key_gone`.
+    }
+  }
+  return { ok: false, reason: "key_gone" };
+}
 
 /** What {@link verifyInboxSignature} needs about the inbound request. */
 export interface InboxRequest {
@@ -295,7 +341,7 @@ async function verifyInboxSignatureCavage(
 
   const resolved = await resolveKey(keyId);
   if (!resolved) return { ok: false, reason: "key_unresolved" };
-  if (isKeyGone(resolved)) return { ok: false, reason: "key_gone" };
+  if (isKeyGone(resolved)) return keyGoneFailure(resolved, keyId);
 
   let key: CryptoKey;
   try {
@@ -336,17 +382,17 @@ function headersRecord(headers: Headers): Record<string, string> {
  * of which profile rejected the request. `importFailed` distinguishes a
  * `key_unresolved` the library reported because our own PEM import threw
  * (`bad_key`, matching the draft-cavage path) from a genuine resolver miss;
- * `keyGone` marks a miss where our resolver returned {@link KEY_GONE}.
+ * `wasGone` marks a miss where our resolver returned a {@link KeyGone}.
  */
 function mapRfc9421Reason(
   reason: SignatureFailureReason,
   importFailed: boolean,
-  keyGone: boolean,
+  wasGone: boolean,
 ): VerifyFailureReason {
   switch (reason) {
     case "key_unresolved":
       if (importFailed) return "bad_key";
-      return keyGone ? "key_gone" : "key_unresolved";
+      return wasGone ? "key_gone" : "key_unresolved";
     case "key_alg_mismatch":
     case "key_too_small":
     case "key_invalid":
@@ -398,13 +444,14 @@ async function verifyInboxSignatureRfc9421(
 ): Promise<VerifyResult> {
   let resolvedOwner: string | null = null;
   let importFailed = false;
-  let keyGone = false;
+  // A holder, not a `let`: TypeScript does not see the closure's assignment.
+  const gone: { result: VerifyResult | null } = { result: null };
   const libResolveKey: HttpSigKeyResolver = async ({ keyId }) => {
     if (keyId === null) return null;
     const resolved = await resolveKey(keyId);
     if (!resolved) return null;
     if (isKeyGone(resolved)) {
-      keyGone = true;
+      gone.result = keyGoneFailure(resolved, keyId);
       return null;
     }
     resolvedOwner = resolved.owner;
@@ -434,14 +481,13 @@ async function verifyInboxSignatureRfc9421(
   });
 
   if (!result.valid) {
-    return {
-      ok: false,
-      reason: mapRfc9421Reason(
-        result.reason ?? "signature_invalid",
-        importFailed,
-        keyGone,
-      ),
-    };
+    const reason = mapRfc9421Reason(
+      result.reason ?? "signature_invalid",
+      importFailed,
+      gone.result !== null,
+    );
+    if (reason === "key_gone" && gone.result) return gone.result;
+    return { ok: false, reason };
   }
   // The library only rejects a `created` that is too far in the *future*
   // (`signature_future`) — it never bounds staleness in the other direction

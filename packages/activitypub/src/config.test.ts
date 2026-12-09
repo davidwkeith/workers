@@ -10,7 +10,7 @@ import {
   type ActivityPubConfig,
 } from "./config.js";
 import { ActivityPubLogEvent } from "./log.js";
-import { KEY_GONE } from "./signature.js";
+import { KEY_GONE, keyGone } from "./signature.js";
 
 /**
  * Tests for config resolution and the default key resolver. The resolver is the
@@ -569,7 +569,7 @@ describe("default key resolver", () => {
       );
     });
 
-    it("returns KEY_GONE for a 410 key document, logged at debug", async () => {
+    it("returns a KeyGone naming the actor for a 410 key document, logged at debug", async () => {
       // Mastodon answers 410 for a deleted account's actor document, then
       // broadcasts that account's `Delete`: the key is gone for good, which
       // the inbox must tell apart from a temporary miss (`null`).
@@ -580,7 +580,11 @@ describe("default key resolver", () => {
         ) as unknown as typeof fetch,
         logger,
       );
-      expect(await resolve(KEY_ID)).toBe(KEY_GONE);
+      // Its own origin served the 410, so the gone document is named (the
+      // keyId without its fragment): the inbox reports it to the DO.
+      expect(await resolve(KEY_ID)).toEqual(
+        keyGone("https://remote.example/users/bob"),
+      );
       expect(debug).toHaveBeenCalledWith(
         ActivityPubLogEvent.KeyResolutionFailed,
         expect.objectContaining({
@@ -590,6 +594,28 @@ describe("default key resolver", () => {
         }),
       );
       expect(warn).not.toHaveBeenCalled();
+    });
+
+    it("returns a bare KEY_GONE for a 410 served from another origin", async () => {
+      // The keyId's origin redirects to another origin, which answers 410.
+      // That says nothing about the keyId's document, so no IRI is named and
+      // no follower can be removed on it.
+      const { logger } = fakeLogger();
+      const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+        const url = typeof input === "string" ? input : input.toString();
+        return url.startsWith("https://remote.example/")
+          ? new Response(null, {
+              status: 302,
+              headers: { location: "https://other.example/users/bob" },
+            })
+          : new Response("Gone", { status: 410 });
+      });
+      const resolve = resolverWithLogger(
+        fetchImpl as unknown as typeof fetch,
+        logger,
+      );
+      expect(await resolve(KEY_ID)).toBe(KEY_GONE);
+      expect(fetchImpl).toHaveBeenCalledTimes(2);
     });
 
     it.each([404, 503])(

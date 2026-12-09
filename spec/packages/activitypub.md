@@ -115,13 +115,42 @@ large media; bodies **MUST** stream and **MUST NOT** be buffered in the DO.
   (Mastodon 4.6). Cryptographic/format failures stay `401`. A **permanent**
   key miss — the key document answers `410 Gone`, as a deleted Mastodon
   account's does while that account's `Delete` is broadcast — is reported as
-  `key_gone` (the resolver returns `KEY_GONE`) and answers **`202`**: the
+  `key_gone` (the resolver returns a `KeyGone`) and answers **`202`**: the
   activity can never be verified, so it is dropped unprocessed and the peer
   stops redelivering it. A `404` is deliberately *not* treated as gone: it can
   be temporary (a replica answering before the actor row exists, a misroute
   during a migration, or a server that answers `404` to a requester it has
   blocked), and dropping a real activity on it would be a silent loss, so it
-  stays `key_unresolved` and `503`. The default key resolver logs *why*
+  stays `key_unresolved` and `503`.
+- **A gone follower is removed.** When the `410` came from the key
+  document's own origin (no redirect to another origin), the default
+  resolver returns `keyGone(iri)` with the `keyId` minus its fragment, and the
+  verifier reports it as `goneActor`. The verifier drops an IRI that is not
+  `https:` on the `keyId`'s origin, so a custom resolver cannot name another
+  origin's actor, and no IRI is ever taken from the activity body. The inbox
+  answers `202` first and reports the IRI to the actor's DO in the background
+  (`ctx.waitUntil`, internal `__gone` route). The DO acts only when the IRI is
+  exactly a `followers` row: it queues one `pending_accept` row of kind `gone`
+  per actor and returns; otherwise it does nothing. The alarm fetches the
+  actor document again (signed, SSRF-safe). Only a `410` whose final URL has
+  the actor's origin deletes the `followers` row
+  (`activitypub.follower.gone`, `outcome: "removed"`) and deletes the queued
+  `delivery` rows to that follower's personal inbox (`purged`). It never
+  purges a shared inbox (the instance is still live, and its rows can carry
+  activities for other actors there), nor an inbox another `followers` or
+  `following` row still names. A `2xx` keeps the
+  follower and drops the row (`outcome: "kept"`). Any other result (network
+  error, `404`, `5xx`, a `410` from another origin) never removes a follower:
+  the row retries with the delivery backoff (`activitypub.delivery.failed`,
+  `stage: "gone"`) and is dropped at the attempts ceiling. A follower who
+  leaves before the alarm runs cancels the check. The `following` side
+  (accounts this actor follows) is not changed. The IRI must match
+  `followers.actor` exactly: the reported IRI is WHATWG-canonical
+  (`new URL(…).href`), but `followers.actor` is stored as the `Follow` sent it,
+  so a follower whose stored IRI is not canonical (an uppercase host, an
+  explicit `:443`) is not removed. The `Undo`, `Delete` and `Reject` lookups
+  match exactly in the same way.
+- The default key resolver logs *why*
   resolution failed (`activitypub.key_resolution.failed`: `reason`, `host`,
   `status` when available) rather than only the generic rejection reason,
   since `key_unresolved` alone doesn't distinguish a network error from a
