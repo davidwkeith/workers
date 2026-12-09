@@ -313,6 +313,34 @@ describe("inbox handling", () => {
     });
   });
 
+  it("does not drop a follower on another actor's Delete naming it", async () => {
+    // A signed peer must not unfollow someone else by naming that follower as
+    // the object of its own `Delete`.
+    const { username, stub } = freshUser();
+    await runInDurableObject(stub, async (instance, state) => {
+      state.storage.sql.exec(
+        `INSERT INTO followers (actor, inbox, added_at) VALUES (?, NULL, ?)`,
+        REMOTE,
+        1,
+      );
+      const res = await instance.fetch(
+        inboxRequest(
+          username,
+          JSON.stringify({
+            type: "Delete",
+            actor: "https://evil.example/users/mallory",
+            object: REMOTE,
+          }),
+        ),
+      );
+      expect(res.status).toBe(202);
+      const remaining = state.storage.sql
+        .exec<{ n: number }>(`SELECT COUNT(*) AS n FROM followers`)
+        .one().n;
+      expect(remaining).toBe(1);
+    });
+  });
+
   it("ignores an Undo carrying an embedded Follow with no actor", async () => {
     const { username, stub } = freshUser();
     await runInDurableObject(stub, async (instance) => {
