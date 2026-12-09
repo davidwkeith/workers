@@ -188,6 +188,16 @@ signature is rejected as `key_gone`, and the inbox answers **`202`**, not
 activity is dropped unprocessed. A `404` stays `key_unresolved` and `503`,
 because it can be temporary. A custom `KeyResolver` can return `KEY_GONE` too.
 
+When the `410` came from the key document's own origin, the resolver returns
+`keyGone(iri)`, which names that document (the `keyId` without its fragment).
+If that IRI is a follower of this actor, the inbox tells the Durable Object in
+the background (`ctx.waitUntil`). The DO's alarm fetches the actor document
+again and removes the follower only if its origin still answers `410`, so
+later deliveries stop going to the deleted account's inbox. It logs
+`activitypub.follower.gone` with `outcome: "removed"` or `"kept"`. A custom
+`KeyResolver` can return `keyGone(iri)`; the verifier ignores an IRI that does
+not have the `keyId`'s `https:` origin.
+
 ## Delivery safety
 
 Outbound deliveries target attacker-influenced URLs (a follower's advertised

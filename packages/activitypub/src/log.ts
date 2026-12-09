@@ -79,6 +79,17 @@ export const ActivityPubLogEvent = {
    */
   MoveRejected: "activitypub.move.rejected",
   /**
+   * A follower whose own origin answered `410 Gone` for its actor document
+   * (a deleted account) was checked again from the alarm. Fields: `host`,
+   * `outcome`: `removed` (the alarm's own fetch also got `410` from that
+   * origin, so the `followers` row was deleted) or `kept` (the document
+   * answered `2xx` again); or, from the front door, `report_failed` (the
+   * inbox could not hand the report to the Durable Object). A check whose
+   * fetch fails or answers any other status is retried and surfaces as
+   * `DeliveryFailed` with `stage: "gone"`.
+   */
+  FollowerGone: "activitypub.follower.gone",
+  /**
    * The default key resolver could not resolve an inbound signer's key —
    * surfaces *why*, since `SignatureRejected`'s `key_unresolved` reason alone
    * doesn't say whether it was a network error, an HTTP status, a malformed

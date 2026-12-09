@@ -5161,3 +5161,220 @@ describe("__client/follow_requests (#473)", () => {
     });
   });
 });
+
+describe("gone followers (410 actor document)", () => {
+  const GONE = "https://remote.example/users/gone";
+
+  function goneReport(
+    username: string,
+    actor: unknown,
+    internal = true,
+  ): Request {
+    const iris = deriveIris(BASE, username);
+    return new Request(`${iris.id}/__gone`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        [INTERNAL_HEADERS.config]: cfgHeader(username),
+        ...(internal ? { [INTERNAL_HEADERS.internal]: "1" } : {}),
+      },
+      body: JSON.stringify({ actor }),
+    });
+  }
+
+  function resolveRequest(username: string): Request {
+    const iris = deriveIris(BASE, username);
+    return new Request(`${iris.id}/__resolve`, {
+      headers: { [INTERNAL_HEADERS.config]: cfgHeader(username) },
+    });
+  }
+
+  function seedFollower(
+    sql: SqlStorage,
+    actor: string,
+    inbox = `${actor}/inbox`,
+  ): void {
+    sql.exec(
+      `INSERT INTO followers (actor, inbox, added_at) VALUES (?, ?, ?)`,
+      actor,
+      inbox,
+      Date.now(),
+    );
+  }
+
+  function goneRows(sql: SqlStorage): number {
+    return sql
+      .exec<{
+        n: number;
+      }>(`SELECT COUNT(*) AS n FROM pending_accept WHERE kind = 'gone'`)
+      .one().n;
+  }
+
+  function isFollower(sql: SqlStorage, actor: string): boolean {
+    return (
+      sql
+        .exec<{
+          n: number;
+        }>(`SELECT COUNT(*) AS n FROM followers WHERE actor = ?`, actor)
+        .one().n > 0
+    );
+  }
+
+  it("refuses the report without the internal marker", async () => {
+    const { username, stub } = freshUser();
+    await runInDurableObject(stub, async (instance, state) => {
+      seedFollower(state.storage.sql, GONE);
+      const res = await instance.fetch(goneReport(username, GONE, false));
+      expect(res.status).toBe(404);
+      expect(goneRows(state.storage.sql)).toBe(0);
+    });
+  });
+
+  it("400s a report that names no actor", async () => {
+    const { username, stub } = freshUser();
+    await runInDurableObject(stub, async (instance) => {
+      const res = await instance.fetch(goneReport(username, 42));
+      expect(res.status).toBe(400);
+    });
+  });
+
+  it("ignores an actor that is not a follower, without any fetch", async () => {
+    const { username, stub } = freshUser();
+    await runInDurableObject(stub, async (instance, state) =>
+      withFetch(
+        async () => {
+          throw new Error("a non-follower's report must not fetch");
+        },
+        async () => {
+          seedFollower(state.storage.sql, REMOTE);
+          const res = await instance.fetch(goneReport(username, GONE));
+          expect(res.status).toBe(202);
+          expect(goneRows(state.storage.sql)).toBe(0);
+          expect(isFollower(state.storage.sql, REMOTE)).toBe(true);
+        },
+      ),
+    );
+  });
+
+  it("queues one check per follower and does not fetch on the report", async () => {
+    const { username, stub } = freshUser();
+    let fetches = 0;
+    await runInDurableObject(stub, async (instance, state) =>
+      withFetch(
+        async () => {
+          fetches += 1;
+          throw new Error("the report must not reach outbound fetch");
+        },
+        async () => {
+          seedFollower(state.storage.sql, GONE);
+          expect(
+            (await instance.fetch(goneReport(username, GONE))).status,
+          ).toBe(202);
+          await instance.fetch(goneReport(username, GONE));
+          expect(goneRows(state.storage.sql)).toBe(1);
+          expect(fetches).toBe(0);
+          // The follower stays until the alarm confirms the 410.
+          expect(isFollower(state.storage.sql, GONE)).toBe(true);
+          expect(await state.storage.getAlarm()).not.toBeNull();
+        },
+      ),
+    );
+  });
+
+  it("removes the follower when the alarm's own fetch also gets 410 from its origin", async () => {
+    const { username, stub } = freshUser();
+    const fetched: string[] = [];
+    await runInDurableObject(stub, async (instance, state) => {
+      seedFollower(state.storage.sql, GONE);
+      seedFollower(state.storage.sql, REMOTE);
+      await instance.fetch(goneReport(username, GONE));
+      await withFetch(
+        async (url) => {
+          fetched.push(String(url));
+          return new Response("Gone", { status: 410 });
+        },
+        () => instance.fetch(resolveRequest(username)),
+      );
+      expect(fetched).toEqual([GONE]);
+      expect(isFollower(state.storage.sql, GONE)).toBe(false);
+      // Only the reported follower is removed.
+      expect(isFollower(state.storage.sql, REMOTE)).toBe(true);
+      expect(goneRows(state.storage.sql)).toBe(0);
+    });
+  });
+
+  it("keeps the follower when the actor document answers 200 again", async () => {
+    const { username, stub } = freshUser();
+    await runInDurableObject(stub, async (instance, state) => {
+      seedFollower(state.storage.sql, GONE);
+      await instance.fetch(goneReport(username, GONE));
+      await withFetch(
+        async () =>
+          new Response(JSON.stringify({ id: GONE, type: "Person" }), {
+            headers: { "content-type": "application/activity+json" },
+          }),
+        () => instance.fetch(resolveRequest(username)),
+      );
+      expect(isFollower(state.storage.sql, GONE)).toBe(true);
+      expect(goneRows(state.storage.sql)).toBe(0);
+    });
+  });
+
+  it.each([404, 503])(
+    "keeps the follower and retries the check on a %i",
+    async (status) => {
+      const { username, stub } = freshUser();
+      await runInDurableObject(stub, async (instance, state) => {
+        seedFollower(state.storage.sql, GONE);
+        await instance.fetch(goneReport(username, GONE));
+        await withFetch(
+          async () => new Response(null, { status }),
+          () => instance.fetch(resolveRequest(username)),
+        );
+        expect(isFollower(state.storage.sql, GONE)).toBe(true);
+        const row = state.storage.sql
+          .exec<{
+            attempts: number;
+          }>(`SELECT attempts FROM pending_accept WHERE kind = 'gone'`)
+          .one();
+        expect(row.attempts).toBe(1);
+      });
+    },
+  );
+
+  it("does not remove the follower for a 410 served from another origin", async () => {
+    const { username, stub } = freshUser();
+    await runInDurableObject(stub, async (instance, state) => {
+      seedFollower(state.storage.sql, GONE);
+      await instance.fetch(goneReport(username, GONE));
+      await withFetch(
+        async (url) =>
+          String(url).startsWith("https://remote.example/")
+            ? new Response(null, {
+                status: 302,
+                headers: { location: "https://other.example/gone" },
+              })
+            : new Response("Gone", { status: 410 }),
+        () => instance.fetch(resolveRequest(username)),
+      );
+      expect(isFollower(state.storage.sql, GONE)).toBe(true);
+      expect(goneRows(state.storage.sql)).toBe(1);
+    });
+  });
+
+  it("drops a queued check, without a fetch, when the follower already left", async () => {
+    const { username, stub } = freshUser();
+    await runInDurableObject(stub, async (instance, state) => {
+      seedFollower(state.storage.sql, GONE);
+      await instance.fetch(goneReport(username, GONE));
+      state.storage.sql.exec(`DELETE FROM followers WHERE actor = ?`, GONE);
+      await withFetch(
+        async () => {
+          throw new Error("a check for a former follower must not fetch");
+        },
+        () => instance.fetch(resolveRequest(username)),
+      );
+      expect(goneRows(state.storage.sql)).toBe(0);
+    });
+  });
+});

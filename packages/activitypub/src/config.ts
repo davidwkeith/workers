@@ -26,6 +26,7 @@ import { DEFAULT_USER_AGENT } from "./http.js";
 import { ActivityPubLogEvent } from "./log.js";
 import {
   KEY_GONE,
+  keyGone,
   signGetRequest,
   type KeyGone,
   type KeyResolver,
@@ -462,7 +463,16 @@ function defaultKeyResolver(
         host,
         status: response.status,
       });
-      return KEY_GONE;
+      // Name the gone document (so the actor's Durable Object can drop it as
+      // a follower) only when the `410` came from its own origin. A redirect
+      // to another origin's `410` says nothing about this IRI.
+      let servedOrigin: string | null = null;
+      try {
+        servedOrigin = new URL(servedUrl).origin;
+      } catch {
+        // `safeFetch` reports a parsed URL; this only guards the contract.
+      }
+      return servedOrigin === keyUrl.origin ? keyGone(keyUrl.href) : KEY_GONE;
     }
     if (!response.ok) {
       logger.warn(ActivityPubLogEvent.KeyResolutionFailed, {

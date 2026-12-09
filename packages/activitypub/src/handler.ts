@@ -165,6 +165,29 @@ async function forwardToDo(
 }
 
 /**
+ * Tell the actor's DO that `actor`'s own origin answered `410` for its actor
+ * document. The DO acts only on an exact `followers` row (see `object.ts`,
+ * `#onGoneReport`); the internal marker keeps the route unreachable from
+ * outside, because {@link forwardToDo} builds its headers from scratch.
+ */
+async function reportGoneActor(
+  config: ResolvedConfig,
+  env: ActivityPubEnv,
+  actor: string,
+): Promise<void> {
+  const response = await forwardToDo(config, env, `${config.iris.id}/__gone`, {
+    method: "POST",
+    body: JSON.stringify({ actor }),
+    extra: {
+      [INTERNAL_HEADERS.internal]: "1",
+      "content-type": "application/json",
+    },
+  });
+  await response.body?.cancel();
+  if (!response.ok) throw new Error(`gone report: ${response.status}`);
+}
+
+/**
  * Replay the DO's drained counter deltas (see `object.ts`
  * `#drainPendingMetrics`) into the injected `Metrics` seam — wired here at the
  * composition boundary, unreachable from inside the DO — then strip the
@@ -264,7 +287,7 @@ export function createActivityPub(
   const nodeInfo20Path = new URL(`${resolved.baseUrl}/nodeinfo/2.0`).pathname;
   const nodeInfo21Path = new URL(`${resolved.baseUrl}/nodeinfo/2.1`).pathname;
 
-  return async (request, env, _ctx) => {
+  return async (request, env, ctx) => {
     assertBindings(env);
     const url = new URL(request.url);
     const path = url.pathname;
@@ -360,6 +383,21 @@ export function createActivityPub(
         emit(resolved, "info", ActivityPubLogEvent.SignatureRejected, {
           reason: result.reason,
         });
+        // When the gone document is an actor IRI on its own origin, tell the
+        // DO: if that actor is a follower, the DO queues a check from its
+        // alarm and removes it there. In the background, so the `202` does
+        // not wait on the DO.
+        const goneActor = result.goneActor;
+        if (goneActor) {
+          const report = reportGoneActor(resolved, env, goneActor).catch(() => {
+            emit(resolved, "warn", ActivityPubLogEvent.FollowerGone, {
+              host: hostFromUrl(goneActor) ?? "unknown",
+              outcome: "report_failed",
+            });
+          });
+          if (typeof ctx?.waitUntil === "function") ctx.waitUntil(report);
+          else await report;
+        }
         return text(202, "Accepted");
       }
       if (!result.ok) {

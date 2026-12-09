@@ -388,6 +388,114 @@ describe("inbox", () => {
     ).toBe(false);
   });
 
+  describe("a gone signer that is a follower", () => {
+    const GONE = "https://remote.example/users/gone";
+
+    function deleteRequest(config: ActivityPubConfig): Request {
+      return new Request(`${actorUrl(config)}/inbox`, {
+        method: "POST",
+        headers: { "content-type": "application/activity+json" },
+        body: JSON.stringify({
+          id: `${GONE}#delete`,
+          type: "Delete",
+          actor: GONE,
+          object: GONE,
+        }),
+      });
+    }
+
+    async function seedFollowers(
+      config: ActivityPubConfig,
+      ...actors: string[]
+    ) {
+      const stub = testEnv.ACTOR.get(
+        testEnv.ACTOR.idFromName(actorUrl(config)),
+      );
+      await runInDurableObject(stub, async (_instance, state) => {
+        for (const actor of actors) {
+          state.storage.sql.exec(
+            `INSERT INTO followers (actor, inbox, added_at) VALUES (?, ?, ?)`,
+            actor,
+            `${actor}/inbox`,
+            Date.now(),
+          );
+        }
+      });
+      return stub;
+    }
+
+    async function goneRows(
+      stub: DurableObjectStub,
+    ): Promise<Array<{ actor: string }>> {
+      return runInDurableObject(stub, async (_instance, state) =>
+        state.storage.sql
+          .exec<{
+            actor: string;
+          }>(`SELECT actor FROM pending_accept WHERE kind = 'gone'`)
+          .toArray(),
+      );
+    }
+
+    it("answers 202 and queues the follower's check in the background", async () => {
+      const config = makeConfig({
+        verifyInboxSignature: () => ({
+          ok: false,
+          reason: "key_gone",
+          goneActor: GONE,
+        }),
+      });
+      const stub = await seedFollowers(config, GONE);
+      const background: Promise<unknown>[] = [];
+      const waitCtx = {
+        waitUntil: (promise: Promise<unknown>) => background.push(promise),
+        passThroughOnException: () => {},
+      } as unknown as ExecutionContext;
+      const res = await createActivityPub(config)(
+        deleteRequest(config),
+        testEnv,
+        waitCtx,
+      );
+      expect(res.status).toBe(202);
+      // The report to the DO runs through `waitUntil`, not before the 202.
+      expect(background).toHaveLength(1);
+      await Promise.all(background);
+      expect(await goneRows(stub)).toEqual([{ actor: GONE }]);
+    });
+
+    it("does not queue anything when the verifier names no gone actor", async () => {
+      const config = makeConfig({
+        verifyInboxSignature: () => ({ ok: false, reason: "key_gone" }),
+      });
+      const stub = await seedFollowers(config, GONE);
+      const res = await createActivityPub(config)(
+        deleteRequest(config),
+        testEnv,
+        ctx,
+      );
+      expect(res.status).toBe(202);
+      expect(await goneRows(stub)).toEqual([]);
+    });
+
+    it("does not queue anything for a gone actor that is not a follower", async () => {
+      const config = makeConfig({
+        verifyInboxSignature: () => ({
+          ok: false,
+          reason: "key_gone",
+          goneActor: GONE,
+        }),
+      });
+      const stub = await seedFollowers(config, REMOTE);
+      // No `waitUntil` on this context: the handler awaits the report.
+      const res = await createActivityPub(config)(
+        deleteRequest(config),
+        testEnv,
+        ctx,
+      );
+      expect(res.status).toBe(202);
+      expect(await goneRows(stub)).toEqual([]);
+    });
+  });
+
   it("keeps 401 for a permanent (cryptographic) signature failure", async () => {
     const config = makeConfig({
       verifyInboxSignature: () => ({ ok: false, reason: "signature_invalid" }),

@@ -6,6 +6,7 @@ import {
   buildSigningString,
   digestHeader,
   KEY_GONE,
+  keyGone,
   parseSignatureHeader,
   signGetRequest,
   signRequest,
@@ -187,6 +188,31 @@ describe("verifyInboxSignature", () => {
     expect(result).toEqual({ ok: false, reason: "key_gone" });
   });
 
+  it("names the gone actor only when it has the keyId's origin", async () => {
+    const inbox = await signedInbox(body, now);
+    const sameOrigin = await verifyInboxSignature(inbox, () => keyGone(ACTOR), {
+      now: () => now,
+    });
+    expect(sameOrigin).toEqual({
+      ok: false,
+      reason: "key_gone",
+      goneActor: ACTOR,
+    });
+    // A resolver naming another origin's IRI cannot get it acted on.
+    const otherOrigin = await verifyInboxSignature(
+      inbox,
+      () => keyGone("https://other.example/users/alice"),
+      { now: () => now },
+    );
+    expect(otherOrigin).toEqual({ ok: false, reason: "key_gone" });
+    const notHttps = await verifyInboxSignature(
+      inbox,
+      () => keyGone("http://remote.example/users/alice"),
+      { now: () => now },
+    );
+    expect(notHttps).toEqual({ ok: false, reason: "key_gone" });
+  });
+
   it("rejects a missing Signature header", async () => {
     const result = await verifyInboxSignature(
       {
@@ -314,6 +340,31 @@ describe("verifyInboxSignature (RFC 9421)", () => {
       now: () => now,
     });
     expect(result).toEqual({ ok: false, reason: "key_gone" });
+  });
+
+  it("names the gone actor only when it has the keyId's origin", async () => {
+    const inbox = await signedInboxRfc9421(body, now);
+    const sameOrigin = await verifyInboxSignature(inbox, () => keyGone(ACTOR), {
+      now: () => now,
+    });
+    expect(sameOrigin).toEqual({
+      ok: false,
+      reason: "key_gone",
+      goneActor: ACTOR,
+    });
+    // A resolver naming another origin's IRI cannot get it acted on.
+    const otherOrigin = await verifyInboxSignature(
+      inbox,
+      () => keyGone("https://other.example/users/alice"),
+      { now: () => now },
+    );
+    expect(otherOrigin).toEqual({ ok: false, reason: "key_gone" });
+    const notHttps = await verifyInboxSignature(
+      inbox,
+      () => keyGone("http://remote.example/users/alice"),
+      { now: () => now },
+    );
+    expect(notHttps).toEqual({ ok: false, reason: "key_gone" });
   });
 
   it("rejects when content-digest is not covered", async () => {

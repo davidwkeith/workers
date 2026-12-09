@@ -126,6 +126,7 @@ export {
   importPublicKey,
   importPrivateKey,
   KEY_GONE,
+  keyGone,
   isKeyGone,
   type KeyGone,
   type KeyResolver,
