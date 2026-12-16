@@ -29,14 +29,24 @@ function escapeHtml(value: string): string {
     .replaceAll("'", "&#39;");
 }
 
-/** A property value as text: plain strings, `{ value }` / `{ html }` objects, or JSON. */
+/**
+ * A property value as text: plain strings, `{ value }` / `{ html }` objects,
+ * a nested mf2 object's (`h-cite`, `h-card`, …) `url` or `name`, else JSON.
+ */
 function valueText(value: unknown): string {
   if (typeof value === "string") return value;
   if (value && typeof value === "object") {
-    const v = value as { value?: unknown; html?: unknown; url?: unknown };
+    const v = value as {
+      value?: unknown;
+      html?: unknown;
+      url?: unknown;
+      properties?: Record<string, unknown[] | undefined>;
+    };
     if (typeof v.value === "string") return v.value;
     if (typeof v.html === "string") return v.html;
     if (typeof v.url === "string") return v.url;
+    const nested = v.properties?.url?.[0] ?? v.properties?.name?.[0];
+    if (nested !== undefined) return valueText(nested);
   }
   return JSON.stringify(value);
 }
@@ -93,11 +103,26 @@ ${rows}
 `;
 }
 
+/**
+ * Static-asset and scanner probes (`/favicon.ico`, `/robots.txt`, `/.env`,
+ * `/wp-login.php`, …) that get a 404 without a D1 read. Generated slugs are
+ * `[a-z0-9-]` only; a client's `mp-slug` could in principle match this, which
+ * a conformance target can live with.
+ */
+const NOT_A_POST =
+  /(^\/\.)|\.(ico|txt|xml|php|png|jpe?g|gif|svg|webp|css|js|map|json|env)$/i;
+
 /** GET/HEAD a stored post at its own URL. */
 export function createPostPermalinks(env: ConformanceEnv): Handler {
   const store = createMicropubStore(env);
   return async (request) => {
     const requested = new URL(request.url);
+    if (NOT_A_POST.test(requested.pathname)) {
+      return new Response("Not Found", { status: 404 });
+    }
+    // The target is served at an origin root (BASE_URL has no path), so the
+    // request path is the post URL's path. Mounted under a prefix, this would
+    // need to keep BASE_URL's path.
     const url = new URL(requested.pathname, env.BASE_URL).href;
     const post = await store.getPost(url);
     if (!post) return new Response("Not Found", { status: 404 });

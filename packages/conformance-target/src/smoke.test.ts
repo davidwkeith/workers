@@ -43,6 +43,49 @@ function call(path: string, init?: RequestInit): Promise<Response> {
   return worker.fetch(request, testEnv, createExecutionContext());
 }
 
+/** The consent form's fields: the authorization params plus the password. */
+function consentBody(password: string): RequestInit {
+  return {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      response_type: "code",
+      client_id: "https://app.example/",
+      redirect_uri: "https://app.example/callback",
+      state: "s1",
+      code_challenge: "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
+      code_challenge_method: "S256",
+      password,
+    }).toString(),
+  };
+}
+
+/** Runs consent → authorize → token with no DPoP proof for `scope`. */
+const bearerTokenRequest = async (scope: string): Promise<Response> => {
+  const init = consentBody("conformance-test-password");
+  const body = new URLSearchParams(init.body as string);
+  body.set("scope", scope);
+  const consent = await call("/consent", { ...init, body: body.toString() });
+  const back = new URL(consent.headers.get("location") ?? "");
+  const authorized = await call(`${back.pathname}${back.search}`);
+  const code = new URL(
+    authorized.headers.get("location") ?? "",
+  ).searchParams.get("code");
+  expect(code).toBeTruthy();
+  return call("/token", {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      grant_type: "authorization_code",
+      code: code ?? "",
+      client_id: "https://app.example/",
+      redirect_uri: "https://app.example/callback",
+      // RFC 7636 Appendix B: the verifier for the challenge above.
+      code_verifier: "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk",
+    }).toString(),
+  });
+};
+
 describe("admin", () => {
   it("rejects an unauthenticated init request", async () => {
     const res = await call("/admin/init", { method: "POST" });
@@ -149,23 +192,6 @@ describe("@dwk/indieauth", () => {
     expect(await res.text()).toContain('name="password"');
   });
 
-  /** The consent form's fields: the authorization params plus the password. */
-  function consentBody(password: string): RequestInit {
-    return {
-      method: "POST",
-      headers: { "content-type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({
-        response_type: "code",
-        client_id: "https://app.example/",
-        redirect_uri: "https://app.example/callback",
-        state: "s1",
-        code_challenge: "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
-        code_challenge_method: "S256",
-        password,
-      }).toString(),
-    };
-  }
-
   it("rejects a consent submission with the wrong password", async () => {
     const res = await call("/consent", consentBody("wrong-password"));
     expect(res.status).toBe(403);
@@ -203,31 +229,6 @@ describe("@dwk/indieauth", () => {
 
   // micropub.rocks sends no DPoP proof, so it needs an unbound Bearer token
   // that the Micropub mount accepts (conformance/micropub-qa.md).
-  /** Runs consent → authorize → token with no DPoP proof for `scope`. */
-  const bearerTokenRequest = async (scope: string): Promise<Response> => {
-    const init = consentBody("conformance-test-password");
-    const body = new URLSearchParams(init.body as string);
-    body.set("scope", scope);
-    const consent = await call("/consent", { ...init, body: body.toString() });
-    const back = new URL(consent.headers.get("location") ?? "");
-    const authorized = await call(`${back.pathname}${back.search}`);
-    const code = new URL(
-      authorized.headers.get("location") ?? "",
-    ).searchParams.get("code");
-    expect(code).toBeTruthy();
-    return call("/token", {
-      method: "POST",
-      headers: { "content-type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({
-        grant_type: "authorization_code",
-        code: code ?? "",
-        client_id: "https://app.example/",
-        redirect_uri: "https://app.example/callback",
-        // RFC 7636 Appendix B: the verifier for the challenge above.
-        code_verifier: "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk",
-      }).toString(),
-    });
-  };
 
   it("issues a Bearer token without DPoP that only Micropub accepts", async () => {
     const token = await bearerTokenRequest("create update read");
@@ -256,40 +257,6 @@ describe("@dwk/indieauth", () => {
     expect(((await token.json()) as { error: string }).error).toBe(
       "invalid_scope",
     );
-  });
-
-  it("serves a Micropub post at its permalink, and 410 once deleted", async () => {
-    const token = await bearerTokenRequest("create delete");
-    const { access_token } = (await token.json()) as { access_token: string };
-    const auth = { authorization: `Bearer ${access_token}` };
-
-    const created = await call("/micropub", {
-      method: "POST",
-      headers: { ...auth, "content-type": "application/x-www-form-urlencoded" },
-      body: "h=entry&content=Hello+%3Cworld%3E",
-    });
-    expect(created.status, await created.clone().text()).toBe(201);
-    const location = new URL(created.headers.get("location") ?? "");
-    expect(location.origin).toBe(BASE);
-
-    const page = await call(location.pathname);
-    expect(page.status).toBe(200);
-    const html = await page.text();
-    expect(html).toContain('class="h-entry"');
-    expect(html).toContain(
-      '<span class="e-content">Hello &lt;world&gt;</span>',
-    );
-
-    const deleted = await call("/micropub", {
-      method: "POST",
-      headers: { ...auth, "content-type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({
-        action: "delete",
-        url: location.href,
-      }).toString(),
-    });
-    expect(deleted.status, await deleted.clone().text()).toBeLessThan(300);
-    expect((await call(location.pathname)).status).toBe(410);
   });
 });
 
@@ -543,5 +510,79 @@ describe("queue and scheduled handlers", () => {
     await expect(
       worker.scheduled(controller, testEnv, createExecutionContext()),
     ).resolves.toBeUndefined();
+  });
+});
+
+describe("post permalinks", () => {
+  it("serves a Micropub post at its permalink, and 410 once deleted", async () => {
+    const token = await bearerTokenRequest("create delete");
+    const { access_token } = (await token.json()) as { access_token: string };
+    const auth = { authorization: `Bearer ${access_token}` };
+
+    const created = await call("/micropub", {
+      method: "POST",
+      headers: { ...auth, "content-type": "application/x-www-form-urlencoded" },
+      body: "h=entry&content=Hello+%3Cworld%3E",
+    });
+    expect(created.status, await created.clone().text()).toBe(201);
+    const location = new URL(created.headers.get("location") ?? "");
+    expect(location.origin).toBe(BASE);
+
+    const page = await call(location.pathname);
+    expect(page.status).toBe(200);
+    const html = await page.text();
+    expect(html).toContain('class="h-entry"');
+    expect(html).toContain(
+      '<span class="e-content">Hello &lt;world&gt;</span>',
+    );
+
+    const deleted = await call("/micropub", {
+      method: "POST",
+      headers: { ...auth, "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        action: "delete",
+        url: location.href,
+      }).toString(),
+    });
+    expect(deleted.status, await deleted.clone().text()).toBeLessThan(300);
+    expect((await call(location.pathname)).status).toBe(410);
+  });
+
+  it("renders a nested h-cite by its URL, not as JSON", async () => {
+    const token = await bearerTokenRequest("create");
+    const { access_token } = (await token.json()) as { access_token: string };
+    const created = await call("/micropub", {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${access_token}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        type: ["h-entry"],
+        properties: {
+          content: ["A reply"],
+          "in-reply-to": [
+            {
+              type: ["h-cite"],
+              properties: {
+                url: ["https://example.com/post"],
+                name: ["A post"],
+              },
+            },
+          ],
+        },
+      }),
+    });
+    expect(created.status, await created.clone().text()).toBe(201);
+    const location = new URL(created.headers.get("location") ?? "");
+    const html = await (await call(location.pathname)).text();
+    expect(html).toContain(
+      '<span class="u-in-reply-to">https://example.com/post</span>',
+    );
+  });
+
+  it("404s a static-asset probe without a store lookup", async () => {
+    expect((await call("/favicon.ico")).status).toBe(404);
+    expect((await call("/.env")).status).toBe(404);
   });
 });
