@@ -30,6 +30,7 @@ Worker".
 | `/xrpc/*`, `/.well-known/atproto-did`, `/.well-known/did.json`                   | `@dwk/atproto-pds`                                             |
 | `/admin/init`                                                                    | one-time D1 schema init (owner-gated)                          |
 | `/`, `/profile/card`, `/webmention-qa-source`                                    | test identity (h-card + WebID + webmention.rocks/sender source page) |
+| any other `GET`/`HEAD`                                                           | a `@dwk/micropub` post's permalink (`h-entry`; `410` once deleted, else `404`) |
 
 The `/dav` pod is deliberately separate from `/pod`: the per-pod Durable
 Object is keyed by the configured `baseUrl`, so mounting both doors on one pod

@@ -257,6 +257,40 @@ describe("@dwk/indieauth", () => {
       "invalid_scope",
     );
   });
+
+  it("serves a Micropub post at its permalink, and 410 once deleted", async () => {
+    const token = await bearerTokenRequest("create delete");
+    const { access_token } = (await token.json()) as { access_token: string };
+    const auth = { authorization: `Bearer ${access_token}` };
+
+    const created = await call("/micropub", {
+      method: "POST",
+      headers: { ...auth, "content-type": "application/x-www-form-urlencoded" },
+      body: "h=entry&content=Hello+%3Cworld%3E",
+    });
+    expect(created.status, await created.clone().text()).toBe(201);
+    const location = new URL(created.headers.get("location") ?? "");
+    expect(location.origin).toBe(BASE);
+
+    const page = await call(location.pathname);
+    expect(page.status).toBe(200);
+    const html = await page.text();
+    expect(html).toContain('class="h-entry"');
+    expect(html).toContain(
+      '<span class="e-content">Hello &lt;world&gt;</span>',
+    );
+
+    const deleted = await call("/micropub", {
+      method: "POST",
+      headers: { ...auth, "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        action: "delete",
+        url: location.href,
+      }).toString(),
+    });
+    expect(deleted.status, await deleted.clone().text()).toBeLessThan(300);
+    expect((await call(location.pathname)).status).toBe(410);
+  });
 });
 
 describe("IndieWeb endpoints", () => {

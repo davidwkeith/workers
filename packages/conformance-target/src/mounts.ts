@@ -31,6 +31,7 @@ import { createConsent, createMastodonConsent } from "./approval.js";
 import type { ConformanceEnv } from "./config.js";
 import { configsFor, USERNAME } from "./config.js";
 import { createHome } from "./home.js";
+import { createPostPermalinks } from "./posts.js";
 import { createWebmentionSendTrigger } from "./webmention-send.js";
 
 export type Handler = (
@@ -205,6 +206,13 @@ export function buildMounts(env: ConformanceEnv): readonly Mount[] {
         u.pathname === "/profile/card" ||
         u.pathname === "/webmention-qa-source",
       handler: createHome(env),
+    },
+    {
+      // Last: any other GET/HEAD may be a Micropub post's permalink.
+      name: "post permalinks",
+      matches: (_u, request) =>
+        request.method === "GET" || request.method === "HEAD",
+      handler: createPostPermalinks(env),
     },
   ];
 }
