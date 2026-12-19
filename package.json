@@ -41,19 +41,19 @@
     }
   },
   "devDependencies": {
-    "@changesets/cli": "3.1.0",
+    "@changesets/cli": "3.2.0",
     "@cloudflare/vitest-pool-workers": "0.23.0",
-    "@cloudflare/workers-types": "5.20261208.1",
+    "@cloudflare/workers-types": "5.20261214.1",
     "@eslint/js": "10.0.1",
     "@fedify/fedify": "2.4.6",
     "@fedify/vocab": "2.4.6",
-    "@types/node": "26.6.11",
+    "@types/node": "26.6.12",
     "@vitest/coverage-istanbul": "4.1.12",
-    "eslint": "10.16.0",
-    "prettier": "3.10.2",
+    "eslint": "10.17.0",
+    "prettier": "3.10.3",
     "typescript": "6.0.3",
-    "typescript-eslint": "8.75.0",
+    "typescript-eslint": "8.76.0",
     "vitest": "4.1.12",
-    "wrangler": "4.172.1"
+    "wrangler": "4.175.0"
   }
 }
