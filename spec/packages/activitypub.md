@@ -127,15 +127,22 @@ large media; bodies **MUST** stream and **MUST NOT** be buffered in the DO.
   **`202`** too: a `Delete` whose `object` is its own `actor` (an account
   deleting itself). Its server is often slow to answer for the deleted
   account, so the key fetch times out instead of answering `410`, and a `503`
-  would make the peer redeliver it for days. It is dropped unprocessed, as
-  Mastodon does for a `Delete` from an actor it cannot verify, and logged as
-  `key_unresolved` with `activityType: "Delete"` and `outcome: "dropped"`.
+  would make the peer redeliver it for days. It is dropped unprocessed and
+  logged as `key_unresolved` with `activityType: "Delete"` and
+  `outcome: "dropped"`. The `202` ends redelivery, so no later request can
+  reach the `key_gone` path for that account. When the actor is `https:` on
+  the origin of the unresolved `keyId` (the verifier returns it with
+  `key_unresolved`), the inbox reports that actor to the DO's `__gone` check
+  in the background, as below: the DO queues a check only for an exact
+  `followers` row and removes it only on a same-origin `410` it fetches
+  itself.
 - **A gone follower is removed.** When the `410` came from the key
   document's own origin (no redirect to another origin), the default
   resolver returns `keyGone(iri)` with the `keyId` minus its fragment, and the
   verifier reports it as `goneActor`. The verifier drops an IRI that is not
   `https:` on the `keyId`'s origin, so a custom resolver cannot name another
-  origin's actor, and no IRI is ever taken from the activity body. The inbox
+  origin's actor. The one IRI taken from the activity body is the self-`Delete`
+  actor above, and only when it has the signature `keyId`'s origin. The inbox
   answers `202` first and reports the IRI to the actor's DO in the background
   (`ctx.waitUntil`, internal `__gone` route). The DO acts only when the IRI is
   exactly a `followers` row: it queues one `pending_accept` row of kind `gone`

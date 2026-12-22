@@ -192,7 +192,10 @@ One `key_unresolved` case also answers `202`: a `Delete` whose `object` is its
 own `actor`, an account deleting itself. The deleted account's server is often
 slow to answer for it, so the key fetch times out, and a `503` would make the
 peer redeliver it for days. It is dropped unprocessed and logged at `info` as
-`key_unresolved` with `activityType: "Delete"` and `outcome: "dropped"`.
+`key_unresolved` with `activityType: "Delete"` and `outcome: "dropped"`. The
+`202` ends redelivery, so when that actor is on the unresolved `keyId`'s
+origin it is reported to the same background follower check as a `key_gone`
+actor: a follower is removed only when its own document answers `410`.
 
 When the `410` came from the key document's own origin, the resolver returns
 `keyGone(iri)`, which names that document (the `keyId` without its fragment).

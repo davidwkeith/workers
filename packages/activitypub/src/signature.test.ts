@@ -177,7 +177,12 @@ describe("verifyInboxSignature", () => {
     const result = await verifyInboxSignature(inbox, () => null, {
       now: () => now,
     });
-    expect(result).toEqual({ ok: false, reason: "key_unresolved" });
+    // The unresolved keyId comes back, from the signature, not the body.
+    expect(result).toEqual({
+      ok: false,
+      reason: "key_unresolved",
+      keyId: KEY_ID,
+    });
   });
 
   it("reports key_gone when the resolver says the key is gone", async () => {
@@ -331,7 +336,12 @@ describe("verifyInboxSignature (RFC 9421)", () => {
     const result = await verifyInboxSignature(inbox, () => null, {
       now: () => now,
     });
-    expect(result).toEqual({ ok: false, reason: "key_unresolved" });
+    // The unresolved keyId comes back, from the signature, not the body.
+    expect(result).toEqual({
+      ok: false,
+      reason: "key_unresolved",
+      keyId: KEY_ID,
+    });
   });
 
   it("reports key_gone when the resolver says the key is gone", async () => {

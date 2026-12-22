@@ -580,6 +580,107 @@ describe("inbox", () => {
     });
   });
 
+  describe("a self-Delete whose key does not resolve, from a follower", () => {
+    const SLOW = "https://remote.example/users/slow";
+
+    function selfDelete(config: ActivityPubConfig): Request {
+      return new Request(`${actorUrl(config)}/inbox`, {
+        method: "POST",
+        headers: { "content-type": "application/activity+json" },
+        body: JSON.stringify({
+          id: `${SLOW}#delete`,
+          type: "Delete",
+          actor: SLOW,
+          object: SLOW,
+        }),
+      });
+    }
+
+    async function seed(config: ActivityPubConfig, actor: string) {
+      const stub = testEnv.ACTOR.get(
+        testEnv.ACTOR.idFromName(actorUrl(config)),
+      );
+      await runInDurableObject(stub, async (_instance, state) => {
+        state.storage.sql.exec(
+          `INSERT INTO followers (actor, inbox, added_at) VALUES (?, ?, ?)`,
+          actor,
+          `${actor}/inbox`,
+          Date.now(),
+        );
+      });
+      return stub;
+    }
+
+    async function goneRows(stub: DurableObjectStub) {
+      return runInDurableObject(stub, async (_instance, state) =>
+        state.storage.sql
+          .exec<{
+            actor: string;
+          }>(`SELECT actor FROM pending_accept WHERE kind = 'gone'`)
+          .toArray(),
+      );
+    }
+
+    it("answers 202 and queues the follower's gone check in the background", async () => {
+      // The 202 ends redelivery, so this is the only request on which the
+      // follower can be reported; the DO's own 410 check decides removal.
+      const config = makeConfig({
+        verifyInboxSignature: () => ({
+          ok: false,
+          reason: "key_unresolved",
+          keyId: `${SLOW}#main-key`,
+        }),
+      });
+      const stub = await seed(config, SLOW);
+      const background: Promise<unknown>[] = [];
+      const waitCtx = {
+        waitUntil: (promise: Promise<unknown>) => background.push(promise),
+        passThroughOnException: () => {},
+      } as unknown as ExecutionContext;
+      const res = await createActivityPub(config)(
+        selfDelete(config),
+        testEnv,
+        waitCtx,
+      );
+      expect(res.status).toBe(202);
+      expect(background).toHaveLength(1);
+      await Promise.all(background);
+      expect(await goneRows(stub)).toEqual([{ actor: SLOW }]);
+    });
+
+    it("reports nothing when the keyId has another origin than the actor", async () => {
+      const config = makeConfig({
+        verifyInboxSignature: () => ({
+          ok: false,
+          reason: "key_unresolved",
+          keyId: "https://elsewhere.example/users/slow#main-key",
+        }),
+      });
+      const stub = await seed(config, SLOW);
+      const res = await createActivityPub(config)(
+        selfDelete(config),
+        testEnv,
+        ctx,
+      );
+      expect(res.status).toBe(202);
+      expect(await goneRows(stub)).toEqual([]);
+    });
+
+    it("reports nothing when the verifier names no keyId", async () => {
+      const config = makeConfig({
+        verifyInboxSignature: () => ({ ok: false, reason: "key_unresolved" }),
+      });
+      const stub = await seed(config, SLOW);
+      const res = await createActivityPub(config)(
+        selfDelete(config),
+        testEnv,
+        ctx,
+      );
+      expect(res.status).toBe(202);
+      expect(await goneRows(stub)).toEqual([]);
+    });
+  });
+
   it("keeps 401 for a permanent (cryptographic) signature failure", async () => {
     const config = makeConfig({
       verifyInboxSignature: () => ({ ok: false, reason: "signature_invalid" }),
