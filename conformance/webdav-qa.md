@@ -176,11 +176,17 @@ curl -sS -X DELETE "https://conformance.dwk.io/dav-credentials?id=<credentialId>
 
 ## Follow-up: 2026-12-16 hosted CI run — fully green (per-run credential)
 
-The first run after #609, which makes the `hosted-suite` job mint its own app
-password with the `CONFORMANCE_ADMIN_TOKEN` repo secret (#446). Before it,
-the weekly runs had failed at litmus `begin` for six Mondays in a row,
-because the stored `WEBDAV_USERNAME`/`WEBDAV_PASSWORD` held a revoked
-password. Dispatched with `standard=webdav`,
+The first run to mint its own app password. #609 (#446) added that to the
+`hosted-suite` job, but it needs the `CONFORMANCE_ADMIN_TOKEN` repo secret,
+which was still unset for the 2026-12-09 dispatch
+([run 48227287601](https://github.com/davidwkeith/workers/actions/runs/48227287601))
+and the 2026-12-14 weekly run
+([run 49424108098](https://github.com/davidwkeith/workers/actions/runs/49424108098)).
+Both logged `CONFORMANCE_ADMIN_TOKEN unset`, fell back to the stored
+`WEBDAV_USERNAME`/`WEBDAV_PASSWORD`, which held a revoked password, and
+failed at litmus `begin`, as the weekly runs had since 2026-11-02 (seven
+Mondays in a row). The mint step passes when it falls back, so check its log
+for `Minted app password`. Dispatched with `standard=webdav`,
 `target_url=https://conformance.dwk.io/dav/`, on `main` at `668e92b`. The job
 did Steps 1, 2, and 4 by itself: `Mint WebDAV app password`, then litmus,
 then `Revoke WebDAV app password` all passed.
@@ -192,10 +198,18 @@ then `Revoke WebDAV app password` all passed.
 | `props`      | **Pass** (33/33) |
 | `locks`      | **Pass** (40/40) |
 
-litmus printed two warnings, which it does not count as failures:
-`delete_fragment` (a `DELETE` whose Request-URI has a `#fragment` removed the
-collection) and `move` (could not clean up `/dav/litmus/movecoll`; the next
-run's `begin` deletes the leftover tree).
+litmus 0.17 (Ubuntu package `0.17-1`, from the `Install litmus` step). The
+earlier runs in this file used other versions (0.14 for the local runs), so
+the group counts differ: `props` 33 and `locks` 40 here, against 30 and 41 on
+2026-07-30.
+
+litmus printed two warnings, which it does not count as failures. Both appear
+again in the 2026-12-21 run, so they are repeatable:
+
+- `basic` `delete_fragment`: a `DELETE` whose Request-URI has a
+  `#fragment` removed the collection. litmus calls this unsafe.
+- `copymove` `move`: could not clean up `/dav/litmus/movecoll`. The next
+  group's `begin` deletes the leftover `/litmus/` tree in the same run.
 
 |                 |                                                                                           |
 | --------------- | ----------------------------------------------------------------------------------------- |
