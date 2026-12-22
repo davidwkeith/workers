@@ -340,6 +340,90 @@ describe("inbox", () => {
     expect(res.headers.get("retry-after")).toBe("60");
   });
 
+  describe("an unresolved key on a Delete", () => {
+    const ACTOR = "https://remote.example/users/slow";
+
+    async function deliver(activity: Record<string, unknown>) {
+      const events: Array<{ level: string; event: string; fields?: unknown }> =
+        [];
+      const record =
+        (level: string) => (event: string, fields?: Record<string, unknown>) =>
+          events.push({ level, event, fields });
+      const config = makeConfig({
+        verifyInboxSignature: () => ({ ok: false, reason: "key_unresolved" }),
+        logger: {
+          debug: record("debug"),
+          info: record("info"),
+          warn: record("warn"),
+          error: record("error"),
+        },
+      });
+      const res = await createActivityPub(config)(
+        new Request(`${actorUrl(config)}/inbox`, {
+          method: "POST",
+          headers: { "content-type": "application/activity+json" },
+          body: JSON.stringify(activity),
+        }),
+        testEnv,
+        ctx,
+      );
+      return { res, events };
+    }
+
+    it("answers 202, without processing, when the account deletes itself", async () => {
+      // A deleted account's server can be slow to answer for it, so its key
+      // fetch times out instead of answering 410. 503 would make the peer
+      // redeliver for days; the activity is dropped unprocessed either way.
+      const { res, events } = await deliver({
+        id: `${ACTOR}#delete`,
+        type: "Delete",
+        actor: { id: ACTOR, type: "Person" },
+        object: ACTOR,
+      });
+      expect(res.status).toBe(202);
+      expect(res.headers.get("retry-after")).toBeNull();
+      expect(events).toContainEqual({
+        level: "info",
+        event: ActivityPubLogEvent.SignatureRejected,
+        fields: {
+          reason: "key_unresolved",
+          activityType: "Delete",
+          outcome: "dropped",
+        },
+      });
+      expect(
+        events.some((e) => e.event === ActivityPubLogEvent.SignatureAccepted),
+      ).toBe(false);
+    });
+
+    it("still answers 503 when the Delete names another object", async () => {
+      const { res } = await deliver({
+        id: `${ACTOR}/statuses/1#delete`,
+        type: "Delete",
+        actor: ACTOR,
+        object: { id: `${ACTOR}/statuses/1`, type: "Tombstone" },
+      });
+      expect(res.status).toBe(503);
+      expect(res.headers.get("retry-after")).toBe("60");
+    });
+
+    it("still answers 503 when the body is not JSON", async () => {
+      const config = makeConfig({
+        verifyInboxSignature: () => ({ ok: false, reason: "key_unresolved" }),
+      });
+      const res = await createActivityPub(config)(
+        new Request(`${actorUrl(config)}/inbox`, {
+          method: "POST",
+          headers: { "content-type": "application/activity+json" },
+          body: "not json",
+        }),
+        testEnv,
+        ctx,
+      );
+      expect(res.status).toBe(503);
+    });
+  });
+
   it("answers 202, without processing, when the signer key is gone", async () => {
     // A deleted account's `Delete` arrives signed by a key whose document now
     // answers 410. It can never verify; 202 stops the peer redelivering it,
@@ -488,6 +572,107 @@ describe("inbox", () => {
       // No `waitUntil` on this context: the handler awaits the report.
       const res = await createActivityPub(config)(
         deleteRequest(config),
+        testEnv,
+        ctx,
+      );
+      expect(res.status).toBe(202);
+      expect(await goneRows(stub)).toEqual([]);
+    });
+  });
+
+  describe("a self-Delete whose key does not resolve, from a follower", () => {
+    const SLOW = "https://remote.example/users/slow";
+
+    function selfDelete(config: ActivityPubConfig): Request {
+      return new Request(`${actorUrl(config)}/inbox`, {
+        method: "POST",
+        headers: { "content-type": "application/activity+json" },
+        body: JSON.stringify({
+          id: `${SLOW}#delete`,
+          type: "Delete",
+          actor: SLOW,
+          object: SLOW,
+        }),
+      });
+    }
+
+    async function seed(config: ActivityPubConfig, actor: string) {
+      const stub = testEnv.ACTOR.get(
+        testEnv.ACTOR.idFromName(actorUrl(config)),
+      );
+      await runInDurableObject(stub, async (_instance, state) => {
+        state.storage.sql.exec(
+          `INSERT INTO followers (actor, inbox, added_at) VALUES (?, ?, ?)`,
+          actor,
+          `${actor}/inbox`,
+          Date.now(),
+        );
+      });
+      return stub;
+    }
+
+    async function goneRows(stub: DurableObjectStub) {
+      return runInDurableObject(stub, async (_instance, state) =>
+        state.storage.sql
+          .exec<{
+            actor: string;
+          }>(`SELECT actor FROM pending_accept WHERE kind = 'gone'`)
+          .toArray(),
+      );
+    }
+
+    it("answers 202 and queues the follower's gone check in the background", async () => {
+      // The 202 ends redelivery, so this is the only request on which the
+      // follower can be reported; the DO's own 410 check decides removal.
+      const config = makeConfig({
+        verifyInboxSignature: () => ({
+          ok: false,
+          reason: "key_unresolved",
+          keyId: `${SLOW}#main-key`,
+        }),
+      });
+      const stub = await seed(config, SLOW);
+      const background: Promise<unknown>[] = [];
+      const waitCtx = {
+        waitUntil: (promise: Promise<unknown>) => background.push(promise),
+        passThroughOnException: () => {},
+      } as unknown as ExecutionContext;
+      const res = await createActivityPub(config)(
+        selfDelete(config),
+        testEnv,
+        waitCtx,
+      );
+      expect(res.status).toBe(202);
+      expect(background).toHaveLength(1);
+      await Promise.all(background);
+      expect(await goneRows(stub)).toEqual([{ actor: SLOW }]);
+    });
+
+    it("reports nothing when the keyId has another origin than the actor", async () => {
+      const config = makeConfig({
+        verifyInboxSignature: () => ({
+          ok: false,
+          reason: "key_unresolved",
+          keyId: "https://elsewhere.example/users/slow#main-key",
+        }),
+      });
+      const stub = await seed(config, SLOW);
+      const res = await createActivityPub(config)(
+        selfDelete(config),
+        testEnv,
+        ctx,
+      );
+      expect(res.status).toBe(202);
+      expect(await goneRows(stub)).toEqual([]);
+    });
+
+    it("reports nothing when the verifier names no keyId", async () => {
+      const config = makeConfig({
+        verifyInboxSignature: () => ({ ok: false, reason: "key_unresolved" }),
+      });
+      const stub = await seed(config, SLOW);
+      const res = await createActivityPub(config)(
+        selfDelete(config),
         testEnv,
         ctx,
       );

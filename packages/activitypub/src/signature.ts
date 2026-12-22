@@ -216,6 +216,11 @@ export type VerifyResult =
        * {@link KeyGone.actor}). Always on the `keyId`'s origin.
        */
       readonly goneActor?: string;
+      /**
+       * Only with `key_unresolved`: the `keyId` that did not resolve, when
+       * the signature named one. Taken from the signature, not the body.
+       */
+      readonly keyId?: string;
     };
 
 /**
@@ -340,7 +345,7 @@ async function verifyInboxSignatureCavage(
     return { ok: false, reason: "unconstructable_base" };
 
   const resolved = await resolveKey(keyId);
-  if (!resolved) return { ok: false, reason: "key_unresolved" };
+  if (!resolved) return { ok: false, reason: "key_unresolved", keyId };
   if (isKeyGone(resolved)) return keyGoneFailure(resolved, keyId);
 
   let key: CryptoKey;
@@ -446,10 +451,15 @@ async function verifyInboxSignatureRfc9421(
   let importFailed = false;
   // A holder, not a `let`: TypeScript does not see the closure's assignment.
   const gone: { result: VerifyResult | null } = { result: null };
+  // The `keyId` the resolver could not resolve, if any (a holder, as above).
+  const unresolved: { keyId: string | null } = { keyId: null };
   const libResolveKey: HttpSigKeyResolver = async ({ keyId }) => {
     if (keyId === null) return null;
     const resolved = await resolveKey(keyId);
-    if (!resolved) return null;
+    if (!resolved) {
+      unresolved.keyId = keyId;
+      return null;
+    }
     if (isKeyGone(resolved)) {
       gone.result = keyGoneFailure(resolved, keyId);
       return null;
@@ -487,6 +497,9 @@ async function verifyInboxSignatureRfc9421(
       gone.result !== null,
     );
     if (reason === "key_gone" && gone.result) return gone.result;
+    if (reason === "key_unresolved" && unresolved.keyId !== null) {
+      return { ok: false, reason, keyId: unresolved.keyId };
+    }
     return { ok: false, reason };
   }
   // The library only rejects a `created` that is too far in the *future*

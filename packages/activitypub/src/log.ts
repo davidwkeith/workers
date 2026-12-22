@@ -31,7 +31,11 @@
 
 /** Stable event names emitted by `@dwk/activitypub`. */
 export const ActivityPubLogEvent = {
-  /** An inbound `POST /inbox` signature failed verification. Field: `reason`. */
+  /**
+   * An inbound `POST /inbox` signature failed verification. Field: `reason`.
+   * An account's own `Delete` whose key did not resolve, answered `202`, adds
+   * `activityType: "Delete"` and `outcome: "dropped"`.
+   */
   SignatureRejected: "activitypub.signature.rejected",
   /** An inbound `POST /inbox` signature verified. Field: `actorHost`. */
   SignatureAccepted: "activitypub.signature.accepted",

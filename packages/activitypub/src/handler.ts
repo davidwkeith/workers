@@ -15,7 +15,13 @@ import { hostFromUrl, type LogFields } from "@dwk/log";
 
 import { isHandleShaped, resolveHandleGuarded } from "./discovery.js";
 
-import { as2ContentType, buildActorDocument, type JsonValue } from "./as2.js";
+import {
+  actorIri,
+  as2ContentType,
+  buildActorDocument,
+  objectId,
+  type JsonValue,
+} from "./as2.js";
 import { readRequestBodyCapped } from "./body.js";
 import { buildAssertionMethod } from "./integrity.js";
 import {
@@ -400,6 +406,39 @@ export function createActivityPub(
         }
         return text(202, "Accepted");
       }
+      if (!result.ok && result.reason === "key_unresolved") {
+        // An account's `Delete` of itself whose key does not resolve: most
+        // often a deleted account whose server is slow to answer for it, so
+        // the key fetch times out instead of answering `410`. A `503` makes
+        // the peer redeliver it for days, and each attempt waits on the same
+        // slow fetch. It is dropped unprocessed and answered `202`.
+        //
+        // The `202` ends redelivery, so no later request reaches the
+        // `key_gone` path. When the actor has the unresolved `keyId`'s
+        // origin, it is reported to the DO's `__gone` check in the
+        // background, as on that path: the DO acts only on an exact
+        // `followers` row, and removes it only on a same-origin `410` it
+        // fetches itself, retrying with backoff on a timeout.
+        const deleter = selfDeleteActor(bodyBytes);
+        if (deleter !== undefined) {
+          emit(resolved, "info", ActivityPubLogEvent.SignatureRejected, {
+            reason: result.reason,
+            activityType: "Delete",
+            outcome: "dropped",
+          });
+          if (sameHttpsOrigin(deleter, result.keyId)) {
+            const report = reportGoneActor(resolved, env, deleter).catch(() => {
+              emit(resolved, "warn", ActivityPubLogEvent.FollowerGone, {
+                host: hostFromUrl(deleter) ?? "unknown",
+                outcome: "report_failed",
+              });
+            });
+            if (typeof ctx?.waitUntil === "function") ctx.waitUntil(report);
+            else await report;
+          }
+          return text(202, "Accepted");
+        }
+      }
       if (!result.ok) {
         emit(resolved, "warn", ActivityPubLogEvent.SignatureRejected, {
           reason: result.reason,
@@ -682,5 +721,40 @@ async function nodeInfoUsage(
     };
   } catch {
     return {};
+  }
+}
+
+/**
+ * The actor of an inbox body that is a `Delete` whose `object` is its own
+ * `actor` (an account deleting itself), or `undefined`. Reads the unverified
+ * body: it decides only how to answer an activity that is dropped either way,
+ * and which actor to report to the DO's own `410` check, never what to remove.
+ */
+function selfDeleteActor(body: Uint8Array): string | undefined {
+  let activity: unknown;
+  try {
+    activity = JSON.parse(new TextDecoder().decode(body));
+  } catch {
+    return undefined;
+  }
+  if (!activity || typeof activity !== "object" || Array.isArray(activity)) {
+    return undefined;
+  }
+  const record = activity as Record<string, JsonValue>;
+  if (record.type !== "Delete") return undefined;
+  const actor = actorIri(record.actor);
+  return actor !== undefined && actor === objectId(record.object)
+    ? actor
+    : undefined;
+}
+
+/** Whether `iri` is `https:` and has the origin of `other` (when given). */
+function sameHttpsOrigin(iri: string, other: string | undefined): boolean {
+  if (other === undefined) return false;
+  try {
+    const url = new URL(iri);
+    return url.protocol === "https:" && url.origin === new URL(other).origin;
+  } catch {
+    return false;
   }
 }
