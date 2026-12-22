@@ -174,6 +174,56 @@ curl -sS -X DELETE "https://conformance.dwk.io/dav-credentials?id=<credentialId>
 | Invocation path    | ☐ Local / ☑ CI ([run 30052950880](https://github.com/davidwkeith/workers/actions/runs/30052950880))                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | Notes / follow-ups | This run followed #407 (fixed `mintAppPassword`'s PBKDF2 iteration count exceeding workerd's ceiling, which blocked credential minting entirely) and #409 (fixed four RFC 4918 conformance bugs: `MKCOL`/`PUT`/`COPY`/`MOVE` onto a missing parent silently succeeding instead of `409`, `MKCOL` over a plain resource silently succeeding instead of `405`, `DELETE` of a nonexistent resource silently succeeding instead of `404`). `basic` now passes 15/16 (up from 12/16 pre-#409, and 0/16 pre-#407); the one remaining failure is a narrower UTF-8-segment-reuse edge case in `mkcol_over_plain` — see the Step 3 table. `copymove`/`props`/`locks` are still unrun since litmus stops after the first group with failures. Filed as a residual gap, not a fresh regression — worth its own follow-up increment. |
 
+## Follow-up: 2026-12-16 hosted CI run — fully green (per-run credential)
+
+The first run to mint its own app password. #609 (#446) added that to the
+`hosted-suite` job, but it needs the `CONFORMANCE_ADMIN_TOKEN` repo secret,
+which was still unset for the 2026-12-09 dispatch
+([run 48227287601](https://github.com/davidwkeith/workers/actions/runs/48227287601))
+and the 2026-12-14 weekly run
+([run 49424108098](https://github.com/davidwkeith/workers/actions/runs/49424108098)).
+Both logged `CONFORMANCE_ADMIN_TOKEN unset`, fell back to the stored
+`WEBDAV_USERNAME`/`WEBDAV_PASSWORD`, which held a revoked password, and
+failed at litmus `begin`, as the weekly runs had since 2026-11-02 (seven
+Mondays in a row). The mint step passes when it falls back, so check its log
+for `Minted app password`. Dispatched with `standard=webdav`,
+`target_url=https://conformance.dwk.io/dav/`, on `main` at `668e92b`. The job
+did Steps 1, 2, and 4 by itself: `Mint WebDAV app password`, then litmus,
+then `Revoke WebDAV app password` all passed.
+
+| litmus group | Result           |
+| ------------ | ---------------- |
+| `basic`      | **Pass** (16/16) |
+| `copymove`   | **Pass** (13/13) |
+| `props`      | **Pass** (33/33) |
+| `locks`      | **Pass** (40/40) |
+
+litmus 0.17 (Ubuntu package `0.17-1`, from the `Install litmus` step). The
+earlier runs in this file used other versions (0.14 for the local runs), so
+the group counts differ: `props` 33 and `locks` 40 here, against 30 and 41 on
+2026-07-30.
+
+litmus printed two warnings, which it does not count as failures. Both appear
+again in the 2026-12-21 run, so they are repeatable:
+
+- `basic` `delete_fragment`: a `DELETE` whose Request-URI has a
+  `#fragment` removed the collection. litmus calls this unsafe.
+- `copymove` `move`: could not clean up `/dav/litmus/movecoll`. The next
+  group's `begin` deletes the leftover `/litmus/` tree in the same run.
+
+|                 |                                                                                           |
+| --------------- | ----------------------------------------------------------------------------------------- |
+| Overall result  | ☑ Passing                                                                                 |
+| Run date        | 2026-12-16                                                                                |
+| Tester          | Claude (on behalf of David W. Keith)                                                      |
+| Invocation path | ☑ CI ([run 49703599667](https://github.com/davidwkeith/workers/actions/runs/49703599667)) |
+
+The weekly scheduled run on 2026-12-21
+([run 50815125638](https://github.com/davidwkeith/workers/actions/runs/50815125638),
+`main` at `911a951`) passed the same way, with the same group counts and its
+own minted and revoked password. Every other suite in that run passed too.
+`status.json` records that run, the newest pass.
+
 ## Follow-up: 2026-07-30 hosted CI run — fully green (pre-release QA)
 
 The hosted re-run anticipated by the local run below, executed as release QA
