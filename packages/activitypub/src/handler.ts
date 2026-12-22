@@ -15,7 +15,13 @@ import { hostFromUrl, type LogFields } from "@dwk/log";
 
 import { isHandleShaped, resolveHandleGuarded } from "./discovery.js";
 
-import { as2ContentType, buildActorDocument, type JsonValue } from "./as2.js";
+import {
+  actorIri,
+  as2ContentType,
+  buildActorDocument,
+  objectId,
+  type JsonValue,
+} from "./as2.js";
 import { readRequestBodyCapped } from "./body.js";
 import { buildAssertionMethod } from "./integrity.js";
 import {
@@ -400,6 +406,25 @@ export function createActivityPub(
         }
         return text(202, "Accepted");
       }
+      if (!result.ok && result.reason === "key_unresolved") {
+        // An account's `Delete` of itself whose key does not resolve: most
+        // often a deleted account whose server is slow to answer for it, so
+        // the key fetch times out instead of answering `410`. A `503` makes
+        // the peer redeliver it for days, and each attempt waits on the same
+        // slow fetch. It is dropped unprocessed and answered `202`, as
+        // Mastodon itself does for a `Delete` from an actor it cannot verify.
+        // An unverified activity is never acted on, so nothing is lost but
+        // the removal of that account's follower row and posts, which the
+        // `key_gone` path does once its key answers `410`.
+        if (isSelfDelete(bodyBytes)) {
+          emit(resolved, "info", ActivityPubLogEvent.SignatureRejected, {
+            reason: result.reason,
+            activityType: "Delete",
+            outcome: "dropped",
+          });
+          return text(202, "Accepted");
+        }
+      }
       if (!result.ok) {
         emit(resolved, "warn", ActivityPubLogEvent.SignatureRejected, {
           reason: result.reason,
@@ -683,4 +708,25 @@ async function nodeInfoUsage(
   } catch {
     return {};
   }
+}
+
+/**
+ * Whether an inbox body is a `Delete` whose `object` is its own `actor`: an
+ * account deleting itself. Reads the unverified body, so it only decides how
+ * to answer an activity that is dropped either way, never whether to act.
+ */
+function isSelfDelete(body: Uint8Array): boolean {
+  let activity: unknown;
+  try {
+    activity = JSON.parse(new TextDecoder().decode(body));
+  } catch {
+    return false;
+  }
+  if (!activity || typeof activity !== "object" || Array.isArray(activity)) {
+    return false;
+  }
+  const record = activity as Record<string, JsonValue>;
+  if (record.type !== "Delete") return false;
+  const actor = actorIri(record.actor);
+  return actor !== undefined && actor === objectId(record.object);
 }

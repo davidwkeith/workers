@@ -340,6 +340,90 @@ describe("inbox", () => {
     expect(res.headers.get("retry-after")).toBe("60");
   });
 
+  describe("an unresolved key on a Delete", () => {
+    const ACTOR = "https://remote.example/users/slow";
+
+    async function deliver(activity: Record<string, unknown>) {
+      const events: Array<{ level: string; event: string; fields?: unknown }> =
+        [];
+      const record =
+        (level: string) => (event: string, fields?: Record<string, unknown>) =>
+          events.push({ level, event, fields });
+      const config = makeConfig({
+        verifyInboxSignature: () => ({ ok: false, reason: "key_unresolved" }),
+        logger: {
+          debug: record("debug"),
+          info: record("info"),
+          warn: record("warn"),
+          error: record("error"),
+        },
+      });
+      const res = await createActivityPub(config)(
+        new Request(`${actorUrl(config)}/inbox`, {
+          method: "POST",
+          headers: { "content-type": "application/activity+json" },
+          body: JSON.stringify(activity),
+        }),
+        testEnv,
+        ctx,
+      );
+      return { res, events };
+    }
+
+    it("answers 202, without processing, when the account deletes itself", async () => {
+      // A deleted account's server can be slow to answer for it, so its key
+      // fetch times out instead of answering 410. 503 would make the peer
+      // redeliver for days; the activity is dropped unprocessed either way.
+      const { res, events } = await deliver({
+        id: `${ACTOR}#delete`,
+        type: "Delete",
+        actor: { id: ACTOR, type: "Person" },
+        object: ACTOR,
+      });
+      expect(res.status).toBe(202);
+      expect(res.headers.get("retry-after")).toBeNull();
+      expect(events).toContainEqual({
+        level: "info",
+        event: ActivityPubLogEvent.SignatureRejected,
+        fields: {
+          reason: "key_unresolved",
+          activityType: "Delete",
+          outcome: "dropped",
+        },
+      });
+      expect(
+        events.some((e) => e.event === ActivityPubLogEvent.SignatureAccepted),
+      ).toBe(false);
+    });
+
+    it("still answers 503 when the Delete names another object", async () => {
+      const { res } = await deliver({
+        id: `${ACTOR}/statuses/1#delete`,
+        type: "Delete",
+        actor: ACTOR,
+        object: { id: `${ACTOR}/statuses/1`, type: "Tombstone" },
+      });
+      expect(res.status).toBe(503);
+      expect(res.headers.get("retry-after")).toBe("60");
+    });
+
+    it("still answers 503 when the body is not JSON", async () => {
+      const config = makeConfig({
+        verifyInboxSignature: () => ({ ok: false, reason: "key_unresolved" }),
+      });
+      const res = await createActivityPub(config)(
+        new Request(`${actorUrl(config)}/inbox`, {
+          method: "POST",
+          headers: { "content-type": "application/activity+json" },
+          body: "not json",
+        }),
+        testEnv,
+        ctx,
+      );
+      expect(res.status).toBe(503);
+    });
+  });
+
   it("answers 202, without processing, when the signer key is gone", async () => {
     // A deleted account's `Delete` arrives signed by a key whose document now
     // answers 410. It can never verify; 202 stops the peer redelivering it,

@@ -123,7 +123,13 @@ large media; bodies **MUST** stream and **MUST NOT** be buffered in the DO.
   be temporary (a replica answering before the actor row exists, a misroute
   during a migration, or a server that answers `404` to a requester it has
   blocked), and dropping a real activity on it would be a silent loss, so it
-  stays `key_unresolved` and `503`.
+  stays `key_unresolved` and `503`. One `key_unresolved` case answers
+  **`202`** too: a `Delete` whose `object` is its own `actor` (an account
+  deleting itself). Its server is often slow to answer for the deleted
+  account, so the key fetch times out instead of answering `410`, and a `503`
+  would make the peer redeliver it for days. It is dropped unprocessed, as
+  Mastodon does for a `Delete` from an actor it cannot verify, and logged as
+  `key_unresolved` with `activityType: "Delete"` and `outcome: "dropped"`.
 - **A gone follower is removed.** When the `410` came from the key
   document's own origin (no redirect to another origin), the default
   resolver returns `keyGone(iri)` with the `keyId` minus its fragment, and the
