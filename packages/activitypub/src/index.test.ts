@@ -1,5 +1,5 @@
 import { env, runInDurableObject } from "cloudflare:test";
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 
 import {
   createActivityPub,
@@ -1535,7 +1535,7 @@ function forwardedHeader(
     verifyRelayedObjects: "tiered",
     moderators: [],
     pageSize: 50,
-    deliveryMaxAttempts: 8,
+    deliveryMaxAttempts: overrides.deliveryMaxAttempts ?? 8,
     deliveryBaseDelayMs: 60_000,
     reportRetentionMs: 30 * 24 * 60 * 60 * 1000,
     keyId: iris.keyId,
@@ -2676,5 +2676,311 @@ describe("inbound Move", () => {
     });
     expect(following).toEqual([{ actor: REMOTE, state: "accepted" }]);
     expect(posts).toEqual([]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Owner Follow of an account that already moved (#645): Mastodon refuses it,
+// so the alarm reads `movedTo` and follows the new address instead. The actor
+// documents have the shape Mastodon's ActorSerializer emits (`movedTo` and
+// `alsoKnownAs` as bare IRIs), with example hosts.
+// ---------------------------------------------------------------------------
+
+describe("owner Follow of a moved account", () => {
+  const NEW = "https://new.example/users/alice";
+  const THIRD = "https://third.example/users/alice";
+
+  function mastodonActor(id: string, extra: Record<string, unknown> = {}) {
+    const origin = new URL(id).origin;
+    return {
+      "@context": [
+        "https://www.w3.org/ns/activitystreams",
+        "https://w3id.org/security/v1",
+        {
+          alsoKnownAs: { "@id": "as:alsoKnownAs", "@type": "@id" },
+          movedTo: { "@id": "as:movedTo", "@type": "@id" },
+        },
+      ],
+      id,
+      type: "Person",
+      preferredUsername: "alice",
+      inbox: `${id}/inbox`,
+      outbox: `${id}/outbox`,
+      endpoints: { sharedInbox: `${origin}/inbox` },
+      ...extra,
+    };
+  }
+
+  type Row = { actor: string; state: string };
+
+  /** Publish the owner's Follow of REMOTE, then run the alarm while it is due. */
+  async function runFollow(opts: {
+    /** Extra properties on the old account's document. */
+    old?: Record<string, unknown>;
+    /** The new account's document properties, or `null` when unreachable. */
+    target?: Record<string, unknown> | null;
+    deliveryMaxAttempts?: number;
+    /** Changes the stored state before the Follow is published. */
+    seed?: (sql: SqlStorage, me: string) => void;
+    /** Runs after the pass that reads the old account's document. */
+    afterFirstPass?: (sql: SqlStorage) => void;
+    /** Runs while the new account's document is being fetched. */
+    duringTargetFetch?: (sql: SqlStorage) => void;
+    /** Builds the old account's `movedTo` from this actor's IRI. */
+    movedTo?: (me: string) => unknown;
+  }): Promise<{
+    following: Row[];
+    posts: { url: string; body: Record<string, unknown> }[];
+    gets: string[];
+    reasons: unknown[];
+    pending: number;
+    me: string;
+  }> {
+    const username = `bob-${crypto.randomUUID().slice(0, 8)}`;
+    const iris = deriveIris(BASE, username);
+    const stub = testEnv.ACTOR.get(testEnv.ACTOR.idFromName(iris.id));
+    let out!: Awaited<ReturnType<typeof runFollow>>;
+
+    await runInDurableObject(stub, async (instance, state) => {
+      const sql = state.storage.sql;
+      const original = globalThis.fetch;
+      const warn = console.warn;
+      const reasons: unknown[] = [];
+      const posts: { url: string; body: Record<string, unknown> }[] = [];
+      const gets: string[] = [];
+      const answer = (doc: unknown) =>
+        new Response(JSON.stringify(doc), {
+          headers: { "content-type": "application/activity+json" },
+        });
+      console.warn = (line: unknown) => {
+        const entry = JSON.parse(String(line)) as Record<string, unknown>;
+        if (entry.event === ActivityPubLogEvent.MoveRejected) {
+          reasons.push(entry.reason);
+        }
+      };
+      globalThis.fetch = (async (url: string | URL, init?: RequestInit) => {
+        const href = typeof url === "string" ? url : url.toString();
+        if (init?.method === "POST") {
+          posts.push({
+            url: href,
+            body: JSON.parse(
+              new TextDecoder().decode(init.body as ArrayBufferView),
+            ) as Record<string, unknown>,
+          });
+          return new Response(null, { status: 202 });
+        }
+        gets.push(href);
+        if (href === REMOTE) {
+          return answer(
+            mastodonActor(REMOTE, {
+              movedTo: opts.movedTo ? opts.movedTo(iris.id) : NEW,
+              ...opts.old,
+            }),
+          );
+        }
+        if (href === NEW && opts.target !== null) {
+          opts.duringTargetFetch?.(sql);
+          return answer(
+            mastodonActor(NEW, { alsoKnownAs: [REMOTE], ...opts.target }),
+          );
+        }
+        return new Response("not found", { status: 404 });
+      }) as unknown as typeof fetch;
+      const headers = {
+        [INTERNAL_HEADERS.config]: forwardedHeader(username, {
+          deliveryMaxAttempts: opts.deliveryMaxAttempts,
+        }),
+      };
+      // The alarm is recorded and run here only: a real one could otherwise
+      // fire during a pass and process the same rows.
+      let alarmAt = Infinity;
+      const setAlarm = vi
+        .spyOn(state.storage, "setAlarm")
+        .mockImplementation(async (at) => {
+          alarmAt = Number(at);
+        });
+      const runAlarm = async () => {
+        alarmAt = Infinity;
+        await instance.alarm();
+      };
+
+      try {
+        // A first request lets the DO create its schema.
+        await instance.fetch(new Request(`${iris.id}/__stats`, { headers }));
+        opts.seed?.(sql, iris.id);
+        const published = await instance.fetch(
+          new Request(iris.outbox, {
+            method: "POST",
+            headers: {
+              ...headers,
+              "content-type": "application/activity+json",
+              [INTERNAL_HEADERS.publish]: "1",
+            },
+            body: JSON.stringify({ type: "Follow", object: REMOTE }),
+          }),
+        );
+        expect(published.status).toBe(201);
+        expect(alarmAt).toBeLessThanOrEqual(Date.now());
+        await runAlarm();
+        opts.afterFirstPass?.(sql);
+        for (let i = 0; i < 6 && alarmAt <= Date.now(); i++) await runAlarm();
+        out = {
+          following: sql
+            .exec<Row>("SELECT actor, state FROM following ORDER BY actor")
+            .toArray(),
+          posts,
+          gets,
+          reasons,
+          pending: sql
+            .exec<{ n: number }>("SELECT COUNT(*) AS n FROM pending_accept")
+            .one().n,
+          me: iris.id,
+        };
+      } finally {
+        globalThis.fetch = original;
+        console.warn = warn;
+        setAlarm.mockRestore();
+      }
+    });
+    return out;
+  }
+
+  /** The one `Follow` that went out, and that it went to the old address. */
+  function expectOldFollowOnly(out: Awaited<ReturnType<typeof runFollow>>) {
+    expect(out.following).toEqual([{ actor: REMOTE, state: "pending" }]);
+    expect(out.posts).toHaveLength(1);
+    expect(out.posts[0]).toMatchObject({
+      url: "https://remote.example/inbox",
+      body: { type: "Follow", actor: out.me, object: REMOTE },
+    });
+    expect(out.pending).toBe(0);
+  }
+
+  it("follows the new address and never sends the Follow to the old one", async () => {
+    const { following, posts, reasons, pending, me } = await runFollow({});
+
+    expect(following).toEqual([{ actor: NEW, state: "pending" }]);
+    const follows = posts.filter((p) => p.body.type === "Follow");
+    expect(follows).toHaveLength(1);
+    expect(follows[0]).toMatchObject({
+      url: "https://new.example/inbox",
+      body: { actor: me, object: NEW },
+    });
+    expect(String(follows[0]?.body.id)).toContain(`${me}#follows/`);
+    expect(reasons).toEqual([]);
+    expect(pending).toBe(0);
+  });
+
+  it("reads a movedTo that embeds the new actor", async () => {
+    const { following } = await runFollow({ movedTo: () => ({ id: NEW }) });
+    expect(following).toEqual([{ actor: NEW, state: "pending" }]);
+  });
+
+  it("replaces an accepted follow of the old address and undoes it", async () => {
+    const { following, posts } = await runFollow({
+      seed: (sql) =>
+        sql.exec(
+          `INSERT INTO following (actor, state, added_at)
+             VALUES (?, 'accepted', 0)`,
+          REMOTE,
+        ),
+    });
+    expect(following).toEqual([{ actor: NEW, state: "pending" }]);
+    expect(posts.find((p) => p.body.type === "Undo")).toMatchObject({
+      url: "https://remote.example/inbox",
+      body: { object: { type: "Follow", object: REMOTE } },
+    });
+  });
+
+  it("sends no second Follow when the new address is already followed", async () => {
+    const { following, posts } = await runFollow({
+      seed: (sql) =>
+        sql.exec(
+          `INSERT INTO following (actor, state, added_at, actor_type)
+             VALUES (?, 'accepted', 0, 'Person')`,
+          NEW,
+        ),
+    });
+    expect(following).toEqual([{ actor: NEW, state: "accepted" }]);
+    expect(posts.filter((p) => p.body.type === "Follow")).toEqual([]);
+  });
+
+  it("does not follow a new address that does not list the old one", async () => {
+    const out = await runFollow({
+      target: { alsoKnownAs: ["https://elsewhere.example/users/mallory"] },
+    });
+    expectOldFollowOnly(out);
+    expect(out.reasons).toEqual(["alias_missing"]);
+  });
+
+  it("follows movedTo one time only", async () => {
+    const out = await runFollow({ target: { movedTo: THIRD } });
+    expectOldFollowOnly(out);
+    expect(out.reasons).toEqual(["target_moved"]);
+    expect(out.gets).toEqual([REMOTE, NEW]);
+  });
+
+  it("stops when two accounts name each other in movedTo", async () => {
+    const out = await runFollow({
+      old: { alsoKnownAs: [NEW] },
+      target: { movedTo: REMOTE },
+    });
+    expectOldFollowOnly(out);
+    expect(out.gets).toEqual([REMOTE, NEW]);
+  });
+
+  it.each([
+    ["a private-network host", () => "https://127.0.0.1/users/alice"],
+    ["a non-https IRI", () => "http://new.example/users/alice"],
+    ["this actor", (me: string) => me],
+  ])("does not follow a movedTo that is %s", async (_label, movedTo) => {
+    const out = await runFollow({ movedTo });
+    expectOldFollowOnly(out);
+    expect(out.reasons).toEqual(["target_invalid"]);
+    expect(out.gets).toEqual([REMOTE]);
+  });
+
+  it("does not follow a new address that the owner blocks", async () => {
+    const out = await runFollow({
+      seed: (sql) =>
+        sql.exec("INSERT INTO blocked (actor, blocked_at) VALUES (?, 0)", NEW),
+    });
+    expectOldFollowOnly(out);
+    expect(out.reasons).toEqual(["target_blocked"]);
+  });
+
+  it("sends the Follow to the old address when the new one stays unreachable", async () => {
+    const out = await runFollow({ target: null, deliveryMaxAttempts: 1 });
+    expectOldFollowOnly(out);
+    expect(out.reasons).toEqual(["target_unreachable"]);
+  });
+
+  it("retries an unreachable new address before it gives up", async () => {
+    const out = await runFollow({ target: null });
+    expect(out.following).toEqual([{ actor: REMOTE, state: "pending" }]);
+    expect(out.posts).toEqual([]);
+    expect(out.reasons).toEqual([]);
+    expect(out.pending).toBe(1);
+  });
+
+  it.each(["afterFirstPass", "duringTargetFetch"] as const)(
+    "sends nothing when the owner unfollows first (%s)",
+    async (when) => {
+      const { following, posts, pending } = await runFollow({
+        [when]: (sql: SqlStorage) => {
+          sql.exec("DELETE FROM following WHERE actor = ?", REMOTE);
+        },
+      });
+      expect(following).toEqual([]);
+      expect(posts).toEqual([]);
+      expect(pending).toBe(0);
+    },
+  );
+
+  it("follows an account that has not moved as before", async () => {
+    const out = await runFollow({ movedTo: () => undefined });
+    expectOldFollowOnly(out);
+    expect(out.gets).toEqual([REMOTE]);
+    expect(out.reasons).toEqual([]);
   });
 });

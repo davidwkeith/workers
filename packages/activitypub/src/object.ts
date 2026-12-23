@@ -284,6 +284,48 @@ function isSafeTarget(actor: string): boolean {
   }
 }
 
+/** The activities a queued `move` row carries, as its JSON. */
+interface MoveBodies {
+  /** Sent to the new account. */
+  readonly follow: unknown;
+  /** Sent to the old account. */
+  readonly undo: unknown;
+  /**
+   * The owner's own `Follow` of the old account and that account's inbox,
+   * when the row came from it rather than from an inbound `Move` (#645). Sent
+   * only if the new account is not followed.
+   */
+  readonly held?: { readonly inbox: string; readonly follow: unknown };
+}
+
+/** The `Follow` of `target` and the `Undo(Follow)` of `mover`, from `me`. */
+function moveBodies(me: string, mover: string, target: string): MoveBodies {
+  return {
+    follow: {
+      "@context": AS2_NS,
+      id: `${me}#follows/${crypto.randomUUID()}`,
+      type: "Follow",
+      actor: me,
+      object: target,
+    },
+    undo: {
+      "@context": AS2_NS,
+      id: `${me}#undos/${crypto.randomUUID()}`,
+      type: "Undo",
+      actor: me,
+      object: { type: "Follow", actor: me, object: mover },
+    },
+  };
+}
+
+function parseMoveBodies(json: string): MoveBodies | null {
+  try {
+    return JSON.parse(json) as MoveBodies;
+  } catch {
+    return null;
+  }
+}
+
 export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
   readonly #sql: SqlStorage;
   #config: ForwardedConfig | null = null;
@@ -1866,13 +1908,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     ) {
       return;
     }
-    const followed =
-      this.#sql
-        .exec<{ n: number }>(
-          `SELECT COUNT(*) AS n FROM following WHERE actor = ?`,
-          mover,
-        )
-        .one().n > 0;
+    const followed = this.#isFollowing(mover);
     const queued =
       this.#sql
         .exec<{ n: number }>(
@@ -1883,30 +1919,93 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     if (!followed || queued) return;
     // Built now, while the forwarded config (our actor IRI) is in hand: the
     // alarm that sends them can wake on a cold isolate without it.
-    const me = config.iris.id;
-    const follow = {
-      "@context": AS2_NS,
-      id: `${me}#follows/${crypto.randomUUID()}`,
-      type: "Follow",
-      actor: me,
-      object: target,
-    };
-    const undo = {
-      "@context": AS2_NS,
-      id: `${me}#undos/${crypto.randomUUID()}`,
-      type: "Undo",
-      actor: me,
-      object: { type: "Follow", actor: me, object: mover },
-    };
+    this.#enqueueMove(mover, target, moveBodies(config.iris.id, mover, target));
+    await this.#armAlarm();
+  }
+
+  /** Queue the check of a move from `mover` to `target` for the alarm. */
+  #enqueueMove(mover: string, target: string, bodies: MoveBodies): void {
     this.#sql.exec(
       `INSERT INTO pending_accept (kind, actor, event, json, attempts, next_at)
          VALUES ('move', ?, ?, ?, 0, ?)`,
       target,
       mover,
-      JSON.stringify({ follow, undo }),
+      JSON.stringify(bodies),
       Date.now(),
     );
-    await this.#armAlarm();
+  }
+
+  /**
+   * The owner's `Follow` is about to go to an account whose actor document
+   * names a new address (`movedTo`, #645). Mastodon refuses a follow of a
+   * moved account, so hold the `Follow` back and queue a `move` row instead:
+   * the next alarm pass checks the new actor exactly as for an inbound `Move`
+   * and follows it in place of the old one. Returns whether the `Follow` was
+   * taken over; when it was not, the caller delivers it to the old address, as
+   * the owner asked.
+   */
+  #redirectMovedFollow(
+    row: { actor: string; json: string },
+    movedTo: string,
+    inbox: string,
+  ): boolean {
+    let activity: ActivityObject;
+    try {
+      activity = JSON.parse(row.json) as ActivityObject;
+    } catch {
+      return false;
+    }
+    const me = actorIri(activity.actor);
+    if (activity.type !== "Follow" || !me) return false;
+    // The owner already unfollowed it, or an earlier copy of this `Follow` was
+    // already moved to the new address: nothing is left to ask for.
+    if (!this.#isFollowing(row.actor)) return true;
+    if (movedTo === me || !isSafeTarget(movedTo)) {
+      this.#logMoveRejected(row.actor, movedTo, "target_invalid");
+      return false;
+    }
+    this.#enqueueMove(row.actor, movedTo, {
+      ...moveBodies(me, row.actor, movedTo),
+      held: { inbox, follow: activity },
+    });
+    return true;
+  }
+
+  /**
+   * Record why a move was not applied. When the row holds back an owner
+   * `Follow` (#redirectMovedFollow), send that to the old address after all.
+   */
+  #rejectMove(
+    row: { actor: string; event: string | null },
+    bodies: MoveBodies | null,
+    reason: string,
+  ): void {
+    this.#logMoveRejected(row.event ?? "", row.actor, reason);
+    if (bodies?.held) {
+      this.#enqueueDelivery(
+        bodies.held.inbox,
+        JSON.stringify(bodies.held.follow),
+      );
+    }
+  }
+
+  #logMoveRejected(mover: string, target: string, reason: string): void {
+    this.#logDelivery(ActivityPubLogEvent.MoveRejected, {
+      fromHost: hostFromUrl(mover) ?? "unknown",
+      toHost: hostFromUrl(target) ?? "unknown",
+      reason,
+    });
+  }
+
+  /** Whether a `following` row (in any state) exists for `actor`. */
+  #isFollowing(actor: string): boolean {
+    return (
+      this.#sql
+        .exec<{
+          n: number;
+        }>(`SELECT COUNT(*) AS n FROM following WHERE actor = ?`, actor)
+        .one().n > 0
+    );
   }
 
   /**
@@ -1983,7 +2082,8 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
    * Apply a verified `Move` from `mover` to `target`: follow `target` (unless
    * already following it), drop the `mover` following row, and send `mover` an
    * `Undo(Follow)`. Mastodon matches that `Undo` on actor + object, so the
-   * original `Follow` id is not needed.
+   * original `Follow` id is not needed, and ignores one for a follow it does
+   * not have (an owner `Follow` that was held back and never sent).
    */
   #onMoveVerified(
     mover: string,
@@ -1993,21 +2093,9 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       sharedInbox: string | null;
       actorType: string | null;
     },
-    json: string,
+    bodies: MoveBodies,
   ): void {
-    let bodies: { follow: unknown; undo: unknown };
-    try {
-      bodies = JSON.parse(json) as { follow: unknown; undo: unknown };
-    } catch {
-      return;
-    }
-    const alreadyFollowing =
-      this.#sql
-        .exec<{ n: number }>(
-          `SELECT COUNT(*) AS n FROM following WHERE actor = ?`,
-          target,
-        )
-        .one().n > 0;
+    const alreadyFollowing = this.#isFollowing(target);
     if (!alreadyFollowing) {
       this.#sql.exec(
         `INSERT INTO following (actor, state, added_at, actor_type, inbox, shared_inbox)
@@ -4998,6 +5086,11 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         continue;
       }
       const resolved = await this.#resolveInbox(row.actor);
+      // The owner can unfollow the mover while the target is fetched.
+      if (row.kind === "move" && !this.#pendingAcceptStillActive(row)) {
+        this.#sql.exec(`DELETE FROM pending_accept WHERE seq = ?`, row.seq);
+        continue;
+      }
       if (!resolved) {
         // A profile resolution that is about to hit the attempts ceiling
         // marks the following row 'Unknown' so the backfill never re-queues
@@ -5026,19 +5119,28 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
           dropped,
           stage: "resolve",
         });
+        // An owner `Follow` waits on this row: do not lose it with the row.
+        if (dropped && row.kind === "move") {
+          const bodies = parseMoveBodies(row.json);
+          if (bodies?.held) {
+            this.#rejectMove(row, bodies, "target_unreachable");
+          }
+        }
         continue;
       }
       if (row.kind === "move") {
         // Mastodon's own check: the target must list the mover as an alias,
         // or anyone could "move" an account onto an arbitrary actor.
-        if (row.event && resolved.alsoKnownAs.includes(row.event)) {
-          this.#onMoveVerified(row.event, row.actor, resolved, row.json);
-        } else {
-          this.#logDelivery(ActivityPubLogEvent.MoveRejected, {
-            fromHost: hostFromUrl(row.event ?? "") ?? "unknown",
-            toHost: hostFromUrl(row.actor) ?? "unknown",
-            reason: "alias_missing",
-          });
+        const bodies = parseMoveBodies(row.json);
+        if (!row.event || !resolved.alsoKnownAs.includes(row.event)) {
+          this.#rejectMove(row, bodies, "alias_missing");
+        } else if (bodies?.held && resolved.movedTo) {
+          // `movedTo` is followed one time only, so a loop is not possible.
+          this.#rejectMove(row, bodies, "target_moved");
+        } else if (bodies?.held && this.#isBlocked(row.actor)) {
+          this.#rejectMove(row, bodies, "target_blocked");
+        } else if (bodies) {
+          this.#onMoveVerified(row.event, row.actor, resolved, bodies);
         }
         this.#sql.exec(`DELETE FROM pending_accept WHERE seq = ?`, row.seq);
         continue;
@@ -5080,7 +5182,14 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
             stage: "personal-inbox",
           });
         }
-      } else if (row.kind !== "profile") {
+      } else if (
+        row.kind !== "profile" &&
+        !(
+          row.kind === "deliver" &&
+          resolved.movedTo &&
+          this.#redirectMovedFollow(row, resolved.movedTo, resolved.inbox)
+        )
+      ) {
         this.#enqueueDelivery(resolved.inbox, row.json);
       }
       this.#sql.exec(`DELETE FROM pending_accept WHERE seq = ?`, row.seq);
@@ -5250,6 +5359,8 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     actorType: string | null;
     /** The actor's `alsoKnownAs` IRIs (Move target validation). */
     alsoKnownAs: readonly string[];
+    /** Where the actor says it moved to (`movedTo`), or `null`. */
+    movedTo: string | null;
   } | null> {
     try {
       assertPublicHttpsTarget(actor);
@@ -5295,9 +5406,18 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     const alsoKnownAs = (Array.isArray(aliases) ? aliases : [aliases]).filter(
       (alias): alias is string => typeof alias === "string",
     );
+    const moved = objectId(record.movedTo as JsonValue | undefined);
+    const movedTo = moved && moved !== actor ? moved : null;
     return inbox === null
       ? null
-      : { inbox, sharedInbox, personalInbox: personal, actorType, alsoKnownAs };
+      : {
+          inbox,
+          sharedInbox,
+          personalInbox: personal,
+          actorType,
+          alsoKnownAs,
+          movedTo,
+        };
   }
 
   /**

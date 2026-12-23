@@ -259,6 +259,18 @@ week for Mastodon).
   (`activitypub.move.rejected`). An owner unfollow of the mover before the
   alarm runs cancels the queued move. At most one `move` row is queued per
   mover. The `Move` itself is not stored in the inbox.
+- Owner **`Follow` of an account that already moved** (#645). Mastodon refuses
+  a follow of a moved account, so the alarm reads `movedTo` from the target's
+  actor document before it delivers the owner's `Follow`. When it is set, the
+  `Follow` is held back and a `move` row is queued, as for an inbound `Move`:
+  the new actor's `alsoKnownAs` MUST list the old one, and then this actor
+  follows the new account, deletes the old `following` row, and sends the old
+  account an `Undo(Follow)`. `movedTo` is followed one time only. The new
+  account is not followed when it does not list the old one, has moved too, is
+  this actor, is not an SSRF-safe IRI, is blocked by the owner, or stays
+  unreachable for all delivery attempts. The held `Follow` then goes to the
+  old address unchanged, and `activitypub.move.rejected` records the `reason`.
+  An owner unfollow of the old address before the check completes cancels it.
 - Outbound delivery: fan out activities to follower inboxes with retry/backoff
   via **DO alarms** (and a Queue where composed), signing each request. Every
   outbound fetch (key resolution, delivery, discovery) carries a configurable

@@ -28,7 +28,9 @@ This is the second `@dwk` package to ship a Durable Object.
   `Delete` / `Move`. An `EmojiReact` (Pleroma/Akkoma) counts as a favourite,
   and an `Undo` of a `Like` or `EmojiReact` removes it again.
   A `Move` from an account this actor follows switches the follow to the
-  new account once that account lists the old one in `alsoKnownAs`.
+  new account once that account lists the old one in `alsoKnownAs`. A new
+  follow of an account that already moved goes to its new address, after the
+  same check.
 - **Server-to-server (outbound)**: auto-`Accept` of follows and signed fan-out
   delivery to follower inboxes, with retry/backoff driven by **DO alarms**.
 - **NodeInfo** — the `/.well-known/nodeinfo` discovery document and a

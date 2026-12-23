@@ -69,17 +69,22 @@ export const ActivityPubLogEvent = {
    */
   IntegrityKeyInvalid: "activitypub.integrity.key_invalid",
   /**
-   * An account this actor followed moved (Mastodon `Move`) and the target
+   * An account this actor followed moved (Mastodon `Move`), or the owner
+   * followed an account whose actor document has `movedTo`, and the target
    * proved the alias: this actor now follows the target and unfollowed the
    * mover. Fields: `fromHost`, `toHost`, `alreadyFollowing`.
    */
   MoveFollowed: "activitypub.move.followed",
   /**
-   * A `Move` from a followed account was not acted on because the target's
-   * `alsoKnownAs` does not list the mover. Fields: `fromHost`, `toHost`,
-   * `reason` (currently always `alias_missing`; a target that cannot be
-   * fetched is retried and surfaces as `DeliveryFailed` with
-   * `stage: "resolve"` instead).
+   * The new address of a moved account was not followed. Fields: `fromHost`,
+   * `toHost`, `reason`: `alias_missing` (the target's `alsoKnownAs` does not
+   * list the mover). For an owner `Follow` of a moved account, which then goes
+   * to the old address, also `target_moved` (the target moved too),
+   * `target_invalid` (`movedTo` is not a public `https` address, or is this
+   * actor), `target_blocked` (the owner blocks the target), and
+   * `target_unreachable` (every try to fetch the target failed). Each failed
+   * try surfaces as `DeliveryFailed` with `stage: "resolve"`; for an inbound
+   * `Move` that is the only record of an unreachable target.
    */
   MoveRejected: "activitypub.move.rejected",
   /**
