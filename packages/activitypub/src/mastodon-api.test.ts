@@ -747,10 +747,12 @@ describe("buildMastodonBackend", () => {
       await runInDurableObject(stubFor(config), async (_instance, state) => {
         const { sql } = state.storage;
         sql.exec(
-          `INSERT INTO following (actor, state, added_at)
-             VALUES (?, 'accepted', 0), (?, 'pending', 0)`,
+          `INSERT INTO following (actor, state, added_at, delivery)
+             VALUES (?, 'accepted', 0, NULL), (?, 'pending', 0, 'delivered'),
+                    (?, 'pending', 0, 'failed')`,
           user("friend"),
           user("asked"),
+          user("unreached"),
         );
         sql.exec(
           `INSERT INTO followers (actor, added_at, accepted_at)
@@ -772,11 +774,15 @@ describe("buildMastodonBackend", () => {
       };
       expect(
         await backend.relationships?.(
-          ["friend", "asked", "asking", "blocked", "stranger"].map(user),
+          ["friend", "asked", "unreached", "asking", "blocked", "stranger"].map(
+            user,
+          ),
         ),
       ).toEqual([
         { ...none, actor: user("friend"), following: true, followedBy: true },
         { ...none, actor: user("asked"), requested: true },
+        // The delivery was given up, so no one was asked.
+        { ...none, actor: user("unreached") },
         { ...none, actor: user("asking"), requestedBy: true },
         { ...none, actor: user("blocked"), blocking: true },
         { ...none, actor: user("stranger") },

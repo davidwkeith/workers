@@ -72,6 +72,13 @@ Also contributes a read-only `@dwk/mcp` tool (`createActivitypubMcpTools` →
   default 30) elapses — a `report_prune` queue row scheduled at resolution
   time and swept from the alarm (#502), the same off-critical-path pattern
   as `pending_accept`/`verify_queue`/`actor_profile_queue`.
+- **Follows that are not accepted (#646).** `GET <actor>/following/pending`
+  shows the owner, behind the same bearer token, which of their follows wait,
+  were not delivered or were rejected. `#recordFollowTry` keeps the result of
+  each try on the `following` row, so call it wherever a queued `Follow` is
+  delivered, put off after a try, or dropped. A rejection moves the row to
+  `rejected_follow`; never keep it in `following` under another `state`, because
+  the other readers of that table take a row to mean that the follow stands.
 - **Profile changes (#644).** The front door reports the profile to the DO's
   internal `__profile` route once per isolate; the DO compares it with the last
   one sent (`kv` `profileSource`) and sends one `Update` of the actor from the

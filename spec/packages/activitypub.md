@@ -411,6 +411,30 @@ than a new endpoint, because what the owner is asking for *is* an AS2 activity.
   equivalent of that route: an owner-facing client (e.g. a moderation UI) can
   list the approval queue
   without standing up a separate OAuth flow just to see who is pending.
+- **`GET <actor>/following/pending`** (#646) returns the owner's own follows
+  that are not accepted: `{ items, total }`, flat JSON, unpaged, newest first,
+  behind the same bearer token and with the same `404` rules as `/blocked`.
+  Items are `{ actor, state, addedAt, lastTriedAt, lastStatus, retrying,
+  rejectedAt }`, dates as ISO 8601 strings or `null`. The public `/following`
+  and the internal `__following` route still list accepted follows only.
+  - `state` is `pending` (delivered with a `2xx`, no answer yet), `undelivered`,
+    `rejected`, or `unknown`. `retrying` is `true` only while an undelivered
+    `Follow` is still queued.
+  - `lastTriedAt`/`lastStatus` describe the last try. `lastStatus` is the
+    peer inbox's HTTP status, or `null` when it gave no answer or when the
+    actor document could not be read. A delivery that the circuit breaker puts
+    off or drops is not a try.
+  - A `Follow` that was delivered once stays `pending` when the owner sends it
+    again and that one fails, since the peer still has the first.
+  - An inbound `Reject` of a `Follow`, also of one accepted before, moves the
+    `following` row to the `rejected_follow` table, where the alarm removes it
+    after 30 days. A new `Follow`, an `Undo(Follow)` or a `Block` removes it at
+    once. A `Reject` from an actor this one does not follow is ignored, so a
+    peer cannot add rows.
+  - `unknown` is a row from before the result was stored: it had an inbox, so
+    the `Follow` may have been delivered. With no inbox it reads `undelivered`.
+  - The Mastodon client API's `requested` flag is `true` for an unaccepted
+    follow, except one whose delivery was given up: that one waits for nobody.
 - **Owner report review (#489).** Inbound `Flag` activities (a peer's report
   against an actor or content) are stored via the same `#storeInbox` path as
   `Like`/`Dislike`/`Announce` — but never forwarded (§7.1.2 forwarding is
