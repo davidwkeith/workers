@@ -1,5 +1,12 @@
 # @dwk/solid-pod
 
+## 1.0.0-beta.6
+
+### Patch Changes
+
+- Updated dependencies [51277a5]
+  - @dwk/webdav@1.0.0-beta.4
+
 ## 1.0.0-beta.5
 
 ### Patch Changes
