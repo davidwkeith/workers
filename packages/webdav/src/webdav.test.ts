@@ -621,6 +621,22 @@ describe("createWebdav — MKCOL / COPY / MOVE (spec §3)", () => {
     });
   });
 
+  // litmus `delete_fragment`: a request-target has no fragment (RFC 9112 §3.2),
+  // so the router refuses one instead of acting on the URI without it. A bare
+  // trailing `#` counts too, though `URL.hash` reports it as empty.
+  it.each(["/frag/#ment", "/frag/#"])(
+    "400s a DELETE of %s and keeps the collection",
+    async (target) => {
+      await withHandler(async ({ call, backend }) => {
+        await call("MKCOL", "/frag/");
+        expect((await call("DELETE", target)).status).toBe(400);
+        expect(backend.resources.has("/frag/")).toBe(true);
+        // The same collection is still deletable by its real URI.
+        expect((await call("DELETE", "/frag/")).status).toBe(204);
+      });
+    },
+  );
+
   // litmus `delete_null`: DELETE on a resource that never existed must 404,
   // not silently no-op a success.
   it("404s a DELETE of a resource that never existed", async () => {

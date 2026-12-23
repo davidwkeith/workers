@@ -221,6 +221,14 @@ unlike the Solid door's LDP refuse-on-non-empty semantics; litmus's own
 `begin` fixture depends on this to clear a previous run's leftovers
 (issue #467).
 
+A request whose URL carries a `#fragment` is answered `400` for every verb,
+because a request-target has none
+([RFC 9112 §3.2](https://www.rfc-editor.org/rfc/rfc9112#section-3.2)): acting on
+the URL without it would let `DELETE /a/#b` remove `/a/` (litmus
+`delete_fragment`, issue #635). Only a host that passes the raw target through
+(`@dwk/server`) can apply this. workerd strips the fragment before the Worker
+runs, so a Worker cannot tell the two requests apart.
+
 ## OS-client quirks to design around
 
 - **macOS Finder (WebDAVFS):** needs Class 2 for read-write; issues heavy

@@ -30,6 +30,7 @@
 
 import { describe, it, expect, afterAll } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
+import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { D1Database } from "@cloudflare/workers-types";
@@ -71,6 +72,12 @@ const authenticate: SolidPodConfig["authenticate"] = (request) => {
 interface Pod {
   readonly baseUrl: string;
   send(method: string, path: string, init?: RequestInit): Promise<Response>;
+  /** Send `target` verbatim and return the status; `fetch` drops a `#fragment`. */
+  sendRaw(
+    method: string,
+    target: string,
+    headers: Record<string, string>,
+  ): Promise<number | undefined>;
   close(): Promise<void>;
 }
 
@@ -126,6 +133,18 @@ async function startPod(): Promise<Pod> {
     close: () => server.close(),
     send: (method, path, init = {}) =>
       fetch(`${origin}${path}`, { method, ...init }),
+    sendRaw: (method, path, headers) =>
+      new Promise((resolve, reject) => {
+        httpRequest(
+          { host: "127.0.0.1", port, method, path, headers },
+          (res) => {
+            res.resume();
+            res.on("end", () => resolve(res.statusCode));
+          },
+        )
+          .on("error", reject)
+          .end();
+      }),
   };
 }
 
@@ -271,6 +290,30 @@ describe("Phase 5 — webdav (over solid-pod) on the emulated Durable Object", (
           })
         ).text(),
       ).toBe("data");
+    } finally {
+      await pod.close();
+    }
+  });
+
+  // litmus `delete_fragment` (issue #635): Node passes a raw `#` through, so
+  // the fragment reaches the router here; workerd strips it first.
+  it("400s a DELETE whose request-target has a #fragment and keeps the collection", async () => {
+    const pod = await startPod();
+    try {
+      const { username, secret } = await mintAppPassword(pod);
+      const authorization = basicAuth(username, secret);
+      const headers = { authorization };
+
+      expect((await pod.send("MKCOL", "/frag/", { headers })).status).toBe(201);
+      expect(await pod.sendRaw("DELETE", "/frag/#ment", headers)).toBe(400);
+      expect(
+        (
+          await pod.send("PROPFIND", "/frag/", {
+            headers: { authorization, depth: "0" },
+          })
+        ).status,
+      ).toBe(207);
+      expect(await pod.sendRaw("DELETE", "/frag/", headers)).toBe(204);
     } finally {
       await pod.close();
     }
