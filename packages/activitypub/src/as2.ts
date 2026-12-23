@@ -165,7 +165,7 @@ export interface ActorProfile {
   /**
    * Header (banner) image URL, surfaced as the actor `image`, which Mastodon
    * shows across the top of the profile. Validated as an absolute `http(s)`
-   * URL in `resolveConfig`. Emitted only when set.
+   * URL without credentials in `resolveConfig`. Emitted only when set.
    */
   readonly image?: string;
   /**

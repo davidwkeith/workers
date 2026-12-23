@@ -178,7 +178,8 @@ describe("buildActorDocument", () => {
     // Mastodon skips verification unless a link's text content is its href.
     for (const { value } of doc.attachment as { value: string }[]) {
       const href = /href="([^"]*)"/.exec(value)?.[1];
-      if (href) expect(value.replace(/<[^>]*>/g, "")).toBe(href);
+      const text = [...value.matchAll(/>([^<]*)/g)].map((m) => m[1]).join("");
+      if (href) expect(text).toBe(href);
     }
     // Names and values are trimmed; a URL's query and fragment are in the text
     // but not shown; http: links too; any other scheme is text.

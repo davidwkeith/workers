@@ -64,8 +64,8 @@ large media; bodies **MUST** stream and **MUST NOT** be buffered in the DO.
   exposed. Unset flags are omitted.
 - When the owner sets `actor.image`, the actor document federates the
   **header (banner) image** as an AS2 `image` of type `Image`, beside the
-  avatar's `icon`. It must be an absolute `http(s)` URL, checked in config
-  resolution; omitted entirely when unset.
+  avatar's `icon`. It must be an absolute `http(s)` URL without credentials,
+  checked in config resolution; omitted entirely when unset.
 - When the owner sets `actor.fields`, the actor document federates
   **profile metadata** (Mastodon's profile "fields") as `attachment`
   entries of type `schema:PropertyValue`. A value that is an absolute

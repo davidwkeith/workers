@@ -142,12 +142,17 @@ describe("resolveConfig defaults and derivation", () => {
     ).toThrow(/actor\.alsoKnownAs/);
   });
 
-  it("accepts an absolute http(s) header image and rejects anything else", () => {
+  it("accepts an absolute http(s) header image, without credentials, and rejects anything else", () => {
     const image = "https://example.com/header.png";
     expect(
       resolveConfig({ ...VALID, actor: { ...VALID.actor, image } }).actor.image,
     ).toBe(image);
-    for (const bad of ["", "/header.png", "data:image/png;base64,AAAA"]) {
+    for (const bad of [
+      "",
+      "/header.png",
+      "data:image/png;base64,AAAA",
+      "https://user:pass@example.com/header.png",
+    ]) {
       expect(() =>
         resolveConfig({ ...VALID, actor: { ...VALID.actor, image: bad } }),
       ).toThrow(/actor\.image/);
