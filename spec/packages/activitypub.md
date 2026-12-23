@@ -70,8 +70,11 @@ large media; bodies **MUST** stream and **MUST NOT** be buffered in the DO.
   **profile metadata** (Mastodon's profile "fields") as `attachment`
   entries of type `schema:PropertyValue`. A value that is an absolute
   http(s) URL is rendered as a `rel="me"` link, so a peer that finds a
-  `rel="me"` link back to the actor's `url` on that page shows it verified;
-  any other value is escaped text. `actor.fields` must be an array of
+  `rel="me"` link back to the actor's `url` on that page shows it verified.
+  The link's text content MUST equal its `href`, because Mastodon skips
+  verification otherwise; the parts other than host and path are wrapped in
+  `<span class="invisible">`, as Mastodon does. Any other value is escaped
+  text. `actor.fields` must be an array of
   entries with a non-empty `name` and `value` (trimmed on emit), and a URL
   value must not carry credentials; config resolution checks all three.
   Every entry is federated, though Mastodon shows only the first four by

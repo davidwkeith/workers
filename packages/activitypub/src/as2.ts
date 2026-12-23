@@ -230,11 +230,20 @@ function escapeHtml(value: string): string {
 /** A field value as the HTML Mastodon expects: a `rel="me"` link for a URL, else text. */
 function fieldValueHtml(raw: string): string {
   const value = raw.trim();
-  // The label is host and path; the href keeps any query and fragment.
   const url = URL.canParse(value) ? new URL(value) : undefined;
   if (url && (url.protocol === "https:" || url.protocol === "http:")) {
-    const label = `${url.host}${url.pathname === "/" ? "" : url.pathname}`;
-    return `<a href="${escapeHtml(url.href)}" rel="me nofollow noopener" target="_blank">${escapeHtml(label)}</a>`;
+    // Mastodon verifies a remote account's field only when the link's text
+    // content equals its href, so the text is the whole href, with all but the
+    // host and path in the `invisible` spans Mastodon itself uses to shorten it.
+    const { href } = url;
+    const scheme = `${url.protocol}//`;
+    const shown = `${url.host}${url.pathname === "/" ? "" : url.pathname}`;
+    const rest = href.slice(scheme.length);
+    const label = rest.startsWith(shown) ? shown : rest;
+    const tail = rest.slice(label.length);
+    const invisible = (text: string) =>
+      `<span class="invisible">${escapeHtml(text)}</span>`;
+    return `<a href="${escapeHtml(href)}" rel="me nofollow noopener" target="_blank">${invisible(scheme)}${escapeHtml(label)}${tail === "" ? "" : invisible(tail)}</a>`;
   }
   return escapeHtml(value);
 }
