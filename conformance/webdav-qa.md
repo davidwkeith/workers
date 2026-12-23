@@ -208,6 +208,10 @@ again in the 2026-12-21 run, so they are repeatable:
 
 - `basic` `delete_fragment`: a `DELETE` whose Request-URI has a
   `#fragment` removed the collection. litmus calls this unsafe.
+  Expected on `conformance.dwk.io` (#635): workerd strips the fragment
+  from `request.url`, so the Worker logs `DELETE …/dav/litmus/frag/` and cannot tell the
+  two requests apart. `@dwk/webdav` answers `400` where the fragment does
+  arrive, for example on `@dwk/server`.
 - `copymove` `move`: could not clean up `/dav/litmus/movecoll`. The next
   group's `begin` deletes the leftover `/litmus/` tree in the same run.
 

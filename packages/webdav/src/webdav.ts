@@ -218,6 +218,15 @@ export function createWebdav(config: WebdavConfig): WebdavHandler {
       return problem(403, "WebDAV requires HTTPS");
     }
 
+    // A request-target has no fragment (RFC 9112 §3.2), and `URL.pathname`
+    // drops one silently: `DELETE /frag/#ment` would remove `/frag/` (litmus
+    // `delete_fragment`). Test the raw string, because `URL.hash` is also empty
+    // for a bare trailing `#`. workerd strips the fragment before the Worker
+    // runs, so this protects hosts that pass the raw target through (Node).
+    if (request.url.includes("#")) {
+      return problem(400, "Request-target must not contain a fragment");
+    }
+
     const backend = config.backend(env);
     const url = new URL(request.url);
     const method = request.method.toUpperCase();
