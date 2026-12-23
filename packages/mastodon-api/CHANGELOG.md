@@ -1,5 +1,12 @@
 # @dwk/mastodon-api
 
+## 1.0.0-beta.4
+
+### Patch Changes
+
+- c1f7231: Leave attachments without an absolute http(s) `url` out of `media_attachments`. Mastodon federates a post's link preview as a `Link` attachment with an `href` and no `url`, which rendered as `url: ""`. Ice Cubes refuses an empty URL and showed "An error occurred while loading posts" for the whole home timeline.
+- a2441c4: Render pictures, video and audio from Mastodon with their real `media_attachments` type, and always give a status's `created_at` with milliseconds in UTC. Mastodon federates all media as `Document` with the kind in `mediaType`, which rendered as `"unknown"`, so Ice Cubes did not show it. It federates `published` without milliseconds, which Ice Cubes cannot parse, so it showed the current time.
+
 ## 1.0.0-beta.3
 
 ### Minor Changes
