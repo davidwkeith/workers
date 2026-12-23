@@ -354,7 +354,10 @@ describe("statusEntity", () => {
     ["2026-12-23T22:30:03Z", "2026-12-23T22:30:03.000Z"],
     ["2026-12-23T22:30:03.123456Z", "2026-12-23T22:30:03.123Z"],
     ["2026-12-23T14:30:03-08:00", "2026-12-23T22:30:03.000Z"],
+    ["2026-12-23T22:30:03", "2026-12-23T22:30:03.000Z"],
+    ["2026-12-23", "2026-12-23T00:00:00.000Z"],
     ["not a date", "2025-07-20T08:26:40.000Z"],
+    ["Post 7", "2025-07-20T08:26:40.000Z"],
     [undefined, "2025-07-20T08:26:40.000Z"],
     [17, "2025-07-20T08:26:40.000Z"],
   ])("renders published %j as created_at %s", (published, expected) => {
@@ -898,6 +901,54 @@ describe("notificationEntity", () => {
     };
     expect(() => notificationEntity(entry, { baseUrl })).not.toThrow();
     expect(notificationEntity(entry, { baseUrl })).toBeNull();
+  });
+});
+
+describe("remoteAccountEntity with a cached profile", () => {
+  const actor = "https://remote.example/users/alice";
+
+  it("shows the join date, counts, fields and account flags", () => {
+    const account = remoteAccountEntity(actor, {
+      actor,
+      preferredUsername: "alice",
+      published: "2022-04-26T00:00:00Z",
+      locked: true,
+      bot: true,
+      fields: [
+        {
+          name: "Blog",
+          value:
+            '<a href="https://alice.example" onclick="x()">alice.example</a>',
+        },
+      ],
+      counts: { followers: 12, following: 34, statuses: 56 },
+    });
+    expect(account).toMatchObject({
+      created_at: "2022-04-26T00:00:00.000Z",
+      locked: true,
+      bot: true,
+      group: false,
+      followers_count: 12,
+      following_count: 34,
+      statuses_count: 56,
+      fields: [
+        {
+          name: "Blog",
+          value: '<a href="https://alice.example">alice.example</a>',
+          verified_at: null,
+        },
+      ],
+    });
+  });
+
+  it("shows a count that the actor does not publish as 0", () => {
+    const account = remoteAccountEntity(actor, {
+      actor,
+      counts: { statuses: 5 },
+    });
+    expect(account.statuses_count).toBe(5);
+    expect(account.followers_count).toBe(0);
+    expect(account.created_at).toBe("1970-01-01T00:00:00.000Z");
   });
 });
 

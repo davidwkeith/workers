@@ -15,6 +15,7 @@ import type {
   BackendAccountCounts,
   BackendActorProfile,
   BackendEntry,
+  BackendRelationship,
 } from "./backend.js";
 import { sanitizeStatusHtml } from "./sanitize.js";
 
@@ -88,7 +89,7 @@ export function credentialAccountEntity(
     bot: false,
     discoverable: true,
     group: false,
-    created_at: account.createdAt ?? "1970-01-01T00:00:00.000Z",
+    created_at: createdAt(account.createdAt, 0),
     note,
     url: account.url ?? `${config.baseUrl}/users/${account.username}`,
     avatar,
@@ -275,49 +276,53 @@ export function remoteAccountEntity(
     username,
     acct: `${username}@${host}`,
     display_name: profile?.name ?? username,
-    locked: false,
-    bot: false,
+    locked: profile?.locked ?? false,
+    bot: profile?.bot ?? false,
     discoverable: false,
-    group: false,
-    created_at: "1970-01-01T00:00:00.000Z",
+    group: profile?.group ?? false,
+    created_at: createdAt(profile?.published, 0),
     note: profile?.summary ? sanitizeStatusHtml(profile.summary) : "",
     url: profile?.url ?? actorIri,
     avatar: profile?.icon ?? TRANSPARENT_PIXEL,
     avatar_static: profile?.icon ?? TRANSPARENT_PIXEL,
     header: profile?.image ?? TRANSPARENT_PIXEL,
     header_static: profile?.image ?? TRANSPARENT_PIXEL,
-    followers_count: 0,
-    following_count: 0,
-    statuses_count: 0,
+    followers_count: profile?.counts?.followers ?? 0,
+    following_count: profile?.counts?.following ?? 0,
+    statuses_count: profile?.counts?.statuses ?? 0,
     last_status_at: null,
     emojis: [],
-    fields: [],
+    fields: (profile?.fields ?? []).map((field) => ({
+      name: field.name,
+      value: sanitizeStatusHtml(field.value),
+      verified_at: null,
+    })),
   };
 }
 
 /**
- * A Mastodon `Relationship` entity (#473), returned by the
- * `follow_requests` authorize/reject write routes. Every boolean beyond
- * `followed_by` is a fixed, honest default: this deployment tracks none of
- * muting/blocking/endorsement state per remote actor beyond what's already
- * modeled elsewhere (blocklist, bans), and a stale `true` here would mislead
- * a client more than an honest `false`.
+ * A Mastodon `Relationship` entity, returned by `accounts/relationships` and
+ * by the `follow_requests` authorize/reject write routes (#473). A field that
+ * `opts` leaves out is `false`. This deployment tracks no muting, endorsement
+ * or domain-block state per remote actor, and a stale `true` would mislead a
+ * client more than an honest `false`.
  */
 export function relationshipEntity(
   actorIri: string,
-  opts: { readonly followedBy: boolean },
+  opts: Partial<Omit<BackendRelationship, "actor">>,
 ): Record<string, unknown> {
   return {
     id: encodeRemoteAccountId(actorIri),
-    following: false,
+    following: opts.following ?? false,
     showing_reblogs: true,
     notifying: false,
-    followed_by: opts.followedBy,
-    blocking: false,
+    followed_by: opts.followedBy ?? false,
+    blocking: opts.blocking ?? false,
     blocked_by: false,
     muting: false,
     muting_notifications: false,
-    requested: false,
+    requested: opts.requested ?? false,
+    requested_by: opts.requestedBy ?? false,
     domain_blocking: false,
     endorsed: false,
     note: "",
@@ -443,14 +448,25 @@ function quoteEntity(
 }
 
 /**
+ * An ISO 8601 date, with an optional time (group 1) and UTC offset (group 2).
+ * `Date.parse` alone also accepts free text such as "Post 7".
+ */
+const ISO_DATE_RE =
+  /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?)?$/i;
+
+/**
  * AS2 `published` → `created_at` in Mastodon's form, always UTC with
  * milliseconds. Mastodon federates `published` without them, and Ice Cubes
- * shows the current time for a date it cannot parse. A missing or invalid date
- * falls back to the time the post was received.
+ * shows the current time for a date it cannot parse. A time without an offset
+ * is read as UTC. A missing or invalid date falls back to `fallback` (for a
+ * post, the time it was received).
  */
-function createdAt(published: unknown, receivedAt: number): string {
-  const time = typeof published === "string" ? Date.parse(published) : NaN;
-  return new Date(Number.isNaN(time) ? receivedAt : time).toISOString();
+function createdAt(published: unknown, fallback: number): string {
+  const match = typeof published === "string" && ISO_DATE_RE.exec(published);
+  const time = match
+    ? Date.parse(match[1] && !match[2] ? `${match[0]}Z` : match[0])
+    : NaN;
+  return new Date(Number.isNaN(time) ? fallback : time).toISOString();
 }
 
 /**

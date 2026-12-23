@@ -276,12 +276,14 @@ the binding acceptance test is real clients (see Conformance).
 | `POST /api/v1/apps`, `GET /api/v1/apps/verify_credentials` | D1 app store |
 | `GET /oauth/authorize`, `POST /oauth/token`, `POST /oauth/revoke` | D1 codes/tokens + approval hook |
 | `GET /api/v1/accounts/verify_credentials` | `ActorProfile` config + `__stats` counts |
-| `GET /api/v1/accounts/:id` | own actor from config; remote actors synthesized from stored activity JSON |
+| `GET /api/v1/accounts/:id` | own actor from config; remote actors from the cached actor document and collection counts (`__client/actor`), else synthesized from the IRI |
+| `GET /api/v1/accounts/relationships` | `__client/relationships` (the `following`, `followers` and `blocked` rows). A stub until the 2026-12-23 client-QA run — Ice Cubes never ends its spinner on an empty answer. |
 | `GET /api/v1/timelines/home` | `__client/timeline` |
 | `GET`/`POST /api/v1/markers` | D1 `mastodon_markers` (two rows: `home` + `notifications` read positions) |
 | `GET /api/v1/notifications` | `__client/notifications` |
 | `GET /api/v1/statuses/:id` | `entry(id)` |
-| `GET /api/v1/accounts/:id/statuses` | `__client/timeline?source=1` via the `ownStatuses` seam (owner id → own outbox posts; remote ids → valid-but-empty, no remote history is stored). Added for the 2026-07-23 client-QA run — Ice Cubes' profile view hard-errors on a `404` here. |
+| `GET /api/v1/statuses/:id/context` | `__client/context` (held posts only). Added for the 2026-12-23 client-QA run — Ice Cubes closes a post again when this answers `404`. |
+| `GET /api/v1/accounts/:id/statuses` | `__client/timeline?source=1` via the `ownStatuses` seam (owner id → own outbox posts); `__client/timeline?author=<iri>` via `accountStatuses` (remote id → the posts already held; no remote history is fetched). Added for the 2026-07-23 client-QA run — Ice Cubes' profile view hard-errors on a `404` here. |
 
 Both instance documents ship v1 (clients still call v1 first; the WordPress
 precedent found v1 alone sufficient, but v2 is cheap from the same data).
@@ -296,9 +298,7 @@ body: `/api/v1/filters`, `/api/v2/filters`, `/api/v1/lists`,
 `/api/v1/custom_emojis`, `/api/v1/announcements`, `/api/v1/follow_requests`,
 `/api/v1/conversations`, `/api/v1/favourites`, `/api/v1/bookmarks`,
 `/api/v1/preferences` (defaults object), and — added by the 2026-07-23
-client-QA run — `/api/v1/accounts/relationships` (exact route, so the id is
-never misread by the dynamic `accounts/:id` pattern) plus the dynamic
-profile companions `accounts/:id/{followers,following,featured_tags}`. The
+client-QA run — the dynamic profile companions `accounts/:id/{followers,following,featured_tags}`. The
 stub roster is data-driven
 in the router so conformance
 runs can grow it without new code paths. Everything else under `/api/`
@@ -427,7 +427,9 @@ script-size ceilings.
   actors already present in stored activities — it is not a general remote
   lookup and makes no outbound fetches in the request path (the phase-3
   hydration is queued and SSRF-guarded via `@dwk/safe-fetch` like every
-  other outbound fetch).
+  other outbound fetch). A read queues that hydration only for an actor with
+  an existing tie (followed, follower or cached), so an account id cannot make
+  the server fetch any URL.
 
 ## Non-goals (v1)
 

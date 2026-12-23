@@ -3069,6 +3069,34 @@ describe("owner follower control (#447)", () => {
   });
 });
 
+describe("actor_cache counts migration", () => {
+  it("queues every cached actor for one refresh, only when the column is new", async () => {
+    const { stub } = freshUser();
+    const queued = (reset: boolean) =>
+      runInDurableObject(stub, (_instance, state) => {
+        const { sql } = state.storage;
+        const rows = sql
+          .exec<{ actor: string }>(`SELECT actor FROM actor_profile_queue`)
+          .toArray();
+        if (reset) sql.exec(`DELETE FROM actor_profile_queue`);
+        return rows.map((row) => row.actor);
+      });
+    // As in the migration test below: rebuild the older shape, then evict.
+    await runInDurableObject(stub, (_instance, state) => {
+      const { sql } = state.storage;
+      sql.exec(`ALTER TABLE actor_cache DROP COLUMN counted_at`);
+      sql.exec(
+        `INSERT INTO actor_cache (actor, json, fetched_at) VALUES (?, '{}', 0)`,
+        REMOTE,
+      );
+    });
+    await evictDurableObject(stub);
+    expect(await queued(true)).toEqual([REMOTE]);
+    await evictDurableObject(stub);
+    expect(await queued(false)).toEqual([]);
+  });
+});
+
 describe("followers.accepted_at migration (#473)", () => {
   it("backfills accepted_at = added_at for pre-existing rows on first migration, and never re-runs on a later construction", async () => {
     const { stub } = freshUser();

@@ -7,10 +7,17 @@
  */
 
 import { authenticateBearer } from "./auth.js";
+import type {
+  BackendEntry,
+  BackendPage,
+  BackendStatusFilter,
+} from "./backend.js";
 import { OWNER_ACCOUNT_ID } from "./config.js";
 import {
   credentialAccountEntity,
   decodeRemoteAccountId,
+  entryNeedsOwnerAccount,
+  relationshipEntity,
   remoteAccountEntity,
   statusEntity,
 } from "./entities.js";
@@ -21,6 +28,8 @@ import { createMastodonStore } from "./store.js";
 
 const DEFAULT_LIMIT = 20;
 const MAX_LIMIT = 40;
+/** Most ids one `accounts/relationships` request may ask for. */
+const MAX_RELATIONSHIPS = 80;
 
 /** `GET /api/v1/accounts/verify_credentials`. */
 export async function handleVerifyAccountCredentials(
@@ -41,8 +50,9 @@ export async function handleVerifyAccountCredentials(
 
 /**
  * `GET /api/v1/accounts/:id` — the owner (config-derived) or a remote
- * account re-synthesized from its reversibly-encoded id, no backend call
- * (spec/mastodon-client-api.md: "no enumeration... no outbound fetches").
+ * account re-synthesized from its reversibly-encoded id and the backend's
+ * cached profile, with no outbound fetch in the request
+ * (spec/mastodon-client-api.md: "No enumeration").
  */
 export async function handleGetAccount(
   ctx: RouteContext,
@@ -74,11 +84,54 @@ export async function handleGetAccount(
 }
 
 /**
+ * `GET /api/v1/accounts/relationships?id[]=…` — whether the owner follows each
+ * account, and the reverse. Ice Cubes shows an endless spinner in place of the
+ * follow button when an account it asked for is not in the answer. An id that
+ * does not decode is left out, as Mastodon does.
+ */
+export async function handleRelationships(
+  ctx: RouteContext,
+): Promise<Response> {
+  const token = await authenticateBearer(
+    ctx.request,
+    createMastodonStore(ctx.env),
+  );
+  if (!token) return invalidToken();
+  // An app-level token has no user, so no relationships to show it.
+  if (token.accountId === null) return accountRequired();
+  const relationships = ctx.config.backend?.relationships;
+  if (!relationships) return Response.json([]);
+
+  const ids = new Set([
+    ...ctx.url.searchParams.getAll("id[]"),
+    ...ctx.url.searchParams.getAll("id"),
+  ]);
+  const actors = [...ids]
+    .map(decodeRemoteAccountId)
+    .filter((actor): actor is string => !!actor)
+    .slice(0, MAX_RELATIONSHIPS);
+  const rows =
+    actors.length > 0
+      ? await relationships.call(ctx.config.backend, actors)
+      : [];
+  return Response.json(
+    rows.map(({ actor, ...state }) => relationshipEntity(actor, state)),
+  );
+}
+
+/** Whether a boolean query param is set (`true` or `1`). */
+function flag(url: URL, name: string): boolean {
+  return ["true", "1"].includes(url.searchParams.get(name) ?? "");
+}
+
+/**
  * `GET /api/v1/accounts/:id/statuses` — the owner's own posts (the outbox
- * rows the home timeline already merges), newest-first with the standard
- * `Link` pagination. Remote account ids answer a valid-but-empty page: this
- * deployment stores remote actors' profiles, never their status history
- * (spec/mastodon-client-api.md: "no enumeration... no outbound fetches").
+ * rows the home timeline already merges), or the posts by a remote account
+ * that the backend already holds, newest-first with the standard `Link`
+ * pagination. A remote account's older posts stay on its own server: nothing
+ * is fetched here (spec/mastodon-client-api.md: "No enumeration"). Pinned
+ * posts are not tracked, so `pinned=true` answers an empty page, not every
+ * post.
  */
 export async function handleAccountStatuses(
   ctx: RouteContext,
@@ -90,24 +143,34 @@ export async function handleAccountStatuses(
   );
   if (!token) return invalidToken();
 
-  if (id !== OWNER_ACCOUNT_ID) {
-    if (!decodeRemoteAccountId(id)) return recordNotFound();
+  const isOwner = id === OWNER_ACCOUNT_ID;
+  const actorIri = isOwner ? null : decodeRemoteAccountId(id);
+  if (!isOwner && !actorIri) return recordNotFound();
+  // The held posts of a remote account can be followers-only or direct, so
+  // only the owner's token may read them, as for the home timeline.
+  if (!isOwner && token.accountId === null) return accountRequired();
+  const backend = ctx.config.backend;
+  if (!backend || flag(ctx.url, "pinned")) {
     return Response.json([]);
   }
-  const backend = ctx.config.backend;
-  if (!backend?.ownStatuses) return Response.json([]);
 
-  const page = await backend.ownStatuses(
-    pageQuery(
-      ctx.url,
-      { limit: DEFAULT_LIMIT, max: MAX_LIMIT },
-      ctx.config.pageSize?.max,
-    ),
+  const query = pageQuery(
+    ctx.url,
+    { limit: DEFAULT_LIMIT, max: MAX_LIMIT },
+    ctx.config.pageSize?.max,
   );
-  const ownerAccount = credentialAccountEntity(
-    ctx.config,
-    (await backend.account()).counts,
-  );
+  const filter: BackendStatusFilter = {
+    excludeReplies: flag(ctx.url, "exclude_replies"),
+    excludeReblogs: flag(ctx.url, "exclude_reblogs"),
+    onlyMedia: flag(ctx.url, "only_media"),
+  };
+  const page: BackendPage<BackendEntry> = (actorIri
+    ? await backend.accountStatuses?.(actorIri, query, filter)
+    : await backend.ownStatuses?.(query, filter)) ?? { entries: [] };
+  const ownerAccount =
+    isOwner || page.entries.some(entryNeedsOwnerAccount)
+      ? credentialAccountEntity(ctx.config, (await backend.account()).counts)
+      : undefined;
   const statuses = page.entries.map((entry) =>
     statusEntity(entry, { baseUrl: ctx.config.baseUrl, ownerAccount }),
   );

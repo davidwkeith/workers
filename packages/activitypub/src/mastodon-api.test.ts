@@ -1,7 +1,15 @@
 import { env, runInDurableObject } from "cloudflare:test";
 import type { MastodonApiEnv } from "@dwk/mastodon-api";
 import { decodeSnowflake, encodeSnowflake } from "@dwk/mastodon-api";
-import { beforeAll, beforeEach, describe, expect, it } from "vitest";
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 
 import {
   INTERNAL_HEADERS,
@@ -581,6 +589,350 @@ describe("buildMastodonBackend", () => {
     ).toMatchObject({
       name: "Bob Example",
       icon: "https://remote.example/avatar.png",
+    });
+  });
+
+  describe("remote profiles", () => {
+    const BOB = "https://remote.example/users/bob";
+    const realFetch = globalThis.fetch;
+    afterEach(() => {
+      globalThis.fetch = realFetch;
+    });
+
+    const stubFor = (config: ResolvedConfig) =>
+      testEnv.ACTOR.get(testEnv.ACTOR.idFromName(config.iris.id));
+
+    /** Answer `docs[url]` as JSON, `404` for anything else; log each URL. */
+    function serve(docs: Record<string, unknown>): string[] {
+      const requested: string[] = [];
+      globalThis.fetch = async (input: RequestInfo | URL) => {
+        const url = input instanceof Request ? input.url : String(input);
+        requested.push(url);
+        return url in docs
+          ? Response.json(docs[url])
+          : new Response(null, { status: 404 });
+      };
+      return requested;
+    }
+
+    const bobDocs = {
+      [BOB]: {
+        id: BOB,
+        type: "Person",
+        preferredUsername: "bob",
+        published: "2022-04-26T00:00:00Z",
+        manuallyApprovesFollowers: true,
+        attachment: [
+          { type: "PropertyValue", name: "Blog", value: "bob.example" },
+          { type: "Note", name: "not a field", value: "x" },
+        ],
+        followers: `${BOB}/followers`,
+        following: `${BOB}/following`,
+        // Another origin: never asked for a count.
+        outbox: "https://elsewhere.example/outbox",
+      },
+      [`${BOB}/followers`]: { type: "OrderedCollection", totalItems: 12 },
+      [`${BOB}/following`]: { type: "OrderedCollection", totalItems: "34" },
+      "https://elsewhere.example/outbox": { totalItems: 56 },
+    };
+
+    it("reads the join date, fields and counts in the background", async () => {
+      const config = freshConfig();
+      const backend = buildMastodonBackend({ config, actor: testEnv.ACTOR });
+      const requested = serve(bobDocs);
+      await seedActivity(config, createNote(config));
+      await runInDurableObject(stubFor(config), async (instance, state) => {
+        state.storage.sql.exec(`UPDATE actor_profile_queue SET next_at = 1`);
+        await instance.alarm();
+      });
+      expect(requested.sort()).toEqual([
+        BOB,
+        `${BOB}/followers`,
+        `${BOB}/following`,
+      ]);
+      const profile = await backend.actorProfile?.(BOB);
+      expect(profile).toMatchObject({
+        published: "2022-04-26T00:00:00Z",
+        locked: true,
+        bot: false,
+        fields: [{ name: "Blog", value: "bob.example" }],
+      });
+      expect(profile?.counts).toEqual({ followers: 12 });
+    });
+
+    it("does not read the counts again with each activity", async () => {
+      const config = freshConfig();
+      const requested = serve(bobDocs);
+      for (let i = 0; i < 2; i++) {
+        await seedActivity(config, createNote(config));
+        await runInDurableObject(stubFor(config), async (instance, state) => {
+          state.storage.sql.exec(`UPDATE actor_profile_queue SET next_at = 1`);
+          await instance.alarm();
+        });
+      }
+      expect(requested.filter((url) => url === BOB)).toHaveLength(2);
+      expect(
+        requested.filter((url) => url === `${BOB}/followers`),
+      ).toHaveLength(1);
+    });
+
+    it("refreshes the counts of a few actors per alarm, and keeps the rest due", async () => {
+      const config = freshConfig();
+      await seedActivity(config, createNote(config));
+      serve({});
+      await runInDurableObject(stubFor(config), async (instance, state) => {
+        const { sql } = state.storage;
+        // Only this test runs the alarm: the object's own one would take the
+        // rows that are still due between the two runs.
+        await state.storage.deleteAlarm();
+        const setAlarm = vi
+          .spyOn(state.storage, "setAlarm")
+          .mockResolvedValue(undefined);
+        sql.exec(`DELETE FROM actor_profile_queue`);
+        const docs: Record<string, unknown> = {};
+        for (let i = 0; i < 7; i++) {
+          const actor = `https://remote.example/users/u${i}`;
+          docs[actor] = { id: actor, type: "Person" };
+          sql.exec(
+            `INSERT INTO actor_profile_queue (actor, attempts, next_at) VALUES (?, 0, 1)`,
+            actor,
+          );
+        }
+        serve(docs);
+        const queued = () =>
+          sql
+            .exec<{ n: number }>(
+              `SELECT COUNT(*) AS n FROM actor_profile_queue`,
+            )
+            .one().n;
+        await instance.alarm();
+        expect(queued()).toBe(2);
+        expect(setAlarm).toHaveBeenLastCalledWith(1);
+        await instance.alarm();
+        expect(queued()).toBe(0);
+        setAlarm.mockRestore();
+      });
+    });
+
+    it("queues a refresh for a known actor on a read, never for an unknown one", async () => {
+      const config = freshConfig();
+      const backend = buildMastodonBackend({ config, actor: testEnv.ACTOR });
+      const requested = serve({});
+      await backend.actorProfile?.(BOB);
+      await runInDurableObject(stubFor(config), async (_instance, state) => {
+        state.storage.sql.exec(
+          `INSERT INTO following (actor, state, added_at) VALUES (?, 'accepted', 0)`,
+          BOB,
+        );
+      });
+      await backend.actorProfile?.("https://remote.example/users/stranger");
+      const queue = () =>
+        runInDurableObject(stubFor(config), (_instance, state) =>
+          state.storage.sql
+            .exec<{ actor: string }>(`SELECT actor FROM actor_profile_queue`)
+            .toArray()
+            .map((row) => row.actor),
+        );
+      expect(await queue()).toEqual([]);
+      await backend.actorProfile?.(BOB);
+      expect(await queue()).toEqual([BOB]);
+      expect(requested).toEqual([]);
+    });
+
+    it("relationships() reads the follow, follower and block state", async () => {
+      const config = freshConfig();
+      const backend = buildMastodonBackend({ config, actor: testEnv.ACTOR });
+      const user = (name: string) => `https://remote.example/users/${name}`;
+      await backend.account();
+      await runInDurableObject(stubFor(config), async (_instance, state) => {
+        const { sql } = state.storage;
+        sql.exec(
+          `INSERT INTO following (actor, state, added_at)
+             VALUES (?, 'accepted', 0), (?, 'pending', 0)`,
+          user("friend"),
+          user("asked"),
+        );
+        sql.exec(
+          `INSERT INTO followers (actor, added_at, accepted_at)
+             VALUES (?, 0, 1), (?, 0, NULL)`,
+          user("friend"),
+          user("asking"),
+        );
+        sql.exec(
+          `INSERT INTO blocked (actor, blocked_at) VALUES (?, 0)`,
+          user("blocked"),
+        );
+      });
+      const none = {
+        following: false,
+        requested: false,
+        followedBy: false,
+        requestedBy: false,
+        blocking: false,
+      };
+      expect(
+        await backend.relationships?.(
+          ["friend", "asked", "asking", "blocked", "stranger"].map(user),
+        ),
+      ).toEqual([
+        { ...none, actor: user("friend"), following: true, followedBy: true },
+        { ...none, actor: user("asked"), requested: true },
+        { ...none, actor: user("asking"), requestedBy: true },
+        { ...none, actor: user("blocked"), blocking: true },
+        { ...none, actor: user("stranger") },
+      ]);
+    });
+
+    describe("accountStatuses()", () => {
+      const by = (
+        id: string,
+        object: Record<string, unknown> | string,
+        extra: Record<string, unknown> = {},
+      ) => ({
+        "@context": "https://www.w3.org/ns/activitystreams",
+        id: `https://remote.example/activities/${id}`,
+        type: "Create",
+        actor: BOB,
+        object:
+          typeof object === "string"
+            ? object
+            : { id: `${BOB}/statuses/${id}`, type: "Note", ...object },
+        ...extra,
+      });
+
+      async function seeded() {
+        const config = freshConfig();
+        const backend = buildMastodonBackend({ config, actor: testEnv.ACTOR });
+        await seedActivity(config, createMention(config)); // carol's
+        await seedActivity(config, by("post", { content: "post" }));
+        await seedActivity(
+          config,
+          by("thread", { inReplyTo: `${BOB}/statuses/post` }),
+        );
+        await seedActivity(
+          config,
+          by("reply", { inReplyTo: "https://other.example/notes/1" }),
+        );
+        await seedActivity(
+          config,
+          by("to-owner", { inReplyTo: `${config.iris.id}/posts/1` }),
+        );
+        await seedActivity(
+          config,
+          by("photo", {
+            attachment: [
+              { type: "Document", url: "https://remote.example/1.png" },
+            ],
+          }),
+        );
+        await seedActivity(
+          config,
+          by("preview", {
+            attachment: [{ type: "Link", href: "https://blog.example" }],
+          }),
+        );
+        await seedActivity(
+          config,
+          by("boost", `${BOB}/statuses/post`, { type: "Announce" }),
+        );
+        await seedActivity(
+          config,
+          by("empty-boost", "https://other.example/notes/2", {
+            type: "Announce",
+          }),
+        );
+        const ids = async (
+          filter?: Parameters<NonNullable<typeof backend.accountStatuses>>[2],
+          actor = BOB,
+        ) =>
+          (
+            await backend.accountStatuses?.(actor, { limit: 20 }, filter)
+          )?.entries.map((entry) =>
+            String(entry.activity["id"]).split("/").pop(),
+          );
+        return { config, backend, ids };
+      }
+
+      it("lists one actor's held posts, without boosts that have no content", async () => {
+        const { ids } = await seeded();
+        expect(await ids()).toEqual([
+          "boost",
+          "preview",
+          "photo",
+          "to-owner",
+          "reply",
+          "thread",
+          "post",
+        ]);
+        expect(await ids({}, "https://remote.example/users/dana")).toEqual([]);
+      });
+
+      it("applies the filters, and keeps the author's own threads", async () => {
+        const { ids } = await seeded();
+        expect(
+          await ids({ excludeReplies: true, excludeReblogs: true }),
+        ).toEqual(["preview", "photo", "thread", "post"]);
+        expect(await ids({ onlyMedia: true })).toEqual(["photo"]);
+      });
+
+      it("keeps a thread whose ids are not under the author's IRI", async () => {
+        const config = freshConfig();
+        const backend = buildMastodonBackend({ config, actor: testEnv.ACTOR });
+        const notes = "https://remote.example/notes";
+        await seedActivity(config, by("a", { id: `${notes}/a` }));
+        await seedActivity(
+          config,
+          by("b", { id: `${notes}/b`, inReplyTo: `${notes}/a` }),
+        );
+        await seedActivity(
+          config,
+          by("c", { id: `${notes}/c`, inReplyTo: `${notes}/not-held` }),
+        );
+        const page = await backend.accountStatuses?.(
+          BOB,
+          { limit: 20 },
+          { excludeReplies: true },
+        );
+        expect(
+          page?.entries.map(
+            (entry) => (entry.activity["object"] as { id: string }).id,
+          ),
+        ).toEqual([`${notes}/b`, `${notes}/a`]);
+      });
+
+      it("pages with a cursor", async () => {
+        const { backend } = await seeded();
+        const first = await backend.accountStatuses?.(BOB, { limit: 3 });
+        const rest = await backend.accountStatuses?.(BOB, {
+          limit: 10,
+          maxId: first?.entries[2]?.id,
+        });
+        expect(first?.entries).toHaveLength(3);
+        expect(rest?.entries).toHaveLength(4);
+      });
+
+      it("shows a relayed post only once its origin confirmed it", async () => {
+        const { config, ids } = await seeded();
+        const setState = (state: string) =>
+          runInDurableObject(stubFor(config), async (_instance, ctx) => {
+            ctx.storage.sql.exec(
+              `UPDATE inbox SET relayed_by = 'https://group.example/g', verify_state = ?
+                 WHERE id LIKE '%/photo'`,
+              state,
+            );
+          });
+        await setState("pending");
+        expect(await ids()).not.toContain("photo");
+        const group = "https://group.example/g";
+        expect(await ids({}, group)).toEqual([]);
+        await setState("verified");
+        expect(await ids()).toContain("photo");
+        // On the group's own profile it is a boost by the group.
+        const backend = buildMastodonBackend({ config, actor: testEnv.ACTOR });
+        const page = await backend.accountStatuses?.(group, { limit: 20 });
+        expect(page?.entries.map((entry) => entry.relayedBy)).toEqual([group]);
+        expect(await ids({ excludeReblogs: true }, group)).toEqual([]);
+      });
     });
   });
 
@@ -1529,6 +1881,126 @@ describe("buildMastodonBackend", () => {
     // it must be present for the reblog account to render enriched.
     expect(boost?.actorProfiles?.[author]).toMatchObject({
       name: "Bob Example",
+    });
+  });
+
+  describe("context()", () => {
+    const post = (name: string, parent?: string, extra = {}) => {
+      const user = `https://${name}.example/users/${name}`;
+      return {
+        "@context": "https://www.w3.org/ns/activitystreams",
+        id: `${user}/activities/${crypto.randomUUID()}`,
+        type: "Create",
+        actor: user,
+        object: {
+          id: `${user}/posts/1`,
+          type: "Note",
+          content: name,
+          ...(parent
+            ? { inReplyTo: `https://${parent}.example/users/${parent}/posts/1` }
+            : {}),
+        },
+        ...extra,
+      };
+    };
+
+    async function contextOf(
+      config: ResolvedConfig,
+      name: string,
+    ): Promise<{ ancestors: unknown[]; descendants: unknown[] } | null> {
+      const backend = buildMastodonBackend({ config, actor: testEnv.ACTOR });
+      const page = await backend.accountStatuses?.(
+        `https://${name}.example/users/${name}`,
+        { limit: 1 },
+      );
+      const context = await backend.context?.(page!.entries[0]!.id);
+      const content = (entry: { activity: Record<string, unknown> }) =>
+        (entry.activity["object"] as { content?: unknown }).content;
+      return context
+        ? {
+            ancestors: context.ancestors.map(content),
+            descendants: context.descendants.map(content),
+          }
+        : null;
+    }
+
+    it("returns the thread above and below, with each reply's own replies after it", async () => {
+      const config = freshConfig();
+      await seedActivity(config, post("b", "a")); // `a` is not held
+      await seedActivity(config, post("c", "b"));
+      await seedActivity(config, post("d", "c"));
+      await seedActivity(config, post("e", "c"));
+      await seedActivity(config, post("f", "d"));
+      await seedActivity(config, post("other"));
+      expect(await contextOf(config, "c")).toEqual({
+        ancestors: ["b"],
+        descendants: ["d", "f", "e"],
+      });
+      expect(await contextOf(config, "other")).toEqual({
+        ancestors: [],
+        descendants: [],
+      });
+    });
+
+    it("includes the owner's own reply", async () => {
+      const config = freshConfig();
+      await seedActivity(config, post("b"));
+      const stub = testEnv.ACTOR.get(testEnv.ACTOR.idFromName(config.iris.id));
+      await runInDurableObject(stub, async (_instance, state) => {
+        state.storage.sql.exec(
+          `INSERT INTO outbox (id, json, published_at) VALUES (?, ?, ?)`,
+          `${config.iris.id}/outbox/1`,
+          JSON.stringify({
+            type: "Create",
+            actor: config.iris.id,
+            object: {
+              id: `${config.iris.id}/posts/1`,
+              type: "Note",
+              content: "mine",
+              inReplyTo: "https://b.example/users/b/posts/1",
+            },
+          }),
+          Date.now(),
+        );
+      });
+      expect(await contextOf(config, "b")).toEqual({
+        ancestors: [],
+        descendants: ["mine"],
+      });
+    });
+
+    it("shows an edited reply once, with its newest text", async () => {
+      const config = freshConfig();
+      await seedActivity(config, post("b"));
+      const reply = post("c", "b");
+      await seedActivity(config, reply);
+      await seedActivity(config, {
+        ...reply,
+        id: `${reply.id}-edit`,
+        type: "Update",
+        object: { ...reply.object, content: "edited" },
+      });
+      expect(await contextOf(config, "b")).toEqual({
+        ancestors: [],
+        descendants: ["edited"],
+      });
+    });
+
+    it("ends for a thread that is a loop", async () => {
+      const config = freshConfig();
+      await seedActivity(config, post("b", "c"));
+      await seedActivity(config, post("c", "b"));
+      expect(await contextOf(config, "b")).toEqual({
+        ancestors: ["c"],
+        descendants: [],
+      });
+    });
+
+    it("returns null for an id that no row has", async () => {
+      const config = freshConfig();
+      const backend = buildMastodonBackend({ config, actor: testEnv.ACTOR });
+      expect(await backend.context?.(encodeSnowflake(1, 1))).toBeNull();
+      expect(await backend.context?.("nonsense")).toBeNull();
     });
   });
 

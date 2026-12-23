@@ -17,10 +17,13 @@ import {
   encodeSnowflake,
   type BackendAccount,
   type BackendActorProfile,
+  type BackendContext,
   type BackendEntry,
   type BackendPage,
   type BackendPageQuery,
   type BackendPublishInput,
+  type BackendRelationship,
+  type BackendStatusFilter,
   type MastodonApiConfig,
   type MastodonApiEnv,
   type MastodonBackend,
@@ -174,6 +177,17 @@ function cursorParams(query: BackendPageQuery): URLSearchParams {
   return params;
 }
 
+/** A status filter as the `__client/timeline` query params the DO reads. */
+function filterParams(
+  filter: BackendStatusFilter = {},
+): Record<string, string> {
+  return {
+    ...(filter.excludeReplies ? { exclude_replies: "1" } : {}),
+    ...(filter.excludeReblogs ? { exclude_reblogs: "1" } : {}),
+    ...(filter.onlyMedia ? { only_media: "1" } : {}),
+  };
+}
+
 /**
  * Build the {@link MastodonBackend} implementation over this package's
  * internal DO seam. Exported (but not re-exported from `index.ts`, which
@@ -262,7 +276,11 @@ export function buildMastodonBackend(options: {
     timeline: (query) => listEntries("timeline", query),
     // Owner posts only (`source=1` skips the DO's inbox scan) — backs
     // `GET /api/v1/accounts/:id/statuses` for the owner account.
-    ownStatuses: (query) => listEntries("timeline", query, { source: "1" }),
+    ownStatuses: (query, filter) =>
+      listEntries("timeline", query, { source: "1", ...filterParams(filter) }),
+    // One remote actor's held posts (`author=` skips the outbox scan).
+    accountStatuses: (author, query, filter) =>
+      listEntries("timeline", query, { author, ...filterParams(filter) }),
     notifications: (query) => listEntries("notifications", query),
 
     async entry(id: string): Promise<BackendEntry | null> {
@@ -280,6 +298,27 @@ export function buildMastodonBackend(options: {
       return toBackendEntry(row);
     },
 
+    async context(id: string): Promise<BackendContext | null> {
+      const decoded = decodeSnowflake(id);
+      if (!decoded) return null;
+      const url = new URL(`${config.iris.id}/__client/context`);
+      url.searchParams.set("received_at", String(decoded.receivedAtMs));
+      url.searchParams.set("seq_low", String(decoded.seqLow));
+      url.searchParams.set("source", String(decoded.source));
+      const response = await stub().fetch(
+        new Request(url.toString(), { headers: internalHeaders() }),
+      );
+      if (!response.ok) return null;
+      const body = (await response.json()) as {
+        ancestors: ClientEntryRow[];
+        descendants: ClientEntryRow[];
+      };
+      return {
+        ancestors: body.ancestors.map(toBackendEntry),
+        descendants: body.descendants.map(toBackendEntry),
+      };
+    },
+
     async actorProfile(actorIri: string): Promise<BackendActorProfile | null> {
       const url = new URL(`${config.iris.id}/__client/actor`);
       url.searchParams.set("actor", actorIri);
@@ -288,6 +327,19 @@ export function buildMastodonBackend(options: {
       );
       if (!response.ok) return null;
       return (await response.json()) as BackendActorProfile;
+    },
+
+    async relationships(
+      actors: readonly string[],
+    ): Promise<readonly BackendRelationship[]> {
+      const url = new URL(`${config.iris.id}/__client/relationships`);
+      for (const actorIri of actors) url.searchParams.append("actor", actorIri);
+      const response = await stub().fetch(
+        new Request(url.toString(), { headers: internalHeaders() }),
+      );
+      if (!response.ok) return [];
+      return ((await response.json()) as { items: BackendRelationship[] })
+        .items;
     },
 
     async publishStatus(input: BackendPublishInput): Promise<BackendEntry> {

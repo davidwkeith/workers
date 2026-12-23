@@ -168,6 +168,18 @@ const VOTE_SWEEP_MS = 10 * 60_000;
 const ACTOR_PROFILE_DEBOUNCE_MS = 1_000;
 /** Actor documents are optional display metadata; keep their cache well below a DO SQLite cell. */
 const ACTOR_PROFILE_MAX_BODY_BYTES = 128 * 1024;
+/** How long a remote actor's profile counts are used before a refresh. */
+const ACTOR_COUNTS_TTL_MS = 6 * 60 * 60 * 1000;
+/** Most actors whose counts (three fetches each) one alarm run refreshes. */
+const ACTOR_COUNTS_BATCH = 5;
+/** SQL for an inbox row's actor IRI, bare or embedded (indexed). */
+const INBOX_ACTOR =
+  "COALESCE(json_extract(json, '$.actor.id'), json_extract(json, '$.actor'))";
+/** Most posts above and below one post in its thread (Mastodon: 40 and 60). */
+const MAX_CONTEXT_ANCESTORS = 40;
+const MAX_CONTEXT_DESCENDANTS = 60;
+/** Most profile fields shown for a remote actor. */
+const MAX_PROFILE_FIELDS = 16;
 /**
  * Hard cap on batches scanned per client-list page in `#serveClientList`,
  * both for the inbox (notifications: favourite/reblog/mention) and for the
@@ -539,6 +551,21 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       `CREATE INDEX IF NOT EXISTS idx_inbox_object_id
          ON inbox (json_extract(json, '$.object.id'))`,
     );
+    // The owner's replies to one post (`statuses/:id/context`); the inbox side
+    // uses `idx_inbox_target_seq`.
+    this.#sql.exec(
+      `CREATE INDEX IF NOT EXISTS idx_outbox_in_reply_to
+         ON outbox (json_extract(json, '$.object.inReplyTo'))`,
+    );
+    // One actor's held posts, newest first (`accounts/:id/statuses`).
+    this.#sql.exec(
+      `CREATE INDEX IF NOT EXISTS idx_inbox_actor_received_at
+         ON inbox (${INBOX_ACTOR}, received_at, seq)`,
+    );
+    this.#sql.exec(
+      `CREATE INDEX IF NOT EXISTS idx_inbox_relayed_by_received_at
+         ON inbox (relayed_by, received_at, seq) WHERE relayed_by IS NOT NULL`,
+    );
     this.#sql.exec(
       `CREATE INDEX IF NOT EXISTS idx_outbox_delete_object
          ON outbox (json_extract(json, '$.object'))
@@ -558,6 +585,20 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     if (this.#ensureColumn("followers", "accepted_at", "INTEGER")) {
       this.#sql.exec(
         `UPDATE followers SET accepted_at = added_at WHERE accepted_at IS NULL`,
+      );
+    }
+    // `totalItems` of the actor's own collections, for the profile counts of
+    // the Mastodon client API. NULL: not published, or not read yet. When the
+    // columns are new, refresh every cached actor once, so a profile does not
+    // show zeros until that actor's next activity.
+    this.#ensureColumn("actor_cache", "followers_total", "INTEGER");
+    this.#ensureColumn("actor_cache", "following_total", "INTEGER");
+    this.#ensureColumn("actor_cache", "statuses_total", "INTEGER");
+    if (this.#ensureColumn("actor_cache", "counted_at", "INTEGER")) {
+      this.#sql.exec(
+        `INSERT OR IGNORE INTO actor_profile_queue (actor, attempts, next_at)
+           SELECT actor, 0, ? FROM actor_cache`,
+        Date.now(),
       );
     }
   }
@@ -711,6 +752,18 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         return text(404, "not found");
       }
       return this.#clientActor(request);
+    }
+    if (path === `${pathOf(iris.id)}/__client/context`) {
+      if (request.headers.get(INTERNAL_HEADERS.internal) !== "1") {
+        return text(404, "not found");
+      }
+      return this.#clientContext(request);
+    }
+    if (path === `${pathOf(iris.id)}/__client/relationships`) {
+      if (request.headers.get(INTERNAL_HEADERS.internal) !== "1") {
+        return text(404, "not found");
+      }
+      return this.#clientRelationships(request);
     }
     // Owner-write path for the Mastodon client API (`POST /api/v1/statuses`).
     // Internal + publish markers required, exactly like `/publish`; the
@@ -3226,6 +3279,15 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     // inbox scan is skipped entirely.
     const ownerOnly =
       kind === "timeline" && url.searchParams.get("source") === "1";
+    // `author=<iri>` restricts a timeline read to one remote actor's rows
+    // (`accounts/:id/statuses` for a remote account); the outbox is skipped.
+    const author = kind === "timeline" ? url.searchParams.get("author") : null;
+    const passesFilter = clientStatusFilter(
+      url.searchParams,
+      (activity) =>
+        this.#clientResolved(activity as unknown as JsonValue).replyTo
+          ?.authorIri ?? null,
+    );
 
     const oldestFirst = minReceivedAt !== null;
     /**
@@ -3271,7 +3333,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       addBound(minReceivedAt, "after");
       return { where, params };
     };
-    const { where, params } = boundedWhere(
+    const { where: boundWhere, params: boundParams } = boundedWhere(
       "received_at",
       0,
       // `removed_at IS NULL`: a moderator-tombstoned post (#376 remove-post)
@@ -3279,6 +3341,15 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       // from the `Undo(Announce)` fanned out to peers.
       "verify_state IS NOT 'failed' AND removed_at IS NULL", // defensive; see cursor-contract note
     );
+    // In SQL, not in the classify loop, so that one actor's few posts are found
+    // however many other rows there are (the loop stops at MAX_SCAN_BATCHES).
+    // A relayed row shows as its author's own post, and on the relaying group's
+    // profile as a boost. It counts only once its origin confirmed it.
+    const where = author
+      ? `${boundWhere} AND (${INBOX_ACTOR} = ? OR relayed_by = ?)
+           AND (verify_state IS NULL OR verify_state = 'verified')`
+      : boundWhere;
+    const params = author ? [...boundParams, author, author] : boundParams;
 
     const order = oldestFirst ? "ASC" : "DESC";
     const matches: {
@@ -3354,8 +3425,15 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       for (const row of rows) {
         const activity = JSON.parse(row.json) as ActivityObject;
         const classification = this.#classifyClientEntry(activity);
-        const wanted =
-          kind === "timeline"
+        const wanted = author
+          ? // On a profile, a reply to the owner and a boost are posts too.
+            // A boost of a post that is not held has nothing to show.
+            passesFilter(activity, row.relayed_by === author) &&
+            (classification === "timeline" ||
+              classification === "mention" ||
+              (activity.type === "Announce" &&
+                !!this.#clientResolved(activity as unknown as JsonValue).boost))
+          : kind === "timeline"
             ? classification === "timeline"
             : classification === "favourite" ||
               classification === "reblog" ||
@@ -3366,7 +3444,8 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
             seq: row.seq,
             receivedAt: row.received_at,
             activity: activity as unknown as JsonValue,
-            relayedBy: row.relayed_by,
+            relayedBy:
+              author && row.relayed_by !== author ? null : row.relayed_by,
           });
           if (matches.length >= limit) break;
         }
@@ -3380,7 +3459,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     // 1 in their snowflake so they never collide with inbox rows, even when a
     // publish and a delivery share the same millisecond.
     let combinedNewestFirst = false;
-    if (kind === "timeline") {
+    if (kind === "timeline" && !author) {
       const initialOutbox = boundedWhere("published_at", 1, "1 = 1");
       const outboxMatches: typeof matches = [];
       let outboxCursorReceivedAt =
@@ -3440,7 +3519,8 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
             (shape === "Note" ||
               shape === "Article" ||
               shape === "Page" ||
-              shape === "Video")
+              shape === "Video") &&
+            passesFilter(activity)
           ) {
             outboxMatches.push({
               seq: row.seq,
@@ -3734,13 +3814,13 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     activity: JsonValue,
     relayedBy: string | null,
     extraActors: ReadonlyArray<string | null | undefined> = [],
-  ): Record<string, Record<string, string>> {
+  ): Record<string, ClientActorProfile> {
     const actors = [
       actorIri((activity as ActivityObject).actor),
       relayedBy,
       ...extraActors,
     ].filter((value): value is string => !!value);
-    const profiles: Record<string, Record<string, string>> = {};
+    const profiles: Record<string, ClientActorProfile> = {};
     for (const actor of actors) {
       if (profiles[actor]) continue;
       const profile = this.#cachedActorProfile(actor);
@@ -3749,10 +3829,16 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     return profiles;
   }
 
-  #cachedActorProfile(actor: string): Record<string, string> | null {
+  #cachedActorProfile(actor: string): ClientActorProfile | null {
     const row = this.#sql
-      .exec<{ json: string }>(
-        `SELECT json FROM actor_cache WHERE actor = ?`,
+      .exec<{
+        json: string;
+        followers_total: number | null;
+        following_total: number | null;
+        statuses_total: number | null;
+      }>(
+        `SELECT json, followers_total, following_total, statuses_total
+           FROM actor_cache WHERE actor = ?`,
         actor,
       )
       .toArray()[0];
@@ -3772,19 +3858,28 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       return undefined;
     };
     const pick = (key: string): string | undefined =>
-      typeof raw[key] === "string" ? (raw[key] as string) : undefined;
-    const profile: Record<string, string> = { actor };
-    for (const [key, value] of Object.entries({
+      typeof raw[key] === "string" && raw[key] !== "" ? raw[key] : undefined;
+    const url = pick("url");
+    // An absent (`undefined`) field is dropped by `JSON.stringify`.
+    return {
+      actor,
       preferredUsername: pick("preferredUsername"),
       name: pick("name"),
       summary: pick("summary"),
-      url: pick("url") ? safeProfileUrl(pick("url")!) : undefined,
+      url: url && safeProfileUrl(url),
       icon: imageUrl(raw.icon),
       image: imageUrl(raw.image),
-    })) {
-      if (value) profile[key] = value;
-    }
-    return profile;
+      published: pick("published"),
+      locked: raw.manuallyApprovesFollowers === true,
+      bot: raw.type === "Service" || raw.type === "Application",
+      group: raw.type === "Group",
+      fields: profileFields(raw.attachment),
+      counts: {
+        followers: row.followers_total ?? undefined,
+        following: row.following_total ?? undefined,
+        statuses: row.statuses_total ?? undefined,
+      },
+    };
   }
 
   /**
@@ -3794,13 +3889,106 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
    * `received_at` alone.
    */
   #clientEntry(request: Request): Response {
-    const url = new URL(request.url);
+    const row = this.#findClientRow(new URL(request.url));
+    if (!row) return json(404, { error: "not found" } as JsonValue);
+    return json(200, this.#renderClientRow(row));
+  }
+
+  /**
+   * `__client/context?received_at=…&seq_low=…&source=…` — the held posts
+   * above and below one post in its thread, for `statuses/:id/context`. The
+   * parts of the thread that are not held are left out, never fetched.
+   */
+  #clientContext(request: Request): Response {
+    const row = this.#findClientRow(new URL(request.url));
+    if (!row) return json(404, { error: "not found" } as JsonValue);
+    const object = (JSON.parse(row.json) as Record<string, JsonValue>).object;
+    const parentOf = (value: JsonValue | null | undefined): string | null =>
+      value && typeof value === "object" && !Array.isArray(value)
+        ? (objectId((value as Record<string, JsonValue>).inReplyTo) ?? null)
+        : null;
+    const iri = objectId(object);
+    // Peers choose every `inReplyTo`, so a thread can be a loop.
+    const seen = new Set<string>(iri ? [iri] : []);
+
+    const ancestors: ClientRow[] = [];
+    let parent = parentOf(object);
+    while (
+      parent &&
+      !seen.has(parent) &&
+      ancestors.length < MAX_CONTEXT_ANCESTORS
+    ) {
+      seen.add(parent);
+      const held = this.#resolveLocalObject(parent);
+      const heldRow = held && this.#clientRowBySeq(held.source, held.seq);
+      if (!heldRow) break;
+      ancestors.unshift(heldRow);
+      parent = parentOf(held.object);
+    }
+
+    // Each reply is followed by its own replies, as in Mastodon.
+    const descendants: ClientRow[] = [];
+    const addReplies = (target: string): void => {
+      for (const reply of this.#repliesTo(target)) {
+        if (descendants.length >= MAX_CONTEXT_DESCENDANTS) return;
+        if (seen.has(reply)) continue;
+        seen.add(reply);
+        // By IRI, so an edited reply shows its newest text, once.
+        const held = this.#resolveLocalObject(reply);
+        const heldRow = held && this.#clientRowBySeq(held.source, held.seq);
+        if (!heldRow) continue;
+        descendants.push(heldRow);
+        addReplies(reply);
+      }
+    };
+    if (iri) addReplies(iri);
+
+    return json(200, {
+      ancestors: ancestors.map((entry) => this.#renderClientRow(entry)),
+      descendants: descendants.map((entry) => this.#renderClientRow(entry)),
+    });
+  }
+
+  /** The IRIs of the held posts that reply to `target`, oldest first. */
+  #repliesTo(target: string): string[] {
+    return this.#sql
+      .exec<{ iri: string | null }>(
+        `SELECT iri FROM (
+           SELECT json_extract(json, '$.object.id') AS iri, received_at AS at
+             FROM inbox
+             WHERE target = ?1
+               AND COALESCE(type, json_extract(json, '$.type')) = 'Create'
+               AND removed_at IS NULL AND verify_state IS NOT 'failed'
+           UNION ALL
+           SELECT json_extract(json, '$.object.id'), published_at FROM outbox
+             WHERE json_extract(json, '$.object.inReplyTo') = ?1
+               AND json_extract(json, '$.type') = 'Create'
+         ) ORDER BY at LIMIT ?2`,
+        target,
+        MAX_CONTEXT_DESCENDANTS,
+      )
+      .toArray()
+      .flatMap((row) => (typeof row.iri === "string" ? [row.iri] : []));
+  }
+
+  #clientRowBySeq(source: 0 | 1, seq: number): ClientRow | null {
+    const row = this.#sql
+      .exec<Omit<ClientRow, "source">>(
+        source === 1
+          ? `SELECT seq, json, published_at AS received_at, NULL AS relayed_by FROM outbox WHERE seq = ?`
+          : `SELECT seq, json, received_at, relayed_by FROM inbox WHERE seq = ?`,
+        seq,
+      )
+      .toArray()[0];
+    return row ? { ...row, source } : null;
+  }
+
+  /** The row that a `received_at`/`seq_low`/`source` cursor names. */
+  #findClientRow(url: URL): ClientRow | null {
     const receivedAt = Number(url.searchParams.get("received_at"));
     const seqLow = url.searchParams.get("seq_low");
     const source = url.searchParams.get("source");
-    if (!Number.isFinite(receivedAt)) {
-      return json(404, { error: "not found" } as JsonValue);
-    }
+    if (!Number.isFinite(receivedAt)) return null;
     const table = source === "1" ? "outbox" : "inbox";
     const timestamp = source === "1" ? "published_at" : "received_at";
     const rows = this.#sql
@@ -3822,15 +4010,19 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       seqLow !== null
         ? (rows.find((r) => r.seq % 32768 === Number(seqLow)) ?? rows[0])
         : rows[0];
-    if (!row) return json(404, { error: "not found" } as JsonValue);
+    return row ? { ...row, source: source === "1" ? 1 : 0 } : null;
+  }
+
+  /** One stored row in the `__client/*` wire shape. */
+  #renderClientRow(row: ClientRow): JsonValue {
     const parsed = JSON.parse(row.json) as JsonValue;
     const resolved = this.#clientResolved(parsed);
-    return json(200, {
+    return {
       seq: row.seq,
       receivedAt: row.received_at,
       activity: parsed,
       relayedBy: row.relayed_by,
-      source: source === "1" ? 1 : 0,
+      source: row.source,
       interactions: this.#clientInteractions(parsed),
       actorProfiles: this.#clientActorProfiles(parsed, row.relayed_by, [
         resolved.boost?.authorIri,
@@ -3838,16 +4030,85 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         resolved.quote?.authorIri,
       ]),
       ...resolved,
-    } as unknown as JsonValue);
+    } as unknown as JsonValue;
   }
 
-  /** Cached remote profile lookup for `GET /api/v1/accounts/:id`. */
-  #clientActor(request: Request): Response {
+  /**
+   * Cached remote profile lookup for `GET /api/v1/accounts/:id`. A missing or
+   * old profile is queued for the alarm, so the next look at it is right; this
+   * read never waits for the remote server.
+   */
+  async #clientActor(request: Request): Promise<Response> {
     const actor = new URL(request.url).searchParams.get("actor");
     if (!actor) return json(404, { error: "not found" } as JsonValue);
+    if (this.#countsDue(actor) && this.#knowsActor(actor)) {
+      this.#queueActorProfile(actor);
+      await this.#armAlarm();
+    }
     const profile = this.#cachedActorProfile(actor);
     if (!profile) return json(404, { error: "not found" } as JsonValue);
     return json(200, profile as unknown as JsonValue);
+  }
+
+  /**
+   * Whether this actor already has a tie to a remote one. An account id is
+   * only an encoded IRI, so without this check a client could make the alarm
+   * fetch any URL.
+   */
+  #knowsActor(actor: string): boolean {
+    return (
+      this.#sql
+        .exec<{ n: number }>(
+          `SELECT EXISTS (SELECT 1 FROM following WHERE actor = ?1)
+               OR EXISTS (SELECT 1 FROM followers WHERE actor = ?1)
+               OR EXISTS (SELECT 1 FROM actor_cache WHERE actor = ?1) AS n`,
+          actor,
+        )
+        .one().n > 0
+    );
+  }
+
+  /** Whether an actor's profile counts are missing or older than their TTL. */
+  #countsDue(actor: string): boolean {
+    const row = this.#sql
+      .exec<{ counted_at: number | null }>(
+        `SELECT counted_at FROM actor_cache WHERE actor = ?`,
+        actor,
+      )
+      .toArray()[0];
+    return (row?.counted_at ?? 0) < Date.now() - ACTOR_COUNTS_TTL_MS;
+  }
+
+  /**
+   * `__client/relationships?actor=…&actor=…` — the owner's follow and block
+   * state for each actor, for `GET /api/v1/accounts/relationships`.
+   */
+  #clientRelationships(request: Request): Response {
+    const items = new URL(request.url).searchParams
+      .getAll("actor")
+      .map((actor) => {
+        const row = this.#sql
+          .exec<{
+            follow_state: string | null;
+            follower: number;
+            accepted_at: number | null;
+          }>(
+            `SELECT (SELECT state FROM following WHERE actor = ?1) AS follow_state,
+                    (SELECT COUNT(*) FROM followers WHERE actor = ?1) AS follower,
+                    (SELECT accepted_at FROM followers WHERE actor = ?1) AS accepted_at`,
+            actor,
+          )
+          .one();
+        return {
+          actor,
+          following: row.follow_state === "accepted",
+          requested: row.follow_state === "pending",
+          followedBy: row.follower > 0 && row.accepted_at !== null,
+          requestedBy: row.follower > 0 && row.accepted_at === null,
+          blocking: this.#isBlocked(actor),
+        };
+      });
+    return json(200, { items });
   }
 
   // -- dedup -----------------------------------------------------------------
@@ -4407,6 +4668,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         DELIVERY_BATCH,
       )
       .toArray();
+    let counted = 0;
     for (const row of due) {
       if (!isSafeTarget(row.actor)) {
         this.#sql.exec(
@@ -4415,6 +4677,11 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         );
         continue;
       }
+      const countsDue = this.#countsDue(row.actor);
+      // Counts take three more fetches. Past the budget the row stays due, so
+      // the alarm fires again for it at once.
+      if (countsDue && counted >= ACTOR_COUNTS_BATCH) continue;
+      if (countsDue) counted += 1;
       let response: Response | null = null;
       try {
         ({ response } = await safeFetch(
@@ -4469,6 +4736,12 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         JSON.stringify(doc),
         Date.now(),
       );
+      if (countsDue) {
+        await this.#refreshActorCounts(
+          row.actor,
+          doc as Record<string, unknown>,
+        );
+      }
       this.#sql.exec(
         `DELETE FROM actor_profile_queue WHERE actor = ?`,
         row.actor,
@@ -4476,6 +4749,68 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     }
     await this.#armAlarm();
     return due.length;
+  }
+
+  /**
+   * Read `totalItems` from a remote actor's `followers`, `following` and
+   * `outbox` collections (never their pages). Best-effort: a collection that
+   * does not answer keeps the last count, and all wait for the next TTL.
+   */
+  async #refreshActorCounts(
+    actor: string,
+    doc: Record<string, unknown>,
+  ): Promise<void> {
+    const total = async (collection: unknown): Promise<number | null> => {
+      if (
+        typeof collection !== "string" ||
+        !isSafeTarget(collection) ||
+        !sameOrigin(collection, actor)
+      ) {
+        return null;
+      }
+      try {
+        const { response } = await safeFetch(
+          fetch,
+          collection,
+          { headers: await this.#signedGetHeaders(collection) },
+          { allowedSchemes: ["https:"], timeoutMs: OUTBOUND_TIMEOUT_MS },
+        );
+        if (!response.ok) {
+          await response.body?.cancel();
+          return null;
+        }
+        const body = await readBodyCapped(
+          response,
+          ACTOR_PROFILE_MAX_BODY_BYTES,
+        );
+        const count = (
+          JSON.parse(body ?? "null") as { totalItems?: unknown } | null
+        )?.totalItems;
+        return Number.isSafeInteger(count) && (count as number) >= 0
+          ? (count as number)
+          : null;
+      } catch {
+        return null;
+      }
+    };
+    const [followers, following, statuses] = await Promise.all([
+      total(doc.followers),
+      total(doc.following),
+      total(doc.outbox),
+    ]);
+    this.#sql.exec(
+      `UPDATE actor_cache SET
+         followers_total = COALESCE(?, followers_total),
+         following_total = COALESCE(?, following_total),
+         statuses_total = COALESCE(?, statuses_total),
+         counted_at = ?
+       WHERE actor = ?`,
+      followers,
+      following,
+      statuses,
+      Date.now(),
+      actor,
+    );
   }
 
   /**
@@ -5117,6 +5452,94 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
 /** The path portion (with query) of an IRI, for routing comparisons. */
 function pathOf(iri: string): string {
   return new URL(iri).pathname;
+}
+
+/** One `inbox` (source 0) or `outbox` (source 1) row for a `__client/*` read. */
+type ClientRow = {
+  seq: number;
+  json: string;
+  received_at: number;
+  relayed_by: string | null;
+  source: 0 | 1;
+};
+
+/** A cached remote actor's fields, as `__client/*` serves them. */
+interface ClientActorProfile {
+  readonly actor: string;
+  readonly preferredUsername?: string;
+  readonly name?: string;
+  readonly summary?: string;
+  readonly url?: string;
+  readonly icon?: string;
+  readonly image?: string;
+  readonly published?: string;
+  readonly locked: boolean;
+  readonly bot: boolean;
+  readonly group: boolean;
+  readonly fields: readonly { readonly name: string; readonly value: string }[];
+  readonly counts: {
+    readonly followers?: number;
+    readonly following?: number;
+    readonly statuses?: number;
+  };
+}
+
+/** The `PropertyValue` attachments of an actor document (profile fields). */
+function profileFields(
+  attachment: unknown,
+): { readonly name: string; readonly value: string }[] {
+  const items: unknown[] = Array.isArray(attachment)
+    ? attachment
+    : [attachment];
+  return items
+    .flatMap((item) => {
+      if (!item || typeof item !== "object") return [];
+      const { type, name, value } = item as Record<string, unknown>;
+      return type === "PropertyValue" &&
+        typeof name === "string" &&
+        typeof value === "string"
+        ? [{ name, value }]
+        : [];
+    })
+    .slice(0, MAX_PROFILE_FIELDS);
+}
+
+/**
+ * The `accounts/:id/statuses` filters (`exclude_replies`, `exclude_reblogs`,
+ * `only_media`) as a predicate over a stored activity; `isBoost` marks a row
+ * that a group relayed. As in Mastodon, a reply to the author's own post is not
+ * a reply here, so threads stay whole. It is recognized by an `inReplyTo` under
+ * the actor's own IRI (Mastodon), or by the author of the held parent, since
+ * other servers keep posts under another path (`/notes/...`, `/objects/...`).
+ */
+function clientStatusFilter(
+  params: URLSearchParams,
+  heldParentAuthor: (activity: ActivityObject) => string | null,
+): (activity: ActivityObject, isBoost?: boolean) => boolean {
+  const excludeReplies = params.get("exclude_replies") === "1";
+  const excludeReblogs = params.get("exclude_reblogs") === "1";
+  const onlyMedia = params.get("only_media") === "1";
+  return (activity, isBoost = false) => {
+    if (isBoost || activity.type === "Announce") {
+      return !excludeReblogs && !onlyMedia;
+    }
+    const object = (activity.object ?? {}) as Record<string, JsonValue>;
+    if (excludeReplies && object.inReplyTo) {
+      const author = actorIri(activity.actor);
+      const isSelfReply =
+        !!author &&
+        (objectId(object.inReplyTo)?.startsWith(`${author}/`) ||
+          heldParentAuthor(activity) === author);
+      if (!isSelfReply) return false;
+    }
+    if (!onlyMedia) return true;
+    const attachments = Array.isArray(object.attachment)
+      ? object.attachment
+      : [object.attachment];
+    return attachments.some((item) =>
+      ["Document", "Image", "Video", "Audio"].includes(objectType(item) ?? ""),
+    );
+  };
 }
 
 /** Only surface safe absolute HTTPS asset/profile URLs from remote actor docs. */

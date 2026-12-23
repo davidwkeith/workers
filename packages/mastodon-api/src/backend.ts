@@ -94,6 +94,41 @@ export interface BackendActorProfile {
   readonly url?: string;
   readonly icon?: string;
   readonly image?: string;
+  /** AS2 `published`: when the account was created. */
+  readonly published?: string;
+  /** `manuallyApprovesFollowers`. */
+  readonly locked?: boolean;
+  /** The actor is a `Service` or an `Application`. */
+  readonly bot?: boolean;
+  /** The actor is a `Group`. */
+  readonly group?: boolean;
+  /** `PropertyValue` attachments; `value` is unsanitized remote HTML. */
+  readonly fields?: readonly {
+    readonly name: string;
+    readonly value: string;
+  }[];
+  /** `totalItems` of the actor's own collections, when it publishes them. */
+  readonly counts?: Partial<BackendAccountCounts>;
+}
+
+/** How the owner and one remote actor relate, from the stored follow rows. */
+export interface BackendRelationship {
+  readonly actor: string;
+  /** The owner follows the actor, and the actor accepted it. */
+  readonly following: boolean;
+  /** The owner's follow still waits for the actor's `Accept`. */
+  readonly requested: boolean;
+  readonly followedBy: boolean;
+  /** The actor's follow waits for the owner's `Accept`. */
+  readonly requestedBy: boolean;
+  readonly blocking: boolean;
+}
+
+/** The `accounts/:id/statuses` filters, applied by the backend before paging. */
+export interface BackendStatusFilter {
+  readonly excludeReplies?: boolean;
+  readonly excludeReblogs?: boolean;
+  readonly onlyMedia?: boolean;
 }
 
 export interface BackendPage<T> {
@@ -119,6 +154,14 @@ export interface BackendFollowRequest {
   readonly addedAt: number;
 }
 
+/** The locally held posts around one post in its thread. */
+export interface BackendContext {
+  /** From the start of the thread down to the post's parent. */
+  readonly ancestors: readonly BackendEntry[];
+  /** Each reply is followed by its own replies. */
+  readonly descendants: readonly BackendEntry[];
+}
+
 export interface MastodonBackend {
   /** Actor profile + live counts (followers/following/statuses). */
   account(): Promise<BackendAccount>;
@@ -129,11 +172,36 @@ export interface MastodonBackend {
    * backing `GET /api/v1/accounts/:id/statuses` for the owner account.
    * Optional: absent backends degrade that route to a valid-but-empty page.
    */
-  ownStatuses?(query: BackendPageQuery): Promise<BackendPage<BackendEntry>>;
+  ownStatuses?(
+    query: BackendPageQuery,
+    filter?: BackendStatusFilter,
+  ): Promise<BackendPage<BackendEntry>>;
+  /**
+   * Newest-first page of the posts by one remote actor that the backend holds
+   * locally, backing `GET /api/v1/accounts/:id/statuses` for a remote account.
+   * Never a remote fetch. Optional: absent backends answer an empty page.
+   */
+  accountStatuses?(
+    actor: string,
+    query: BackendPageQuery,
+    filter?: BackendStatusFilter,
+  ): Promise<BackendPage<BackendEntry>>;
+  /**
+   * The owner's relationship with each of `actors`, in the same order.
+   * Optional: without it `GET /api/v1/accounts/relationships` answers `[]`.
+   */
+  relationships?(
+    actors: readonly string[],
+  ): Promise<readonly BackendRelationship[]>;
   /** Newest-first page of notification entries. */
   notifications(query: BackendPageQuery): Promise<BackendPage<BackendEntry>>;
   /** Single stored entry by snowflake id. */
   entry(id: string): Promise<BackendEntry | null>;
+  /**
+   * The held posts around one stored entry, or null for an unknown id.
+   * Optional: without it a known status answers an empty context.
+   */
+  context?(id: string): Promise<BackendContext | null>;
   /** Cached remote actor profile, or null when it has not resolved yet. */
   actorProfile?(actor: string): Promise<BackendActorProfile | null>;
   /**

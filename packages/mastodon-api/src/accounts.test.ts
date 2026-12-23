@@ -232,12 +232,90 @@ describe("GET /api/v1/accounts/:id/statuses", () => {
     expect(await res.json()).toEqual([]);
   });
 
-  it("returns [] for a remote account id (no enumeration of remote statuses)", async () => {
+  it("answers no pinned posts, not every post", async () => {
     const token = await obtainAccessToken();
-    const id = encodeRemoteAccountId("https://remote.example/users/alice");
-    const res = await api()(get(`/api/v1/accounts/${id}/statuses`, token));
+    const res = await api({
+      ...testConfig,
+      backend: backendWithOwnStatuses([ownEntry]),
+    })(get("/api/v1/accounts/1/statuses?pinned=true", token));
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual([]);
+  });
+
+  describe("for a remote account", () => {
+    const alice = "https://remote.example/users/alice";
+    const path = `/api/v1/accounts/${encodeRemoteAccountId(alice)}/statuses`;
+    const aliceEntry = {
+      id: encodeSnowflake(1_753_000_000_000, 7, 0),
+      receivedAt: 1_753_000_000_000,
+      objectType: "Note",
+      relayedBy: null,
+      source: 0 as const,
+      activity: {
+        type: "Create",
+        actor: alice,
+        object: { type: "Note", content: "<p>from alice</p>" },
+      },
+    };
+
+    it("returns the posts that the backend holds, with a Link header", async () => {
+      const token = await obtainAccessToken();
+      const calls: unknown[] = [];
+      const res = await api({
+        ...testConfig,
+        backend: {
+          ...backendWithOwnStatuses([ownEntry]),
+          accountStatuses: async (...args) => {
+            calls.push(args);
+            return { entries: [aliceEntry] };
+          },
+        },
+      })(
+        get(
+          `${path}?only_media=false&exclude_replies=true&exclude_reblogs=1`,
+          token,
+        ),
+      );
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as {
+        content: string;
+        account: { acct: string };
+      }[];
+      expect(body.map((status) => status.content)).toEqual([
+        "<p>from alice</p>",
+      ]);
+      expect(body[0]?.account.acct).toBe("alice@remote.example");
+      expect(res.headers.get("link")).toContain('rel="next"');
+      expect(calls).toEqual([
+        [
+          alice,
+          expect.objectContaining({ limit: 20 }),
+          { excludeReplies: true, excludeReblogs: true, onlyMedia: false },
+        ],
+      ]);
+    });
+
+    it("returns [] when the backend holds none or lacks accountStatuses", async () => {
+      const token = await obtainAccessToken();
+      const res = await api({
+        ...testConfig,
+        backend: backendWithOwnStatuses([ownEntry]),
+      })(get(path, token));
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual([]);
+    });
+
+    it("refuses an app-level token: held posts can be private", async () => {
+      const token = await obtainAccessToken("client_credentials");
+      const res = await api({
+        ...testConfig,
+        backend: {
+          ...backendWithOwnStatuses([]),
+          accountStatuses: async () => ({ entries: [aliceEntry] }),
+        },
+      })(get(path, token));
+      expect(res.status).toBe(422);
+    });
   });
 
   it("404s an undecodable account id", async () => {
@@ -263,13 +341,65 @@ describe("profile companion endpoints are valid-but-empty", () => {
       expect(res.status).toBe(401);
     });
   }
+});
 
-  it("returns [] for /api/v1/accounts/relationships (not a 404 account id)", async () => {
+describe("GET /api/v1/accounts/relationships", () => {
+  beforeEach(resetDb);
+
+  const alice = "https://remote.example/users/alice";
+  const bob = "https://remote.example/users/bob";
+  const path = `/api/v1/accounts/relationships?id[]=${encodeRemoteAccountId(alice)}&id[]=nonsense&id[]=${encodeRemoteAccountId(bob)}`;
+  const withBackend: MastodonApiConfig = {
+    ...testConfig,
+    backend: {
+      account: async () => ({
+        counts: { followers: 0, following: 0, statuses: 0 },
+      }),
+      timeline: async () => ({ entries: [] }),
+      notifications: async () => ({ entries: [] }),
+      entry: async () => null,
+      relationships: async (actors) =>
+        actors.map((actor) => ({
+          actor,
+          following: actor === alice,
+          requested: actor === bob,
+          followedBy: actor === alice,
+          requestedBy: false,
+          blocking: false,
+        })),
+    },
+  };
+
+  it("returns one Relationship for each account id it can decode", async () => {
     const token = await obtainAccessToken();
-    const res = await api()(
-      get("/api/v1/accounts/relationships?id[]=1", token),
-    );
+    const res = await api(withBackend)(get(path, token));
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject([
+      {
+        id: encodeRemoteAccountId(alice),
+        following: true,
+        followed_by: true,
+        requested: false,
+      },
+      {
+        id: encodeRemoteAccountId(bob),
+        following: false,
+        followed_by: false,
+        requested: true,
+      },
+    ]);
+  });
+
+  it("returns [] without a backend (not a 404 account id)", async () => {
+    const token = await obtainAccessToken();
+    const res = await api()(get(path, token));
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual([]);
+  });
+
+  it("401s without a token and 422s for an app-level token", async () => {
+    expect((await api(withBackend)(get(path))).status).toBe(401);
+    const token = await obtainAccessToken("client_credentials");
+    expect((await api(withBackend)(get(path, token))).status).toBe(422);
   });
 });

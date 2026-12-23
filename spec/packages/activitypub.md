@@ -564,6 +564,11 @@ separate package (`@dwk/mastodon-api`); this package's additive part is a
 `createSolidPodWebdav` composes `@dwk/webdav`. Federation behavior is
 unchanged.
 
+For the profiles that API shows, the actor's alarm also reads the `totalItems`
+of a remote actor's `followers`, `following` and `outbox` collections (same
+origin as the actor only, never their pages), at most every 6 hours per actor
+and for 5 actors per alarm run.
+
 ## Multi-platform interop (design)
 
 v1 interop targets Mastodon. The approved design for interoperating with
