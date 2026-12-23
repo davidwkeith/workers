@@ -163,10 +163,11 @@ jobs:
       # callback URL. Unless the operator supplied peer_url themselves,
       # auto-provision a Cloudflare Quick Tunnel (no account needed —
       # Cloudflare is already this project's deploy target) forwarding to the
-      # peer's port on this runner. Failure to come up is non-fatal: the
-      # callback cases then report `skipped` loudly, and `webfinger` still
-      # runs. Not gated on target_url: the schedule and a bare dispatch fall
-      # back to the deployed actor, and still need the callback cases.
+      # peer's port on this runner. If it does not come up, `webfinger` still
+      # runs and the callback cases report `skipped`, then the "Require the
+      # Quick Tunnel" step below fails the job (#643). Not gated on
+      # target_url: the schedule and a bare dispatch fall back to the deployed
+      # actor, and still need the callback cases.
       - name: Provision Quick Tunnel (ActivityPub)
         id: tunnel
         if: >-
@@ -181,12 +182,17 @@ jobs:
             > /tmp/cloudflared.log 2>&1 &
           url=""
           for _ in $(seq 1 30); do
-            url=$(grep -oE 'https://[a-z0-9-]+\.trycloudflare\.com' /tmp/cloudflared.log | head -1 || true)
+            # One or more labels: Cloudflare also assigns names such as
+            # <name>.z1.trycloudflare.com (#643). api.trycloudflare.com is the
+            # endpoint cloudflared asks for a tunnel, and it logs that URL when
+            # the request fails; it is never the tunnel.
+            url=$(grep -oE 'https://([a-z0-9-]+\.)+trycloudflare\.com' /tmp/cloudflared.log |
+              grep -vxF 'https://api.trycloudflare.com' | head -1 || true)
             [ -n "$url" ] && break
             sleep 2
           done
           if [ -z "$url" ]; then
-            echo "::warning::Quick Tunnel did not come up; callback cases will be skipped."
+            echo "::warning::Quick Tunnel did not come up; callback cases will be skipped and the job will fail."
             cat /tmp/cloudflared.log || true
           else
             echo "peer_url=$url" >> "$GITHUB_OUTPUT"
@@ -290,7 +296,8 @@ jobs:
           # Publicly reachable callback URL for the ephemeral Fedify peer
           # (issue #246): the operator's peer_url override when given, else
           # the Quick Tunnel provisioned above (empty when neither — the
-          # callback cases then report `skipped`, never silently dropped).
+          # callback cases then report `skipped`, and the next step fails the
+          # job).
           FEDIFY_PEER_URL: ${{ inputs.peer_url || steps.tunnel.outputs.peer_url }}
           # Owner publish channel for the fanout/announce-unwrap cases
           # (fediverse interop #273): the deployed target's outbox URL plus
@@ -309,6 +316,17 @@ jobs:
           node scripts/conformance/run-suite.mjs "$STANDARD" \
             --target "$TARGET_URL" \
             --target-id "$TARGET_ID"
+      # Without a peer URL only `webfinger` ran. That is not a passing
+      # federation check, so do not let the job go green (#643). Runs after
+      # the suite so its results are still in the log.
+      - name: Require the Quick Tunnel (ActivityPub)
+        if: >-
+          matrix.standard == 'activitypub' &&
+          inputs.peer_url == '' &&
+          steps.tunnel.outputs.peer_url == ''
+        run: |
+          echo "::error::No Quick Tunnel, so the ActivityPub callback cases were skipped. Run the workflow again, or pass peer_url."
+          exit 1
       - name: Revoke WebDAV app password
         if: always() && steps.davcred.outputs.id != ''
         env:
