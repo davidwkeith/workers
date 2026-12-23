@@ -134,6 +134,19 @@ describe("buildActorDocument", () => {
     });
   });
 
+  it("federates the header image as the actor image, omitted when unset", () => {
+    const doc = buildActorDocument(
+      IRIS,
+      { username: "bob", image: "https://img/header.png" },
+      "PEM",
+    );
+    expect(doc.image).toEqual({ type: "Image", url: "https://img/header.png" });
+    expect(doc.icon).toBeUndefined();
+    expect(
+      buildActorDocument(IRIS, { username: "bob" }, "PEM"),
+    ).not.toHaveProperty("image");
+  });
+
   it("federates profile fields as PropertyValue attachments, URLs as rel=me links", () => {
     const doc = buildActorDocument(
       IRIS,
@@ -152,18 +165,24 @@ describe("buildActorDocument", () => {
         type: "PropertyValue",
         name: "Website",
         value:
-          '<a href="https://dwk.io/" rel="me nofollow noopener" target="_blank">dwk.io</a>',
+          '<a href="https://dwk.io/" rel="me nofollow noopener" target="_blank"><span class="invisible">https://</span>dwk.io<span class="invisible">/</span></a>',
       },
       {
         type: "PropertyValue",
         name: "Blog",
         value:
-          '<a href="https://pulletsforever.com/archive" rel="me nofollow noopener" target="_blank">pulletsforever.com/archive</a>',
+          '<a href="https://pulletsforever.com/archive" rel="me nofollow noopener" target="_blank"><span class="invisible">https://</span>pulletsforever.com/archive</a>',
       },
       { type: "PropertyValue", name: "Pronouns", value: "he/&lt;him&gt;" },
     ]);
-    // Names and values are trimmed; a URL's query and fragment stay in the
-    // href but not the label; http: links too; any other scheme is text.
+    // Mastodon skips verification unless a link's text content is its href.
+    for (const { value } of doc.attachment as { value: string }[]) {
+      const href = /href="([^"]*)"/.exec(value)?.[1];
+      const text = [...value.matchAll(/>([^<]*)/g)].map((m) => m[1]).join("");
+      if (href) expect(text).toBe(href);
+    }
+    // Names and values are trimmed; a URL's query and fragment are in the text
+    // but not shown; http: links too; any other scheme is text.
     expect(
       buildActorDocument(
         IRIS,
@@ -182,7 +201,7 @@ describe("buildActorDocument", () => {
         type: "PropertyValue",
         name: "Site",
         value:
-          '<a href="http://example.com/a?b=1#c" rel="me nofollow noopener" target="_blank">example.com/a</a>',
+          '<a href="http://example.com/a?b=1#c" rel="me nofollow noopener" target="_blank"><span class="invisible">http://</span>example.com/a<span class="invisible">?b=1#c</span></a>',
       },
       { type: "PropertyValue", name: "Mail", value: "mailto:bob@example.com" },
       {

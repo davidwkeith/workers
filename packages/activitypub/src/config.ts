@@ -571,6 +571,22 @@ export function resolveConfig(config: ActivityPubConfig): ResolvedConfig {
   if (!URL.canParse(url)) {
     throw new Error("@dwk/activitypub: `actor.url` must be an absolute URL");
   }
+  // Header image: peers fetch it to cache their own copy, so a relative or
+  // non-web URL, or one that would publish credentials, fails loudly here.
+  const image = config.actor.image;
+  if (image !== undefined) {
+    const parsed = URL.canParse(image) ? new URL(image) : undefined;
+    if (parsed?.protocol !== "http:" && parsed?.protocol !== "https:") {
+      throw new Error(
+        "@dwk/activitypub: `actor.image` must be an absolute http(s) URL",
+      );
+    }
+    if (parsed.username !== "" || parsed.password !== "") {
+      throw new Error(
+        "@dwk/activitypub: `actor.image` must not carry credentials",
+      );
+    }
+  }
   // alsoKnownAs (#534): a Mastodon Move target's aliases are followed
   // verbatim by every peer resolving the migration, so a malformed one fails
   // loudly here rather than shipping a broken alias to the fediverse.
