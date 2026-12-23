@@ -566,11 +566,14 @@ export function resolveConfig(config: ActivityPubConfig): ResolvedConfig {
   // Profile page: one actor per baseUrl, so its home page is the profile
   // unless the owner points elsewhere. Peers follow this link verbatim, so a
   // relative or malformed override fails loudly here rather than shipping a
-  // broken "open profile" link to every peer.
-  const url = config.actor.url ?? `${baseUrl}/`;
-  if (!URL.canParse(url)) {
+  // broken "open profile" link to every peer. Serialized through `URL`, so a
+  // bare origin gets its `/`: Mastodon compares a page's `rel="me"` links with
+  // this value as text, and the form without the slash is a different string.
+  const profileUrl = config.actor.url ?? `${baseUrl}/`;
+  if (!URL.canParse(profileUrl)) {
     throw new Error("@dwk/activitypub: `actor.url` must be an absolute URL");
   }
+  const url = new URL(profileUrl).href;
   // Header image: peers fetch it to cache their own copy, so a relative or
   // non-web URL, or one that would publish credentials, fails loudly here.
   const image = config.actor.image;

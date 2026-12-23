@@ -45,7 +45,8 @@ large media; bodies **MUST** stream and **MUST NOT** be buffered in the DO.
   peer's "open original profile" action lands on a web page rather than on the
   AS2 JSON at the actor `id`. Defaults to the `baseUrl` root (one actor per
   `baseUrl`, so the site's home page is the profile); overridable via
-  `actor.url`.
+  `actor.url`. The value is serialized per the URL Standard, so a bare origin
+  is emitted with its `/`; a path keeps its trailing slash, or lack of one.
 - Every outbox activity and the object its `Create` carries **dereference at
   their IRIs** (`<outbox>/<id>` and `<outbox>/<id>/object`, AP §3.1), served
   as AS2 without blind addressing. Restricted (blind-only) rows answer `404`;

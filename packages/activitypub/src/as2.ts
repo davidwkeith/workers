@@ -174,6 +174,7 @@ export interface ActorProfile {
    * `id` (which is this JSON document). Defaults to the `baseUrl` root: v1
    * serves one actor per `baseUrl`, so the site's home page *is* the profile.
    * Set it when the profile lives elsewhere, e.g. `https://example.com/about`.
+   * A bare origin (`https://example.com`) is emitted with its `/`.
    */
   readonly url?: string;
   /** Whether follows require manual approval. Defaults to `false` (auto-accept). */

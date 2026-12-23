@@ -101,6 +101,19 @@ describe("resolveConfig defaults and derivation", () => {
     expect(override.url).toBe("https://example.com/about");
   });
 
+  it("serializes actor.url, so a bare origin gets its slash and a path keeps its form", () => {
+    const urlFor = (url: string) =>
+      resolveConfig({ ...VALID, actor: { ...VALID.actor, url } }).url;
+    expect(urlFor("https://example.com")).toBe("https://example.com/");
+    expect(urlFor("https://example.com/")).toBe("https://example.com/");
+    expect(urlFor("https://example.com/about")).toBe(
+      "https://example.com/about",
+    );
+    expect(urlFor("https://example.com/about/")).toBe(
+      "https://example.com/about/",
+    );
+  });
+
   it("throws when actor.url is not an absolute URL", () => {
     // A relative path would federate as a broken "open profile" link on
     // every peer — fail at startup like the other config checks instead.
