@@ -563,6 +563,10 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
          ON inbox (${INBOX_ACTOR}, received_at, seq)`,
     );
     this.#sql.exec(
+      `CREATE INDEX IF NOT EXISTS idx_inbox_relayed_by_received_at
+         ON inbox (relayed_by, received_at, seq) WHERE relayed_by IS NOT NULL`,
+    );
+    this.#sql.exec(
       `CREATE INDEX IF NOT EXISTS idx_outbox_delete_object
          ON outbox (json_extract(json, '$.object'))
          WHERE json_extract(json, '$.type') = 'Delete'`,
@@ -3278,7 +3282,12 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     // `author=<iri>` restricts a timeline read to one remote actor's rows
     // (`accounts/:id/statuses` for a remote account); the outbox is skipped.
     const author = kind === "timeline" ? url.searchParams.get("author") : null;
-    const passesFilter = clientStatusFilter(url.searchParams);
+    const passesFilter = clientStatusFilter(
+      url.searchParams,
+      (activity) =>
+        this.#clientResolved(activity as unknown as JsonValue).replyTo
+          ?.authorIri ?? null,
+    );
 
     const oldestFirst = minReceivedAt !== null;
     /**
@@ -3334,13 +3343,13 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     );
     // In SQL, not in the classify loop, so that one actor's few posts are found
     // however many other rows there are (the loop stops at MAX_SCAN_BATCHES).
-    // A relayed row counts only once its origin confirmed it, since here it
-    // shows as the actor's own post, not as the relaying group's.
+    // A relayed row shows as its author's own post, and on the relaying group's
+    // profile as a boost. It counts only once its origin confirmed it.
     const where = author
-      ? `${boundWhere} AND ${INBOX_ACTOR} = ?
+      ? `${boundWhere} AND (${INBOX_ACTOR} = ? OR relayed_by = ?)
            AND (verify_state IS NULL OR verify_state = 'verified')`
       : boundWhere;
-    const params = author ? [...boundParams, author] : boundParams;
+    const params = author ? [...boundParams, author, author] : boundParams;
 
     const order = oldestFirst ? "ASC" : "DESC";
     const matches: {
@@ -3419,7 +3428,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         const wanted = author
           ? // On a profile, a reply to the owner and a boost are posts too.
             // A boost of a post that is not held has nothing to show.
-            passesFilter(activity) &&
+            passesFilter(activity, row.relayed_by === author) &&
             (classification === "timeline" ||
               classification === "mention" ||
               (activity.type === "Announce" &&
@@ -3435,7 +3444,8 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
             seq: row.seq,
             receivedAt: row.received_at,
             activity: activity as unknown as JsonValue,
-            relayedBy: author ? null : row.relayed_by,
+            relayedBy:
+              author && row.relayed_by !== author ? null : row.relayed_by,
           });
           if (matches.length >= limit) break;
         }
@@ -5496,22 +5506,31 @@ function profileFields(
 
 /**
  * The `accounts/:id/statuses` filters (`exclude_replies`, `exclude_reblogs`,
- * `only_media`) as a predicate over a stored activity. As in Mastodon, a reply
- * to the author's own post is not a reply here, so threads stay whole; it is
- * recognized by an `inReplyTo` under the actor's own IRI.
+ * `only_media`) as a predicate over a stored activity; `isBoost` marks a row
+ * that a group relayed. As in Mastodon, a reply to the author's own post is not
+ * a reply here, so threads stay whole. It is recognized by an `inReplyTo` under
+ * the actor's own IRI (Mastodon), or by the author of the held parent, since
+ * other servers keep posts under another path (`/notes/...`, `/objects/...`).
  */
 function clientStatusFilter(
   params: URLSearchParams,
-): (activity: ActivityObject) => boolean {
+  heldParentAuthor: (activity: ActivityObject) => string | null,
+): (activity: ActivityObject, isBoost?: boolean) => boolean {
   const excludeReplies = params.get("exclude_replies") === "1";
   const excludeReblogs = params.get("exclude_reblogs") === "1";
   const onlyMedia = params.get("only_media") === "1";
-  return (activity) => {
-    if (activity.type === "Announce") return !excludeReblogs && !onlyMedia;
+  return (activity, isBoost = false) => {
+    if (isBoost || activity.type === "Announce") {
+      return !excludeReblogs && !onlyMedia;
+    }
     const object = (activity.object ?? {}) as Record<string, JsonValue>;
     if (excludeReplies && object.inReplyTo) {
-      const target = objectId(object.inReplyTo);
-      if (!target?.startsWith(`${actorIri(activity.actor)}/`)) return false;
+      const author = actorIri(activity.actor);
+      const isSelfReply =
+        !!author &&
+        (objectId(object.inReplyTo)?.startsWith(`${author}/`) ||
+          heldParentAuthor(activity) === author);
+      if (!isSelfReply) return false;
     }
     if (!onlyMedia) return true;
     const attachments = Array.isArray(object.attachment)

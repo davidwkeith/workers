@@ -200,10 +200,11 @@ live site: Ice Cubes shows an endless spinner in place of the follow button
 when the account it asked for is not in the answer.
 
 `accounts/:id/statuses` applies `exclude_replies` (a reply to the author's own
-post stays, as in Mastodon), `exclude_reblogs` and `only_media` before paging.
+post stays, as in Mastodon, when its parent is held or under the actor's IRI), `exclude_reblogs` and `only_media` before paging.
 `pinned=true` answers `[]`, because pinned posts are not tracked. A remote
 account's page leaves out a boost whose post is not held, and a group-relayed
-post until its origin confirmed it.
+post until its origin confirmed it. On the group's own page, such a post is a
+boost by the group.
 
 List endpoints (`timelines/home`, `notifications`,
 `accounts/:id/statuses`) accept `limit`, `max_id`, `since_id`, `min_id`

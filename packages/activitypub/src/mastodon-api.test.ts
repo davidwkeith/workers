@@ -875,6 +875,31 @@ describe("buildMastodonBackend", () => {
         expect(await ids({ onlyMedia: true })).toEqual(["photo"]);
       });
 
+      it("keeps a thread whose ids are not under the author's IRI", async () => {
+        const config = freshConfig();
+        const backend = buildMastodonBackend({ config, actor: testEnv.ACTOR });
+        const notes = "https://remote.example/notes";
+        await seedActivity(config, by("a", { id: `${notes}/a` }));
+        await seedActivity(
+          config,
+          by("b", { id: `${notes}/b`, inReplyTo: `${notes}/a` }),
+        );
+        await seedActivity(
+          config,
+          by("c", { id: `${notes}/c`, inReplyTo: `${notes}/not-held` }),
+        );
+        const page = await backend.accountStatuses?.(
+          BOB,
+          { limit: 20 },
+          { excludeReplies: true },
+        );
+        expect(
+          page?.entries.map(
+            (entry) => (entry.activity["object"] as { id: string }).id,
+          ),
+        ).toEqual([`${notes}/b`, `${notes}/a`]);
+      });
+
       it("pages with a cursor", async () => {
         const { backend } = await seeded();
         const first = await backend.accountStatuses?.(BOB, { limit: 3 });
@@ -898,8 +923,15 @@ describe("buildMastodonBackend", () => {
           });
         await setState("pending");
         expect(await ids()).not.toContain("photo");
+        const group = "https://group.example/g";
+        expect(await ids({}, group)).toEqual([]);
         await setState("verified");
         expect(await ids()).toContain("photo");
+        // On the group's own profile it is a boost by the group.
+        const backend = buildMastodonBackend({ config, actor: testEnv.ACTOR });
+        const page = await backend.accountStatuses?.(group, { limit: 20 });
+        expect(page?.entries.map((entry) => entry.relayedBy)).toEqual([group]);
+        expect(await ids({ excludeReblogs: true }, group)).toEqual([]);
       });
     });
   });
