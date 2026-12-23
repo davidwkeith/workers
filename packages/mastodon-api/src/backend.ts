@@ -154,6 +154,14 @@ export interface BackendFollowRequest {
   readonly addedAt: number;
 }
 
+/** The locally held posts around one post in its thread. */
+export interface BackendContext {
+  /** From the start of the thread down to the post's parent. */
+  readonly ancestors: readonly BackendEntry[];
+  /** Each reply is followed by its own replies. */
+  readonly descendants: readonly BackendEntry[];
+}
+
 export interface MastodonBackend {
   /** Actor profile + live counts (followers/following/statuses). */
   account(): Promise<BackendAccount>;
@@ -189,6 +197,11 @@ export interface MastodonBackend {
   notifications(query: BackendPageQuery): Promise<BackendPage<BackendEntry>>;
   /** Single stored entry by snowflake id. */
   entry(id: string): Promise<BackendEntry | null>;
+  /**
+   * The held posts around one stored entry, or null for an unknown id.
+   * Optional: without it a known status answers an empty context.
+   */
+  context?(id: string): Promise<BackendContext | null>;
   /** Cached remote actor profile, or null when it has not resolved yet. */
   actorProfile?(actor: string): Promise<BackendActorProfile | null>;
   /**

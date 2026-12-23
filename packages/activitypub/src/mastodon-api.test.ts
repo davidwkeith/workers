@@ -1852,6 +1852,126 @@ describe("buildMastodonBackend", () => {
     });
   });
 
+  describe("context()", () => {
+    const post = (name: string, parent?: string, extra = {}) => {
+      const user = `https://${name}.example/users/${name}`;
+      return {
+        "@context": "https://www.w3.org/ns/activitystreams",
+        id: `${user}/activities/${crypto.randomUUID()}`,
+        type: "Create",
+        actor: user,
+        object: {
+          id: `${user}/posts/1`,
+          type: "Note",
+          content: name,
+          ...(parent
+            ? { inReplyTo: `https://${parent}.example/users/${parent}/posts/1` }
+            : {}),
+        },
+        ...extra,
+      };
+    };
+
+    async function contextOf(
+      config: ResolvedConfig,
+      name: string,
+    ): Promise<{ ancestors: unknown[]; descendants: unknown[] } | null> {
+      const backend = buildMastodonBackend({ config, actor: testEnv.ACTOR });
+      const page = await backend.accountStatuses?.(
+        `https://${name}.example/users/${name}`,
+        { limit: 1 },
+      );
+      const context = await backend.context?.(page!.entries[0]!.id);
+      const content = (entry: { activity: Record<string, unknown> }) =>
+        (entry.activity["object"] as { content?: unknown }).content;
+      return context
+        ? {
+            ancestors: context.ancestors.map(content),
+            descendants: context.descendants.map(content),
+          }
+        : null;
+    }
+
+    it("returns the thread above and below, with each reply's own replies after it", async () => {
+      const config = freshConfig();
+      await seedActivity(config, post("b", "a")); // `a` is not held
+      await seedActivity(config, post("c", "b"));
+      await seedActivity(config, post("d", "c"));
+      await seedActivity(config, post("e", "c"));
+      await seedActivity(config, post("f", "d"));
+      await seedActivity(config, post("other"));
+      expect(await contextOf(config, "c")).toEqual({
+        ancestors: ["b"],
+        descendants: ["d", "f", "e"],
+      });
+      expect(await contextOf(config, "other")).toEqual({
+        ancestors: [],
+        descendants: [],
+      });
+    });
+
+    it("includes the owner's own reply", async () => {
+      const config = freshConfig();
+      await seedActivity(config, post("b"));
+      const stub = testEnv.ACTOR.get(testEnv.ACTOR.idFromName(config.iris.id));
+      await runInDurableObject(stub, async (_instance, state) => {
+        state.storage.sql.exec(
+          `INSERT INTO outbox (id, json, published_at) VALUES (?, ?, ?)`,
+          `${config.iris.id}/outbox/1`,
+          JSON.stringify({
+            type: "Create",
+            actor: config.iris.id,
+            object: {
+              id: `${config.iris.id}/posts/1`,
+              type: "Note",
+              content: "mine",
+              inReplyTo: "https://b.example/users/b/posts/1",
+            },
+          }),
+          Date.now(),
+        );
+      });
+      expect(await contextOf(config, "b")).toEqual({
+        ancestors: [],
+        descendants: ["mine"],
+      });
+    });
+
+    it("shows an edited reply once, with its newest text", async () => {
+      const config = freshConfig();
+      await seedActivity(config, post("b"));
+      const reply = post("c", "b");
+      await seedActivity(config, reply);
+      await seedActivity(config, {
+        ...reply,
+        id: `${reply.id}-edit`,
+        type: "Update",
+        object: { ...reply.object, content: "edited" },
+      });
+      expect(await contextOf(config, "b")).toEqual({
+        ancestors: [],
+        descendants: ["edited"],
+      });
+    });
+
+    it("ends for a thread that is a loop", async () => {
+      const config = freshConfig();
+      await seedActivity(config, post("b", "c"));
+      await seedActivity(config, post("c", "b"));
+      expect(await contextOf(config, "b")).toEqual({
+        ancestors: ["c"],
+        descendants: [],
+      });
+    });
+
+    it("returns null for an id that no row has", async () => {
+      const config = freshConfig();
+      const backend = buildMastodonBackend({ config, actor: testEnv.ACTOR });
+      expect(await backend.context?.(encodeSnowflake(1, 1))).toBeNull();
+      expect(await backend.context?.("nonsense")).toBeNull();
+    });
+  });
+
   it("entry() returns null for an unparseable id", async () => {
     const config = freshConfig();
     const backend = buildMastodonBackend({ config, actor: testEnv.ACTOR });

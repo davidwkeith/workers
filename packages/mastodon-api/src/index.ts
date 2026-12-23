@@ -36,6 +36,7 @@ export type {
   BackendPageQuery,
   BackendEntry,
   BackendActorProfile,
+  BackendContext,
   BackendRelationship,
   BackendStatusFilter,
   BackendPublishInput,

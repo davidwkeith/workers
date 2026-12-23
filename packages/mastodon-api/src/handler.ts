@@ -23,7 +23,7 @@ import { handleInstanceV1, handleInstanceV2 } from "./instance.js";
 import { handleGetMarkers, handleSaveMarkers } from "./markers.js";
 import { handleNotifications } from "./notifications.js";
 import { handleAuthorize, handleRevoke, handleToken } from "./oauth-flow.js";
-import { handleGetStatus } from "./statuses.js";
+import { handleGetStatus, handleGetStatusContext } from "./statuses.js";
 import { handleCreateStatus } from "./statuses-write.js";
 import { stubRouteEntries } from "./stubs.js";
 import { handleHomeTimeline } from "./timelines.js";
@@ -70,6 +70,11 @@ const DYNAMIC_ROUTES: readonly [string, RegExp, DynamicRouteHandler][] = [
     "GET",
     /^\/api\/v1\/statuses\/([^/]+)$/,
     (ctx, id) => handleGetStatus(ctx, id),
+  ],
+  [
+    "GET",
+    /^\/api\/v1\/statuses\/([^/]+)\/context$/,
+    (ctx, id) => handleGetStatusContext(ctx, id),
   ],
   [
     "GET",

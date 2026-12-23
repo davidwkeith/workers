@@ -175,6 +175,9 @@ const ACTOR_COUNTS_BATCH = 5;
 /** SQL for an inbox row's actor IRI, bare or embedded (indexed). */
 const INBOX_ACTOR =
   "COALESCE(json_extract(json, '$.actor.id'), json_extract(json, '$.actor'))";
+/** Most posts above and below one post in its thread (Mastodon: 40 and 60). */
+const MAX_CONTEXT_ANCESTORS = 40;
+const MAX_CONTEXT_DESCENDANTS = 60;
 /** Most profile fields shown for a remote actor. */
 const MAX_PROFILE_FIELDS = 16;
 /**
@@ -548,6 +551,12 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       `CREATE INDEX IF NOT EXISTS idx_inbox_object_id
          ON inbox (json_extract(json, '$.object.id'))`,
     );
+    // The owner's replies to one post (`statuses/:id/context`); the inbox side
+    // uses `idx_inbox_target_seq`.
+    this.#sql.exec(
+      `CREATE INDEX IF NOT EXISTS idx_outbox_in_reply_to
+         ON outbox (json_extract(json, '$.object.inReplyTo'))`,
+    );
     // One actor's held posts, newest first (`accounts/:id/statuses`).
     this.#sql.exec(
       `CREATE INDEX IF NOT EXISTS idx_inbox_actor_received_at
@@ -739,6 +748,12 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         return text(404, "not found");
       }
       return this.#clientActor(request);
+    }
+    if (path === `${pathOf(iris.id)}/__client/context`) {
+      if (request.headers.get(INTERNAL_HEADERS.internal) !== "1") {
+        return text(404, "not found");
+      }
+      return this.#clientContext(request);
     }
     if (path === `${pathOf(iris.id)}/__client/relationships`) {
       if (request.headers.get(INTERNAL_HEADERS.internal) !== "1") {
@@ -3864,13 +3879,106 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
    * `received_at` alone.
    */
   #clientEntry(request: Request): Response {
-    const url = new URL(request.url);
+    const row = this.#findClientRow(new URL(request.url));
+    if (!row) return json(404, { error: "not found" } as JsonValue);
+    return json(200, this.#renderClientRow(row));
+  }
+
+  /**
+   * `__client/context?received_at=…&seq_low=…&source=…` — the held posts
+   * above and below one post in its thread, for `statuses/:id/context`. The
+   * parts of the thread that are not held are left out, never fetched.
+   */
+  #clientContext(request: Request): Response {
+    const row = this.#findClientRow(new URL(request.url));
+    if (!row) return json(404, { error: "not found" } as JsonValue);
+    const object = (JSON.parse(row.json) as Record<string, JsonValue>).object;
+    const parentOf = (value: JsonValue | null | undefined): string | null =>
+      value && typeof value === "object" && !Array.isArray(value)
+        ? (objectId((value as Record<string, JsonValue>).inReplyTo) ?? null)
+        : null;
+    const iri = objectId(object);
+    // Peers choose every `inReplyTo`, so a thread can be a loop.
+    const seen = new Set<string>(iri ? [iri] : []);
+
+    const ancestors: ClientRow[] = [];
+    let parent = parentOf(object);
+    while (
+      parent &&
+      !seen.has(parent) &&
+      ancestors.length < MAX_CONTEXT_ANCESTORS
+    ) {
+      seen.add(parent);
+      const held = this.#resolveLocalObject(parent);
+      const heldRow = held && this.#clientRowBySeq(held.source, held.seq);
+      if (!heldRow) break;
+      ancestors.unshift(heldRow);
+      parent = parentOf(held.object);
+    }
+
+    // Each reply is followed by its own replies, as in Mastodon.
+    const descendants: ClientRow[] = [];
+    const addReplies = (target: string): void => {
+      for (const reply of this.#repliesTo(target)) {
+        if (descendants.length >= MAX_CONTEXT_DESCENDANTS) return;
+        if (seen.has(reply)) continue;
+        seen.add(reply);
+        // By IRI, so an edited reply shows its newest text, once.
+        const held = this.#resolveLocalObject(reply);
+        const heldRow = held && this.#clientRowBySeq(held.source, held.seq);
+        if (!heldRow) continue;
+        descendants.push(heldRow);
+        addReplies(reply);
+      }
+    };
+    if (iri) addReplies(iri);
+
+    return json(200, {
+      ancestors: ancestors.map((entry) => this.#renderClientRow(entry)),
+      descendants: descendants.map((entry) => this.#renderClientRow(entry)),
+    });
+  }
+
+  /** The IRIs of the held posts that reply to `target`, oldest first. */
+  #repliesTo(target: string): string[] {
+    return this.#sql
+      .exec<{ iri: string | null }>(
+        `SELECT iri FROM (
+           SELECT json_extract(json, '$.object.id') AS iri, received_at AS at
+             FROM inbox
+             WHERE target = ?1
+               AND COALESCE(type, json_extract(json, '$.type')) = 'Create'
+               AND removed_at IS NULL AND verify_state IS NOT 'failed'
+           UNION ALL
+           SELECT json_extract(json, '$.object.id'), published_at FROM outbox
+             WHERE json_extract(json, '$.object.inReplyTo') = ?1
+               AND json_extract(json, '$.type') = 'Create'
+         ) ORDER BY at LIMIT ?2`,
+        target,
+        MAX_CONTEXT_DESCENDANTS,
+      )
+      .toArray()
+      .flatMap((row) => (typeof row.iri === "string" ? [row.iri] : []));
+  }
+
+  #clientRowBySeq(source: 0 | 1, seq: number): ClientRow | null {
+    const row = this.#sql
+      .exec<Omit<ClientRow, "source">>(
+        source === 1
+          ? `SELECT seq, json, published_at AS received_at, NULL AS relayed_by FROM outbox WHERE seq = ?`
+          : `SELECT seq, json, received_at, relayed_by FROM inbox WHERE seq = ?`,
+        seq,
+      )
+      .toArray()[0];
+    return row ? { ...row, source } : null;
+  }
+
+  /** The row that a `received_at`/`seq_low`/`source` cursor names. */
+  #findClientRow(url: URL): ClientRow | null {
     const receivedAt = Number(url.searchParams.get("received_at"));
     const seqLow = url.searchParams.get("seq_low");
     const source = url.searchParams.get("source");
-    if (!Number.isFinite(receivedAt)) {
-      return json(404, { error: "not found" } as JsonValue);
-    }
+    if (!Number.isFinite(receivedAt)) return null;
     const table = source === "1" ? "outbox" : "inbox";
     const timestamp = source === "1" ? "published_at" : "received_at";
     const rows = this.#sql
@@ -3892,15 +4000,19 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       seqLow !== null
         ? (rows.find((r) => r.seq % 32768 === Number(seqLow)) ?? rows[0])
         : rows[0];
-    if (!row) return json(404, { error: "not found" } as JsonValue);
+    return row ? { ...row, source: source === "1" ? 1 : 0 } : null;
+  }
+
+  /** One stored row in the `__client/*` wire shape. */
+  #renderClientRow(row: ClientRow): JsonValue {
     const parsed = JSON.parse(row.json) as JsonValue;
     const resolved = this.#clientResolved(parsed);
-    return json(200, {
+    return {
       seq: row.seq,
       receivedAt: row.received_at,
       activity: parsed,
       relayedBy: row.relayed_by,
-      source: source === "1" ? 1 : 0,
+      source: row.source,
       interactions: this.#clientInteractions(parsed),
       actorProfiles: this.#clientActorProfiles(parsed, row.relayed_by, [
         resolved.boost?.authorIri,
@@ -3908,7 +4020,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         resolved.quote?.authorIri,
       ]),
       ...resolved,
-    } as unknown as JsonValue);
+    } as unknown as JsonValue;
   }
 
   /**
@@ -5331,6 +5443,15 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
 function pathOf(iri: string): string {
   return new URL(iri).pathname;
 }
+
+/** One `inbox` (source 0) or `outbox` (source 1) row for a `__client/*` read. */
+type ClientRow = {
+  seq: number;
+  json: string;
+  received_at: number;
+  relayed_by: string | null;
+  source: 0 | 1;
+};
 
 /** A cached remote actor's fields, as `__client/*` serves them. */
 interface ClientActorProfile {

@@ -121,3 +121,76 @@ describe("GET /api/v1/statuses/:id", () => {
     );
   });
 });
+
+describe("GET /api/v1/statuses/:id/context", () => {
+  const id = encodeSnowflake(1_753_000_000_020, 1);
+  const note = (seq: number, content: string) => ({
+    id: encodeSnowflake(1_753_000_000_020, seq),
+    receivedAt: 1_753_000_000_020,
+    objectType: "Note",
+    relayedBy: null,
+    activity: {
+      type: "Create",
+      actor: "https://remote.example/users/alice",
+      object: { type: "Note", content },
+    },
+  });
+  const backend: MastodonBackend = {
+    account: async () => ({
+      counts: { followers: 0, following: 0, statuses: 0 },
+    }),
+    timeline: async () => ({ entries: [] }),
+    notifications: async () => ({ entries: [] }),
+    entry: async (requested) => (requested === id ? note(1, "post") : null),
+  };
+  const get = async (
+    path: string,
+    config: MastodonBackend,
+    grant?: "client_credentials",
+  ) => {
+    await resetDb();
+    const token = await obtainAccessToken(grant);
+    return api({ ...testConfig, backend: config })(
+      new Request(`https://owner.example/api/v1/statuses/${path}`, {
+        headers: { authorization: `Bearer ${token}` },
+      }),
+    );
+  };
+
+  it("returns the held posts around the status", async () => {
+    const res = await get(`${id}/context`, {
+      ...backend,
+      context: async () => ({
+        ancestors: [note(2, "parent")],
+        descendants: [note(3, "reply"), note(4, "reply to reply")],
+      }),
+    });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({
+      ancestors: [{ content: "parent" }],
+      descendants: [{ content: "reply" }, { content: "reply to reply" }],
+    });
+  });
+
+  it("answers an empty context for a known status when the backend has none", async () => {
+    const res = await get(`${id}/context`, backend);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ ancestors: [], descendants: [] });
+  });
+
+  it("404s an unknown status and 422s an app-level token", async () => {
+    const unknown = encodeSnowflake(1, 1);
+    expect((await get(`${unknown}/context`, backend)).status).toBe(404);
+    expect(
+      (
+        await get(`${unknown}/context`, {
+          ...backend,
+          context: async () => null,
+        })
+      ).status,
+    ).toBe(404);
+    expect(
+      (await get(`${id}/context`, backend, "client_credentials")).status,
+    ).toBe(422);
+  });
+});

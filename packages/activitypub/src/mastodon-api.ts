@@ -17,6 +17,7 @@ import {
   encodeSnowflake,
   type BackendAccount,
   type BackendActorProfile,
+  type BackendContext,
   type BackendEntry,
   type BackendPage,
   type BackendPageQuery,
@@ -295,6 +296,27 @@ export function buildMastodonBackend(options: {
       if (!response.ok) return null;
       const row = (await response.json()) as ClientEntryRow;
       return toBackendEntry(row);
+    },
+
+    async context(id: string): Promise<BackendContext | null> {
+      const decoded = decodeSnowflake(id);
+      if (!decoded) return null;
+      const url = new URL(`${config.iris.id}/__client/context`);
+      url.searchParams.set("received_at", String(decoded.receivedAtMs));
+      url.searchParams.set("seq_low", String(decoded.seqLow));
+      url.searchParams.set("source", String(decoded.source));
+      const response = await stub().fetch(
+        new Request(url.toString(), { headers: internalHeaders() }),
+      );
+      if (!response.ok) return null;
+      const body = (await response.json()) as {
+        ancestors: ClientEntryRow[];
+        descendants: ClientEntryRow[];
+      };
+      return {
+        ancestors: body.ancestors.map(toBackendEntry),
+        descendants: body.descendants.map(toBackendEntry),
+      };
     },
 
     async actorProfile(actorIri: string): Promise<BackendActorProfile | null> {

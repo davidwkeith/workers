@@ -195,6 +195,10 @@ follows about 140 accounts.
    relationships, the counts and join date from the remote server (read in the
    background), and the posts that this server already holds. Fixture-tested;
    not yet seen in the app.
+5. **An opened post closes at once** (found in the server log and the app's
+   source) — Ice Cubes asks for `statuses/:id/context` with each post it
+   opens, and goes back when the answer is `404`. The route did not exist.
+   Fixed: it answers the held posts of the thread. Fixture-tested.
 
 ## Result
 
