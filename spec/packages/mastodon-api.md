@@ -181,16 +181,28 @@ two entry endpoints) rather than erroring.
 | `GET /api/v1/timelines/home` | account token | `MastodonBackend.timeline()` |
 | `GET /api/v1/notifications` | account token | `MastodonBackend.notifications()` |
 | `GET /api/v1/statuses/:id` | account token | `MastodonBackend.entry(id)` |
-| `GET /api/v1/accounts/:id` | account token | owner (config) or reversibly-decoded remote id — no backend call |
-| `GET /api/v1/accounts/:id/statuses` | bearer | owner id → `MastodonBackend.ownStatuses()` (own outbox posts); remote ids → `[]` (no remote status history is stored); undecodable ids → `404` |
+| `GET /api/v1/accounts/:id` | account token | owner (config) or reversibly-decoded remote id + `MastodonBackend.actorProfile()` (cached profile and counts) |
+| `GET /api/v1/accounts/:id/statuses` | bearer; account token for a remote id | owner id → `MastodonBackend.ownStatuses()` (own outbox posts); remote ids → `MastodonBackend.accountStatuses()` (only the posts already held; nothing is fetched); undecodable ids → `404` |
 | `GET /api/v1/accounts/:id/{followers,following,featured_tags}` | bearer | valid-but-empty `[]` (follower/following IRIs are not exposed through the client API) |
-| `GET /api/v1/accounts/relationships` | bearer | valid-but-empty `[]`, registered as an **exact** stub route so the id is never misread by the dynamic `accounts/:id` pattern |
+| `GET /api/v1/accounts/relationships` | account token | `MastodonBackend.relationships()` for each decodable `id[]` (at most 80); an **exact** route so the id is never misread by the dynamic `accounts/:id` pattern |
 
 The `accounts/:id*` additions come from the 2026-07-23 Ice Cubes client-QA
 run (`conformance/mastodon-client-qa.md`): the profile view hard-errors on
 a `404` from `accounts/:id/statuses`, and `accounts/relationships` was
-being swallowed by the dynamic route. Like `accounts/:id`, they require a
-valid bearer but accept an app-level token.
+being swallowed by the dynamic route. They require a valid bearer but accept
+an app-level token, except for what only the owner may see: `relationships`
+and a remote account's held posts (which can be followers-only or direct)
+answer `422` to it.
+
+`accounts/relationships` was `[]` until the 2026-12-23 Ice Cubes run on a
+live site: Ice Cubes shows an endless spinner in place of the follow button
+when the account it asked for is not in the answer.
+
+`accounts/:id/statuses` applies `exclude_replies` (a reply to the author's own
+post stays, as in Mastodon), `exclude_reblogs` and `only_media` before paging.
+`pinned=true` answers `[]`, because pinned posts are not tracked. A remote
+account's page leaves out a boost whose post is not held, and a group-relayed
+post until its origin confirmed it.
 
 List endpoints (`timelines/home`, `notifications`,
 `accounts/:id/statuses`) accept `limit`, `max_id`, `since_id`, `min_id`
@@ -274,10 +286,14 @@ for the full cursor contract (`max_received_at`/`since_received_at`/
   backend call and no outbound fetch (`spec/mastodon-client-api.md`:
   "no enumeration"). `id` is `r_<base64url(actorIri)>` — reversible, so
   `GET /api/v1/accounts/:id` can resolve it back to the IRI and re-derive
-  the same best-effort entity with zero backend calls. `username`/`acct`
-  come from the IRI's last path segment and host; every count is `0`,
-  `discoverable: false`; actor-document hydration (real display name,
-  avatar, bio) is phase 3's actor-profile hydration cache.
+  the same best-effort entity. `username`/`acct` come from the IRI's last path
+  segment and host; `discoverable: false`. The cached actor document
+  (`BackendActorProfile`, phase 3's hydration cache) then gives the display
+  name, avatar, header, bio, `created_at` (AS2 `published`), `locked`, `bot`,
+  `group` and `fields` (`PropertyValue` attachments, sanitized,
+  `verified_at: null`), and the counts are the `totalItems` of the actor's
+  `followers`, `following` and `outbox` collections. What is not known yet is
+  `0` or `1970-01-01`.
 
 ## Read-time HTML sanitization
 

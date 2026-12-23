@@ -36,6 +36,8 @@ export type {
   BackendPageQuery,
   BackendEntry,
   BackendActorProfile,
+  BackendRelationship,
+  BackendStatusFilter,
   BackendPublishInput,
 } from "./backend.js";
 export { mastodonError } from "./errors.js";

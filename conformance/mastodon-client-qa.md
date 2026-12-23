@@ -187,6 +187,14 @@ follows about 140 accounts.
 3. **Posts show the current time** (found the same way) — Mastodon federates
    `published` without milliseconds, and Ice Cubes parses only dates that have
    them. Fixed: `created_at` always has milliseconds, in UTC.
+4. **A followed account's profile shows zeros, "Joined December 31, 1969", no
+   posts, and a spinner that does not end** — `accounts/relationships` was a
+   stub that answered `[]`, and Ice Cubes waits for the relationship before it
+   shows the follow button. The counts and the date were fixed values, and
+   `accounts/:id/statuses` was always empty for a remote account. Fixed: real
+   relationships, the counts and join date from the remote server (read in the
+   background), and the posts that this server already holds. Fixture-tested;
+   not yet seen in the app.
 
 ## Result
 

@@ -9,6 +9,7 @@ import {
   handleAccountCompanionStub,
   handleAccountStatuses,
   handleGetAccount,
+  handleRelationships,
   handleVerifyAccountCredentials,
 } from "./accounts.js";
 import { handleCreateApp, handleVerifyAppCredentials } from "./apps.js";
@@ -43,6 +44,9 @@ const ROUTES: ReadonlyMap<string, RouteHandler> = new Map<string, RouteHandler>(
     ["POST /api/v1/apps", handleCreateApp],
     ["GET /api/v1/apps/verify_credentials", handleVerifyAppCredentials],
     ["GET /api/v1/accounts/verify_credentials", handleVerifyAccountCredentials],
+    // An exact route, so `relationships` is never misread as an account id by
+    // the dynamic `accounts/:id` pattern (a 404 in the 2026-07-23 QA run).
+    ["GET /api/v1/accounts/relationships", handleRelationships],
     ["GET /api/v1/instance", handleInstanceV1],
     ["GET /api/v2/instance", handleInstanceV2],
     ["GET /api/v1/markers", handleGetMarkers],
