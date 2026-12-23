@@ -22,7 +22,8 @@ const BASE = "https://social.example";
 const TOKEN = "owner-token";
 const ALICE = "https://one.example/users/alice";
 const BOB = "https://two.example/users/bob";
-const DAY = 24 * 60 * 60_000;
+const HOUR = 60 * 60_000;
+const DAY = 24 * HOUR;
 
 let publicKeyPem: string;
 let privateKeyPem: string;
@@ -223,6 +224,41 @@ describe("GET <actor>/following/pending", () => {
     ]);
   });
 
+  it("still retries while a newer follow of the same account is queued", async () => {
+    const owner = await makeOwner({ deliveryMaxAttempts: 3 });
+    await owner.follow(ALICE);
+    await owner.runAlarm(503);
+    // The first is due again after 2 minutes, for its third and last try.
+    advance(HOUR);
+    await owner.runAlarm(503);
+    await owner.follow(ALICE);
+    await owner.runAlarm(503);
+    advance(3 * 60_000);
+    await runInDurableObject(owner.stub, async (_instance, state) => {
+      // Keep the newer one waiting, so only the first is tried and dropped.
+      state.storage.sql.exec(
+        `UPDATE delivery SET next_at = ? WHERE attempts = 1`,
+        Date.now() + HOUR,
+      );
+    });
+    await owner.runAlarm(503);
+    const queued = await runInDurableObject(owner.stub, (_instance, state) =>
+      state.storage.sql
+        .exec<{ attempts: number }>(`SELECT attempts FROM delivery`)
+        .toArray(),
+    );
+    expect(queued).toEqual([{ attempts: 1 }]);
+    expect(await owner.list()).toMatchObject([
+      { state: "undelivered", lastStatus: 503, retrying: true },
+    ]);
+
+    advance(2 * HOUR);
+    await owner.runAlarm(202);
+    expect(await owner.list()).toMatchObject([
+      { state: "pending", retrying: false },
+    ]);
+  });
+
   it("shows a server that refuses the delivery as undelivered, with its status", async () => {
     const owner = await makeOwner();
     await owner.follow(ALICE);
@@ -364,6 +400,31 @@ describe("GET <actor>/following/pending", () => {
     expect(await owner.list()).toMatchObject([
       { actor: ALICE, state: "unknown", lastTriedAt: null, retrying: false },
       { actor: BOB, state: "undelivered", lastTriedAt: null, retrying: false },
+    ]);
+
+    // Still queued at the upgrade: one waits for its delivery, and one for its
+    // actor document.
+    await runInDurableObject(owner.stub, async (_instance, state) => {
+      const follow = (object: string) =>
+        JSON.stringify({ type: "Follow", actor: owner.id, object });
+      const later = Date.now() + HOUR;
+      state.storage.sql.exec(
+        `INSERT INTO delivery (inbox, json, attempts, next_at) VALUES (?, ?, 1, ?)`,
+        `${ALICE}/in`,
+        follow(ALICE),
+        later,
+      );
+      state.storage.sql.exec(
+        `INSERT INTO pending_accept (kind, actor, json, attempts, next_at)
+           VALUES ('deliver', ?, ?, 1, ?)`,
+        BOB,
+        follow(BOB),
+        later,
+      );
+    });
+    expect(await owner.list()).toMatchObject([
+      { actor: ALICE, state: "undelivered", retrying: true },
+      { actor: BOB, state: "undelivered", retrying: true },
     ]);
   });
 

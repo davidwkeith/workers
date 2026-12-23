@@ -418,8 +418,10 @@ than a new endpoint, because what the owner is asking for *is* an AS2 activity.
   rejectedAt }`, dates as ISO 8601 strings or `null`. The public `/following`
   and the internal `__following` route still list accepted follows only.
   - `state` is `pending` (delivered with a `2xx`, no answer yet), `undelivered`,
-    `rejected`, or `unknown`. `retrying` is `true` only while an undelivered
-    `Follow` is still queued.
+    `rejected`, or `unknown`. `retrying` is `true` only while a `Follow`
+    to that actor is still queued and none was delivered. It is read from the
+    queues, so it is also correct for two queued `Follow`s to one actor and for
+    one queued before the upgrade.
   - `lastTriedAt`/`lastStatus` describe the last try. `lastStatus` is the
     peer inbox's HTTP status, or `null` when it gave no answer or when the
     actor document could not be read. A delivery that the circuit breaker puts
@@ -431,8 +433,9 @@ than a new endpoint, because what the owner is asking for *is* an AS2 activity.
     after 30 days. A new `Follow`, an `Undo(Follow)` or a `Block` removes it at
     once. A `Reject` from an actor this one does not follow is ignored, so a
     peer cannot add rows.
-  - `unknown` is a row from before the result was stored: it had an inbox, so
-    the `Follow` may have been delivered. With no inbox it reads `undelivered`.
+  - `unknown` is a row from before the result was stored: it has an inbox and
+    nothing is queued for it, so the `Follow` may have been delivered. With no
+    inbox, or while it is still queued, it reads `undelivered`.
   - The Mastodon client API's `requested` flag is `true` for an unaccepted
     follow, except one whose delivery was given up: that one waits for nobody.
 - **Owner report review (#489).** Inbound `Flag` activities (a peer's report

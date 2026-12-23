@@ -75,8 +75,9 @@ Also contributes a read-only `@dwk/mcp` tool (`createActivitypubMcpTools` →
 - **Follows that are not accepted (#646).** `GET <actor>/following/pending`
   shows the owner, behind the same bearer token, which of their follows wait,
   were not delivered or were rejected. `#recordFollowTry` keeps the result of
-  each try on the `following` row, so call it wherever a queued `Follow` is
-  delivered, put off after a try, or dropped. A rejection moves the row to
+  each try on the `following` row, so call it after every try to deliver a
+  queued activity. Whether a `Follow` still retries comes from the queues
+  (`#queuedFollows`), never from the row: two can be queued for one actor. A rejection moves the row to
   `rejected_follow`; never keep it in `following` under another `state`, because
   the other readers of that table take a row to mean that the follow stands.
 - **Profile changes (#644).** The front door reports the profile to the DO's
