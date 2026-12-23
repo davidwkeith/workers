@@ -69,10 +69,19 @@ function advance(ms: number): void {
 type Profile = Partial<ActivityPubConfig["actor"]>;
 
 /** One actor whose profile a test can redeploy with changes. */
-function makeActor() {
+async function makeActor() {
   const username = `pat-${crypto.randomUUID().slice(0, 8)}`;
   const id = `${BASE}/users/${username}`;
   const stub = testEnv.ACTOR.get(testEnv.ACTOR.idFromName(id));
+  // The alarm is recorded, and only `runAlarm` runs it. A delivery is due at
+  // once, so a real alarm could otherwise fire first, fail (tests have no
+  // network), and put the delivery off before the test stubs `fetch`.
+  let alarmAt = Infinity;
+  await runInDurableObject(stub, async (_instance, state) => {
+    vi.spyOn(state.storage, "setAlarm").mockImplementation(async (at) => {
+      alarmAt = Number(at);
+    });
+  });
   const config = (
     profile: Profile = {},
     overrides: Partial<ActivityPubConfig> = {},
@@ -105,9 +114,11 @@ function makeActor() {
       );
     });
 
-  /** Run the alarm; returns what each inbox received. */
+  /** Run the alarm if one is due; returns what each inbox received. */
   const runAlarm = async () => {
     const sent: { inbox: string; activity: Record<string, unknown> }[] = [];
+    if (alarmAt > Date.now()) return sent;
+    alarmAt = Infinity;
     await runInDurableObject(stub, async (instance) => {
       vi.stubGlobal(
         "fetch",
@@ -190,7 +201,7 @@ const FIELDS = [{ name: "Blog", value: "https://blog.example/" }];
 
 describe("a changed profile", () => {
   it("sends one Update with the served actor to each follower's inbox", async () => {
-    const actor = makeActor();
+    const actor = await makeActor();
     await actor.follow("https://one.example/users/alice", ALICE);
     await actor.follow("https://two.example/users/bob", BOB);
     await actor.visit();
@@ -225,7 +236,7 @@ describe("a changed profile", () => {
   });
 
   it("leaves the outbox total unchanged", async () => {
-    const actor = makeActor();
+    const actor = await makeActor();
     await actor.follow("https://one.example/users/alice", ALICE);
     await actor.visit();
     await actor.visit({ fields: FIELDS });
@@ -235,7 +246,7 @@ describe("a changed profile", () => {
   });
 
   it("sends nothing after a restart with no change", async () => {
-    const actor = makeActor();
+    const actor = await makeActor();
     await actor.follow("https://one.example/users/alice", ALICE);
     await actor.visit({ fields: FIELDS });
     await evictDurableObject(actor.stub);
@@ -247,7 +258,7 @@ describe("a changed profile", () => {
   });
 
   it("sends nothing on the first run, when nothing is recorded yet", async () => {
-    const actor = makeActor();
+    const actor = await makeActor();
     // The followers an upgraded site already has.
     await actor.follow("https://one.example/users/alice", ALICE);
     await actor.visit({ fields: FIELDS });
@@ -256,7 +267,7 @@ describe("a changed profile", () => {
   });
 
   it("sends nothing when only the package's own output changed", async () => {
-    const actor = makeActor();
+    const actor = await makeActor();
     await actor.follow("https://one.example/users/alice", ALICE);
     const source = profileSource(actor.config());
     const document = { id: actor.id, followers: `${actor.id}/followers` };
@@ -271,7 +282,7 @@ describe("a changed profile", () => {
   });
 
   it("waits until quick changes settle, then sends only the last", async () => {
-    const actor = makeActor();
+    const actor = await makeActor();
     await actor.follow("https://one.example/users/alice", ALICE);
     await actor.visit();
     await actor.visit({ name: "First" });
@@ -287,7 +298,7 @@ describe("a changed profile", () => {
   });
 
   it("is not postponed by another report of the same change", async () => {
-    const actor = makeActor();
+    const actor = await makeActor();
     await actor.follow("https://one.example/users/alice", ALICE);
     const document = { id: actor.id, followers: `${actor.id}/followers` };
     await actor.report({ action: "compare", source: "old", document });
@@ -299,7 +310,7 @@ describe("a changed profile", () => {
   });
 
   it("sends nothing when the change is undone before it is sent", async () => {
-    const actor = makeActor();
+    const actor = await makeActor();
     await actor.follow("https://one.example/users/alice", ALICE);
     await actor.visit();
     await actor.visit({ name: "Typo" });
@@ -309,7 +320,7 @@ describe("a changed profile", () => {
   });
 
   it("sends one copy to a shared inbox, and none to a pending follower", async () => {
-    const actor = makeActor();
+    const actor = await makeActor();
     const shared = "https://big.example/inbox";
     await actor.follow("https://big.example/users/a", shared);
     await actor.follow("https://big.example/users/b", shared);
@@ -323,7 +334,7 @@ describe("a changed profile", () => {
 
 describe("the owner's own Update of the actor", () => {
   it("sends the served actor now, changed or not, outside the outbox", async () => {
-    const actor = makeActor();
+    const actor = await makeActor();
     await actor.follow("https://one.example/users/alice", ALICE);
     await actor.visit();
     const res = await actor.publish({ type: "Update", object: actor.id });
@@ -339,7 +350,7 @@ describe("the owner's own Update of the actor", () => {
   });
 
   it("ignores an embedded profile that differs from the served one", async () => {
-    const actor = makeActor();
+    const actor = await makeActor();
     await actor.follow("https://one.example/users/alice", ALICE);
     await actor.publish({
       type: "Update",
@@ -350,7 +361,7 @@ describe("the owner's own Update of the actor", () => {
   });
 
   it("replaces a waiting change, so followers get it once", async () => {
-    const actor = makeActor();
+    const actor = await makeActor();
     await actor.follow("https://one.example/users/alice", ALICE);
     await actor.visit();
     await actor.visit({ name: "New" });
@@ -364,7 +375,7 @@ describe("the owner's own Update of the actor", () => {
   });
 
   it("with ?skipDelivery=1 drops a waiting change and sends nothing", async () => {
-    const actor = makeActor();
+    const actor = await makeActor();
     await actor.follow("https://one.example/users/alice", ALICE);
     await actor.visit();
     await actor.visit({ name: "Quiet" });
@@ -378,7 +389,7 @@ describe("the owner's own Update of the actor", () => {
   });
 
   it("needs the publish token", async () => {
-    const actor = makeActor();
+    const actor = await makeActor();
     await actor.follow("https://one.example/users/alice", ALICE);
     const res = await actor.publish(
       { type: "Update", object: actor.id },
@@ -389,7 +400,7 @@ describe("the owner's own Update of the actor", () => {
   });
 
   it("leaves an Update of a post on the ordinary outbox path", async () => {
-    const actor = makeActor();
+    const actor = await makeActor();
     const res = await actor.publish({
       type: "Update",
       object: { id: `${actor.id}/outbox/1/object`, type: "Note" },
@@ -419,7 +430,7 @@ describe("reporting the profile", () => {
   }
 
   it("happens once per isolate, even with a handler per request", async () => {
-    const { id, config } = makeActor();
+    const { id, config } = await makeActor();
     const fake = fakeEnv(() => 204);
     for (let i = 0; i < 3; i++) {
       await createActivityPub(config())(new Request(id), fake.env, ctx);
@@ -431,7 +442,7 @@ describe("reporting the profile", () => {
   });
 
   it("never fails the request, and is tried again after a failure", async () => {
-    const { id, config } = makeActor();
+    const { id, config } = await makeActor();
     let status = 500;
     const fake = fakeEnv(() => status);
     const handler = createActivityPub(config());
@@ -442,7 +453,7 @@ describe("reporting the profile", () => {
   });
 
   it("is refused by the DO without the internal marker", async () => {
-    const actor = makeActor();
+    const actor = await makeActor();
     const res = await actor.report(
       { action: "send", source: "x", document: { id: actor.id } },
       false,
