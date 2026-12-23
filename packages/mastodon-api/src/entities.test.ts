@@ -247,6 +247,113 @@ describe("statusEntity", () => {
     expect(status.reblogs_count).toBe(4);
   });
 
+  // Mastodon federates a post's link preview as a `Link` attachment with an
+  // `href` and no `url`. An empty `url` made Ice Cubes reject the whole page.
+  it("leaves out attachments without a usable media URL", () => {
+    const media = {
+      type: "Image",
+      url: "https://remote.example/media/1.jpg",
+      name: "alt text",
+      blurhash: "LEHV6nWB2yk8",
+    };
+    const entry: BackendEntry = {
+      id: encodeSnowflake(1_753_000_000_000, 5),
+      receivedAt: 1_753_000_000_000,
+      objectType: "Note",
+      relayedBy: null,
+      activity: {
+        type: "Create",
+        actor: "https://remote.example/users/alice",
+        object: {
+          id: "https://remote.example/objects/5",
+          type: "Note",
+          content: "<p>a link and a picture</p>",
+          attachment: [
+            { type: "Link", href: "https://news.example/story" },
+            { type: "Image", url: "" },
+            { type: "Image", url: "/relative.jpg" },
+            { type: "Image", url: "javascript:alert(1)" },
+            {
+              type: "Video",
+              url: [{ type: "Link", href: "https://x.example" }],
+            },
+            "https://remote.example/media/bare.jpg",
+            null,
+            media,
+            { ...media, type: "constructor", name: ["x"], blurhash: 1 },
+          ],
+        },
+      },
+    };
+    expect(statusEntity(entry, { baseUrl }).media_attachments).toEqual([
+      {
+        id: "0",
+        type: "image",
+        url: media.url,
+        preview_url: media.url,
+        description: "alt text",
+        blurhash: media.blurhash,
+        meta: {},
+      },
+      {
+        id: "1",
+        type: "unknown",
+        url: media.url,
+        preview_url: media.url,
+        description: null,
+        blurhash: null,
+        meta: {},
+      },
+    ]);
+  });
+
+  it("renders a link preview as no media in a mention, a boost and a quote", () => {
+    const object = {
+      id: "https://remote.example/objects/6",
+      type: "Note",
+      content: "<p>read this</p>",
+      inReplyTo: `${baseUrl}/users/owner/outbox/1`,
+      attachment: { type: "Link", href: "https://news.example/story" },
+    };
+    const held = {
+      id: encodeSnowflake(1_753_000_000_000, 6),
+      authorIri: "https://remote.example/users/alice",
+      authorIsOwner: false,
+      object,
+    };
+    const base = {
+      id: encodeSnowflake(1_753_000_000_000, 7),
+      receivedAt: 1_753_000_000_000,
+      objectType: "Note",
+      relayedBy: null,
+    };
+    const actor = "https://remote.example/users/alice";
+    const mention = notificationEntity(
+      { ...base, activity: { type: "Create", actor, object } },
+      { baseUrl },
+    );
+    const boost = statusEntity(
+      {
+        ...base,
+        activity: { type: "Announce", actor, object: object.id },
+        boost: held,
+      },
+      { baseUrl },
+    );
+    const quote = statusEntity(
+      {
+        ...base,
+        activity: { type: "Create", actor, object: { type: "Note" } },
+        quote: held,
+      },
+      { baseUrl },
+    );
+    const quoted = (quote.quote as { quoted_status: unknown }).quoted_status;
+    for (const status of [mention?.status, boost.reblog, quoted]) {
+      expect(status).toMatchObject({ media_attachments: [] });
+    }
+  });
+
   it("wraps a relayed_by row as a reblog attributed to the relaying group", () => {
     const entry: BackendEntry = {
       id: encodeSnowflake(1_753_000_000_001, 1),

@@ -243,7 +243,8 @@ for the full cursor contract (`max_received_at`/`since_received_at`/
   (sanitized HTML — see below), `reblog` (non-null only for a
   `relayed_by` row — FEP-1b12 group-relay provenance, wrapped as a boost
   attributed to the relaying group's account), `account` (best-effort
-  remote `Account`, see below), `media_attachments`, `mentions: []`,
+  remote `Account`, see below), `media_attachments` (only attachments with
+  an absolute http(s) `url`; never an empty one), `mentions: []`,
   `tags: []`, `emojis: []`, `card: null`, `poll: null`, and `quote`
   (Mastodon 4.5's `Quote`; see below).
 - **`quote`**: `null` unless the post quotes another post the backend holds

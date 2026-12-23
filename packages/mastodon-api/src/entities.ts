@@ -324,37 +324,53 @@ export function relationshipEntity(
   };
 }
 
-interface RawAttachment {
-  readonly type?: string;
-  readonly url?: string;
-  readonly mediaType?: string;
-  readonly name?: string;
-  readonly blurhash?: string;
+const MEDIA_TYPES: ReadonlyMap<unknown, string> = new Map([
+  ["Image", "image"],
+  ["Video", "video"],
+  ["Audio", "audio"],
+  ["Document", "unknown"],
+]);
+
+/** An absolute http(s) URL in serialized form, or `null` for anything else. */
+function mediaUrl(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" || url.protocol === "http:"
+      ? url.href
+      : null;
+  } catch {
+    return null;
+  }
 }
 
-const MEDIA_TYPE_MAP: Record<string, string> = {
-  Image: "image",
-  Video: "video",
-  Audio: "audio",
-  Document: "unknown",
-};
-
+/**
+ * AS2 `attachment` → `media_attachments`. An attachment without a usable media
+ * URL is left out, as Mastodon does on ingest: Mastodon also federates a post's
+ * link preview as an attachment (`{ type: "Link", href }`, no `url`), which is
+ * not media. An empty `url` is worse than a missing attachment: strict clients
+ * (Ice Cubes) decode it as a URL, fail, and drop the whole page of statuses.
+ */
 function mediaAttachments(raw: unknown): Record<string, unknown>[] {
-  const list = Array.isArray(raw) ? raw : raw ? [raw] : [];
-  return list
-    .filter(
-      (item): item is RawAttachment =>
-        typeof item === "object" && item !== null,
-    )
-    .map((item, index) => ({
-      id: String(index),
-      type: MEDIA_TYPE_MAP[item.type ?? ""] ?? "unknown",
-      url: item.url ?? "",
-      preview_url: item.url ?? "",
-      description: item.name ?? null,
-      blurhash: item.blurhash ?? null,
+  const list: unknown[] = Array.isArray(raw) ? raw : [raw];
+  const media: Record<string, unknown>[] = [];
+  for (const item of list) {
+    if (typeof item !== "object" || item === null) continue;
+    const attachment = item as Record<string, unknown>;
+    const url = mediaUrl(attachment.url);
+    if (url === null) continue;
+    media.push({
+      id: String(media.length),
+      type: MEDIA_TYPES.get(attachment.type) ?? "unknown",
+      url,
+      preview_url: url,
+      description: typeof attachment.name === "string" ? attachment.name : null,
+      blurhash:
+        typeof attachment.blurhash === "string" ? attachment.blurhash : null,
       meta: {},
-    }));
+    });
+  }
+  return media;
 }
 
 /**
