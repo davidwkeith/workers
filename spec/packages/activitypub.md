@@ -131,6 +131,13 @@ week for Mastodon).
   the alarm once it has stayed the same for 5 minutes. A further change
   replaces it and restarts the delay; a change back to the last sent profile
   drops it.
+- Isolates of the previous deploy can keep answering, and each reports the
+  profile it was deployed with. A report therefore carries the time at which
+  its isolate first saw that profile, and the DO MUST ignore a different
+  profile that was first seen before the one it holds. The owner's own `Update`
+  gets `409` when such an isolate answers it. A gradual deployment that keeps
+  starting isolates of both versions stays ambiguous: the profile can be sent
+  more than once until one version remains.
 - What is sent is one `Update` with the full served actor document as `object`,
   addressed to the Public collection and `followers`, to each distinct inbox of
   the confirmed followers. Its `id` is a fragment of the actor IRI, so it

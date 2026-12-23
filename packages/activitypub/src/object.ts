@@ -416,11 +416,12 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     );
     // The changed profile waiting to be sent to followers (#644): at most one
     // row, replaced by each further change, due once the changes have settled.
-    // The last profile sent is the `profileSource` kv entry.
+    // The last profile sent is the `profileSource` kv entry, and `since` (kv
+    // `profileSince`) is when an isolate last started to serve that profile.
     this.#sql.exec(
       `CREATE TABLE IF NOT EXISTS profile_update (
          id INTEGER PRIMARY KEY CHECK (id = 1), source TEXT NOT NULL,
-         document TEXT NOT NULL, next_at INTEGER NOT NULL)`,
+         since INTEGER NOT NULL, document TEXT NOT NULL, next_at INTEGER NOT NULL)`,
     );
     // Counter deltas for alarm-driven work (delivery outcomes), accumulated
     // here because the DO cannot call the injected `Metrics` seam across the
@@ -2263,20 +2264,42 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
    * without this) records the profile and sends nothing: there is no telling
    * whether it changed, and sending would make every upgraded site message
    * all of its followers at once.
+   *
+   * Isolates of the previous deploy can still answer, and report the profile
+   * they were deployed with. Such a report is out of date, not a change back,
+   * so it is ignored (or, for the owner's own request, refused).
    */
   async #onProfileReport(request: Request): Promise<Response> {
-    const { action, source, document } =
+    const { action, source, since, document } =
       (await request.json()) as ProfileReport;
+    const sent = this.#kvGet("profileSource");
+    const waiting = this.#sql
+      .exec<{ source: string; since: number }>(
+        `SELECT source, since FROM profile_update`,
+      )
+      .toArray()[0];
+    const current = waiting ?? {
+      source: sent,
+      since: Number(this.#kvGet("profileSince") ?? 0),
+    };
+    if (source !== current.source && since < current.since) {
+      return action === "compare"
+        ? new Response(null, { status: 204 })
+        : text(409, "A previous version of the site answered. Try again.");
+    }
     if (action === "send") {
-      const activity = this.#sendProfileUpdate(source, document, "owner");
+      const activity = this.#sendProfileUpdate(
+        source,
+        since,
+        document,
+        "owner",
+      );
       await this.#armAlarm();
       return json(202, activity);
     }
-    const sent = this.#kvGet("profileSource");
     if (action === "record" || sent === null || sent === source) {
       // Nothing to tell, which also withdraws a change that was undone.
-      this.#kvPut("profileSource", source);
-      this.#sql.exec(`DELETE FROM profile_update`);
+      this.#recordProfileSent(source, since);
       return action === "record"
         ? json(202, buildProfileUpdate(document))
         : new Response(null, { status: 204 });
@@ -2284,13 +2307,15 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     // A further change restarts the delay; a repeat of the same one (each
     // isolate reports for itself) does not.
     this.#sql.exec(
-      `INSERT INTO profile_update (id, source, document, next_at)
-         VALUES (1, ?, ?, ?)
+      `INSERT INTO profile_update (id, source, since, document, next_at)
+         VALUES (1, ?, ?, ?, ?)
          ON CONFLICT (id) DO UPDATE SET
            next_at = CASE WHEN source = excluded.source
                           THEN next_at ELSE excluded.next_at END,
-           source = excluded.source, document = excluded.document`,
+           source = excluded.source, since = MAX(since, excluded.since),
+           document = excluded.document`,
       source,
+      since,
       JSON.stringify(document),
       Date.now() + PROFILE_UPDATE_DELAY_MS,
     );
@@ -2301,14 +2326,15 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
   /** Send the waiting profile change, once it is due. */
   #processProfileUpdate(): void {
     const row = this.#sql
-      .exec<{ source: string; document: string }>(
-        `SELECT source, document FROM profile_update WHERE next_at <= ?`,
+      .exec<{ source: string; since: number; document: string }>(
+        `SELECT source, since, document FROM profile_update WHERE next_at <= ?`,
         Date.now(),
       )
       .toArray()[0];
     if (!row) return;
     this.#sendProfileUpdate(
       row.source,
+      row.since,
       JSON.parse(row.document) as Record<string, JsonValue>,
       "change",
     );
@@ -2322,6 +2348,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
    */
   #sendProfileUpdate(
     source: string,
+    since: number,
     document: Record<string, JsonValue>,
     trigger: "change" | "owner",
   ): Record<string, JsonValue> {
@@ -2333,14 +2360,24 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       )
       .toArray();
     for (const { inbox } of inboxes) this.#enqueueDelivery(inbox, body);
-    this.#kvPut("profileSource", source);
-    this.#sql.exec(`DELETE FROM profile_update`);
+    this.#recordProfileSent(source, since);
     this.#logDelivery(ActivityPubLogEvent.ProfileUpdate, {
       outcome: "queued",
       trigger,
       inboxes: inboxes.length,
     });
     return activity;
+  }
+
+  /** Record the profile followers have, which leaves no change waiting. */
+  #recordProfileSent(source: string, since: number): void {
+    const known =
+      this.#kvGet("profileSource") === source
+        ? Number(this.#kvGet("profileSince") ?? 0)
+        : 0;
+    this.#kvPut("profileSource", source);
+    this.#kvPut("profileSince", String(Math.max(known, since)));
+    this.#sql.exec(`DELETE FROM profile_update`);
   }
 
   /**

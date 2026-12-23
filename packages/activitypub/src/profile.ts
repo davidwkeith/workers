@@ -12,8 +12,7 @@ import type { ActivityPubConfig } from "./config.js";
 
 /**
  * How long a changed profile must stay unchanged before its `Update` is sent,
- * so several quick changes (or a rollout during which two versions of the
- * Worker both answer) give one `Update`.
+ * so several quick changes give one `Update`.
  */
 export const PROFILE_UPDATE_DELAY_MS = 5 * 60_000;
 
@@ -30,6 +29,13 @@ export interface ProfileReport {
   readonly action: ProfileReportAction;
   /** {@link profileSource} of the current config: what changes are detected on. */
   readonly source: string;
+  /**
+   * When the reporting isolate first saw this profile (epoch ms). Isolates of
+   * the previous deploy can keep answering for a while, and must not pass for
+   * the owner changing the profile back: the DO ignores a different profile
+   * that was first seen before the one it holds.
+   */
+  readonly since: number;
   /** The actor document as served now: what an `Update` carries. */
   readonly document: Record<string, JsonValue>;
 }

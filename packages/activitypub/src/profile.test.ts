@@ -169,8 +169,8 @@ async function makeActor() {
       ctx,
     );
 
-  /** A report made straight to the DO, as the front door makes it. */
-  const report = (body: ProfileReport, internal = true) =>
+  /** A report made straight to the DO, as the front door of one isolate does. */
+  const report = (fields: Partial<ProfileReport>, internal = true) =>
     stub.fetch(`${id}/__profile`, {
       method: "POST",
       headers: {
@@ -179,7 +179,12 @@ async function makeActor() {
         ),
         ...(internal ? { [INTERNAL_HEADERS.internal]: "1" } : {}),
       },
-      body: JSON.stringify(body),
+      body: JSON.stringify({
+        action: "compare",
+        since: 0,
+        document: { id, name: fields.source, followers: `${id}/followers` },
+        ...fields,
+      }),
     });
 
   return {
@@ -271,12 +276,8 @@ describe("a changed profile", () => {
     await actor.follow("https://one.example/users/alice", ALICE);
     const source = profileSource(actor.config());
     const document = { id: actor.id, followers: `${actor.id}/followers` };
-    await actor.report({ action: "compare", source, document });
-    await actor.report({
-      action: "compare",
-      source,
-      document: { ...document, newTerm: true },
-    });
+    await actor.report({ source, document });
+    await actor.report({ source, document: { ...document, newTerm: true } });
     advance(PROFILE_UPDATE_DELAY_MS);
     expect(await actor.runAlarm()).toEqual([]);
   });
@@ -300,11 +301,10 @@ describe("a changed profile", () => {
   it("is not postponed by another report of the same change", async () => {
     const actor = await makeActor();
     await actor.follow("https://one.example/users/alice", ALICE);
-    const document = { id: actor.id, followers: `${actor.id}/followers` };
-    await actor.report({ action: "compare", source: "old", document });
-    await actor.report({ action: "compare", source: "new", document });
+    await actor.report({ source: "old", since: 1 });
+    await actor.report({ source: "new", since: 2 });
     advance(PROFILE_UPDATE_DELAY_MS - 1000);
-    await actor.report({ action: "compare", source: "new", document });
+    await actor.report({ source: "new", since: 3 });
     advance(1000);
     expect(await actor.runAlarm()).toHaveLength(1);
   });
@@ -329,6 +329,62 @@ describe("a changed profile", () => {
     await actor.visit({ summary: "New bio" });
     advance(PROFILE_UPDATE_DELAY_MS);
     expect((await actor.runAlarm()).map((s) => s.inbox)).toEqual([shared]);
+  });
+});
+
+describe("an isolate of the previous deploy", () => {
+  /** An actor told "old", then "new" by an isolate that started later. */
+  async function redeployed() {
+    const actor = await makeActor();
+    await actor.follow("https://one.example/users/alice", ALICE);
+    await actor.report({ source: "old", since: 10 });
+    await actor.report({ source: "new", since: 20 });
+    return actor;
+  }
+  const names = (sent: { activity: Record<string, unknown> }[]) =>
+    sent.map((s) => (s.activity.object as { name: string }).name);
+
+  it("does not cancel a change that waits to be sent", async () => {
+    const actor = await redeployed();
+    await actor.report({ source: "old", since: 10 });
+    advance(PROFILE_UPDATE_DELAY_MS);
+    expect(names(await actor.runAlarm())).toEqual(["new"]);
+  });
+
+  it("does not send the old profile again after the change was sent", async () => {
+    const actor = await redeployed();
+    advance(PROFILE_UPDATE_DELAY_MS);
+    expect(names(await actor.runAlarm())).toEqual(["new"]);
+    await actor.report({ source: "old", since: 10 });
+    advance(PROFILE_UPDATE_DELAY_MS);
+    expect(await actor.runAlarm()).toEqual([]);
+  });
+
+  it("does not send the undone profile after a real change back", async () => {
+    const actor = await redeployed();
+    await actor.report({ source: "old", since: 30 });
+    await actor.report({ source: "new", since: 20 });
+    advance(PROFILE_UPDATE_DELAY_MS);
+    expect(await actor.runAlarm()).toEqual([]);
+  });
+
+  it("sends a real change back after the change was sent", async () => {
+    const actor = await redeployed();
+    advance(PROFILE_UPDATE_DELAY_MS);
+    await actor.runAlarm();
+    await actor.report({ source: "old", since: 30 });
+    advance(PROFILE_UPDATE_DELAY_MS);
+    expect(names(await actor.runAlarm())).toEqual(["old"]);
+  });
+
+  it("is refused when the owner's own Update reaches it", async () => {
+    const actor = await redeployed();
+    for (const action of ["send", "record"] as const) {
+      const res = await actor.report({ action, source: "old", since: 10 });
+      expect(res.status).toBe(409);
+    }
+    advance(PROFILE_UPDATE_DELAY_MS);
+    expect(names(await actor.runAlarm())).toEqual(["new"]);
   });
 });
 
@@ -413,19 +469,20 @@ describe("the owner's own Update of the actor", () => {
 describe("reporting the profile", () => {
   /** A namespace whose DO counts the profile reports it answers. */
   function fakeEnv(status: () => number) {
-    let reports = 0;
+    const reports: ProfileReport[] = [];
     const namespace = {
       idFromName: (name: string) => name,
       get: () => ({
         fetch: async (request: Request) => {
-          if (request.url.endsWith("/__profile")) reports++;
+          if (request.url.endsWith("/__profile"))
+            reports.push(await request.json());
           return new Response(null, { status: status() });
         },
       }),
     } as unknown as DurableObjectNamespace;
     return {
       env: { ACTOR: namespace } as ActivityPubEnv,
-      count: () => reports,
+      reports,
     };
   }
 
@@ -435,10 +492,13 @@ describe("reporting the profile", () => {
     for (let i = 0; i < 3; i++) {
       await createActivityPub(config())(new Request(id), fake.env, ctx);
     }
-    expect(fake.count()).toBe(1);
+    expect(fake.reports).toHaveLength(1);
     advance(2 * HOUR);
     await createActivityPub(config())(new Request(id), fake.env, ctx);
-    expect(fake.count()).toBe(2);
+    expect(fake.reports).toHaveLength(2);
+    // Still when this isolate first saw the profile, not when it reported it:
+    // that is what tells an old isolate from a new deploy.
+    expect(fake.reports[1]!.since).toBe(fake.reports[0]!.since);
   });
 
   it("never fails the request, and is tried again after a failure", async () => {
@@ -449,15 +509,12 @@ describe("reporting the profile", () => {
     expect((await handler(new Request(id), fake.env, ctx)).status).toBe(200);
     status = 204;
     expect((await handler(new Request(id), fake.env, ctx)).status).toBe(200);
-    expect(fake.count()).toBe(2);
+    expect(fake.reports).toHaveLength(2);
   });
 
   it("is refused by the DO without the internal marker", async () => {
     const actor = await makeActor();
-    const res = await actor.report(
-      { action: "send", source: "x", document: { id: actor.id } },
-      false,
-    );
+    const res = await actor.report({ action: "send", source: "x" }, false);
     expect(res.status).toBe(404);
   });
 });

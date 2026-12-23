@@ -215,16 +215,56 @@ function actorDocument(config: ResolvedConfig): Record<string, JsonValue> {
   });
 }
 
+/** How long one isolate waits before it reports an unchanged profile again. */
+const PROFILE_REPORT_INTERVAL_MS = 60 * 60_000;
+
+/** The profile this isolate serves for one actor. */
+interface SeenProfile {
+  readonly source: string;
+  /** When this isolate first saw it (see `ProfileReport.since`). */
+  readonly since: number;
+  /** When it was last reported to the DO; `0` when that has not worked yet. */
+  reportedAt: number;
+}
+
+/**
+ * The profile this isolate last saw, per actor. Module-level so that a
+ * composition that builds its handler on every request still reports once, not
+ * once per request, and keyed by namespace because an actor IRI names one
+ * object only within its own.
+ */
+const seenProfiles = new WeakMap<
+  DurableObjectNamespace,
+  Map<string, SeenProfile>
+>();
+
+/** This isolate's record of the current profile, started when it is new. */
+function seenProfile(
+  config: ResolvedConfig,
+  env: ActivityPubEnv,
+  source: string,
+): SeenProfile {
+  let actors = seenProfiles.get(env.ACTOR);
+  if (!actors) seenProfiles.set(env.ACTOR, (actors = new Map()));
+  let seen = actors.get(config.iris.id);
+  if (seen?.source !== source) {
+    seen = { source, since: Date.now(), reportedAt: 0 };
+    actors.set(config.iris.id, seen);
+  }
+  return seen;
+}
+
 /** Hand the current profile to the actor's DO (see `object.ts`, `#onProfileReport`). */
 async function reportProfile(
   config: ResolvedConfig,
   env: ActivityPubEnv,
-  source: string,
+  seen: SeenProfile,
   action: ProfileReportAction,
 ): Promise<Response> {
   const report: ProfileReport = {
     action,
-    source,
+    source: seen.source,
+    since: seen.since,
     document: actorDocument(config),
   };
   return forwardToDo(config, env, `${config.iris.id}/__profile`, {
@@ -237,21 +277,6 @@ async function reportProfile(
   });
 }
 
-/** How long one isolate waits before it reports an unchanged profile again. */
-const PROFILE_REPORT_INTERVAL_MS = 60 * 60_000;
-
-/**
- * The profile this isolate last reported, per actor. Module-level so that a
- * composition that builds its handler on every request still reports once, not
- * once per request, and keyed by namespace because an actor IRI names one
- * object only within its own. An optimization only: the DO's own record decides
- * whether anything is sent.
- */
-const reportedProfiles = new WeakMap<
-  DurableObjectNamespace,
-  Map<string, { source: string; at: number }>
->();
-
 /**
  * Report the current profile to the DO, at most once per isolate and
  * {@link PROFILE_REPORT_INTERVAL_MS}, so that a changed profile is noticed on
@@ -260,25 +285,18 @@ const reportedProfiles = new WeakMap<
 async function reportProfileOnce(
   config: ResolvedConfig,
   env: ActivityPubEnv,
-  source: string,
+  seen: SeenProfile,
 ): Promise<void> {
-  let reported = reportedProfiles.get(env.ACTOR);
-  if (!reported) reportedProfiles.set(env.ACTOR, (reported = new Map()));
-  const actor = config.iris.id;
-  const last = reported.get(actor);
   const now = Date.now();
-  if (last?.source === source && now - last.at < PROFILE_REPORT_INTERVAL_MS) {
-    return;
-  }
+  if (now - seen.reportedAt < PROFILE_REPORT_INTERVAL_MS) return;
   // Recorded before the report so that concurrent requests send only one.
-  const entry = { source, at: now };
-  reported.set(actor, entry);
+  seen.reportedAt = now;
   try {
-    const response = await reportProfile(config, env, source, "compare");
+    const response = await reportProfile(config, env, seen, "compare");
     await response.body?.cancel();
     if (!response.ok) throw new Error(`profile report: ${response.status}`);
   } catch {
-    if (reported.get(actor) === entry) reported.delete(actor);
+    seen.reportedAt = 0;
     emit(config, "warn", ActivityPubLogEvent.ProfileUpdate, {
       outcome: "report_failed",
     });
@@ -395,7 +413,8 @@ export function createActivityPub(
     // A changed profile reaches the package only as a new config, so the first
     // request to each isolate tells the DO what the profile is now. In the
     // background where there is one: no peer waits for it.
-    const report = reportProfileOnce(resolved, env, source);
+    const seen = seenProfile(resolved, env, source);
+    const report = reportProfileOnce(resolved, env, seen);
     if (typeof ctx?.waitUntil === "function") ctx.waitUntil(report);
     else await report;
 
@@ -610,7 +629,7 @@ export function createActivityPub(
         return reportProfile(
           resolved,
           env,
-          source,
+          seen,
           skipDelivery === "1" ? "record" : "send",
         );
       }

@@ -130,7 +130,9 @@ curl -X POST https://example.com/users/alice/outbox \
 
 It answers `202` with the activity and sends the document that the actor IRI
 serves, whatever `object` embeds. With `?skipDelivery=1` it sends nothing and
-only records the current profile as sent, which also drops a waiting change.
+only records the current profile as sent, which also drops a waiting change. A
+`409` means that a copy of the site from before your last deploy answered: try
+again.
 
 ## Object integrity proofs (FEP-8b32)
 
