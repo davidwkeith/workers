@@ -168,8 +168,9 @@ results checklist, and troubleshooting).
 **ActivityPub/Fedify is executable too.** The Fedify peer needs a public URL to
 receive callbacks for every case but the read-only `webfinger` one. The
 `hosted-suite` workflow **auto-provisions a Cloudflare Quick Tunnel on the
-runner** (override by passing `peer_url` at dispatch); for a local run start
-one yourself (`cloudflared tunnel --url http://localhost:8765`):
+runner** (override by passing `peer_url` at dispatch), and the job fails if the
+tunnel does not come up, because the callback cases were then skipped; for a
+local run start one yourself (`cloudflared tunnel --url http://localhost:8765`):
 
 ```bash
 node scripts/conformance/run-suite.mjs activitypub \
