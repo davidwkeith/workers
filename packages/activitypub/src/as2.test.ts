@@ -134,6 +134,19 @@ describe("buildActorDocument", () => {
     });
   });
 
+  it("federates the header image as the actor image, omitted when unset", () => {
+    const doc = buildActorDocument(
+      IRIS,
+      { username: "bob", image: "https://img/header.png" },
+      "PEM",
+    );
+    expect(doc.image).toEqual({ type: "Image", url: "https://img/header.png" });
+    expect(doc.icon).toBeUndefined();
+    expect(
+      buildActorDocument(IRIS, { username: "bob" }, "PEM"),
+    ).not.toHaveProperty("image");
+  });
+
   it("federates profile fields as PropertyValue attachments, URLs as rel=me links", () => {
     const doc = buildActorDocument(
       IRIS,

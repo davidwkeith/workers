@@ -163,6 +163,12 @@ export interface ActorProfile {
   /** Avatar image URL, surfaced as the actor `icon`. */
   readonly icon?: string;
   /**
+   * Header (banner) image URL, surfaced as the actor `image`, which Mastodon
+   * shows across the top of the profile. Validated as an absolute `http(s)`
+   * URL in `resolveConfig`. Emitted only when set.
+   */
+  readonly image?: string;
+  /**
    * The actor's human-facing profile page, surfaced as the actor `url` — the
    * link a peer's "open original profile" action follows instead of the actor
    * `id` (which is this JSON document). Defaults to the `baseUrl` root: v1
@@ -295,6 +301,9 @@ export function buildActorDocument(
   if (profile.summary !== undefined) doc.summary = profile.summary;
   if (profile.icon !== undefined) {
     doc.icon = { type: "Image", url: profile.icon };
+  }
+  if (profile.image !== undefined) {
+    doc.image = { type: "Image", url: profile.image };
   }
   // Mastodon 4.6 profile-preference federation: only the flags the owner set.
   if (profile.showFeatured !== undefined) {
