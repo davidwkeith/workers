@@ -101,6 +101,29 @@ describe("resolveConfig defaults and derivation", () => {
     expect(override.url).toBe("https://example.com/about");
   });
 
+  it("gives a bare-origin actor.url its slash and rewrites nothing else", () => {
+    const urlFor = (url: string) =>
+      resolveConfig({ ...VALID, actor: { ...VALID.actor, url } }).url;
+    expect(urlFor("https://example.com")).toBe("https://example.com/");
+    expect(urlFor("https://example.com/")).toBe("https://example.com/");
+    expect(urlFor("https://example.com/about")).toBe(
+      "https://example.com/about",
+    );
+    expect(urlFor("https://example.com/about/")).toBe(
+      "https://example.com/about/",
+    );
+    // Peers compare the value as text, so an IDN host or a non-ASCII path must
+    // keep the form the owner's own links use.
+    expect(urlFor("https://münchen.example")).toBe("https://münchen.example/");
+    expect(urlFor("https://example.com/über")).toBe("https://example.com/über");
+    expect(urlFor("https://example.com?a=b")).toBe("https://example.com?a=b");
+    // The default agrees with the actor id on the host's form (Mastodon drops a
+    // url whose host differs from the id's).
+    const idn = resolveConfig({ ...VALID, baseUrl: "https://münchen.example" });
+    expect(idn.url).toBe("https://münchen.example/");
+    expect(idn.iris.id.startsWith(idn.url)).toBe(true);
+  });
+
   it("throws when actor.url is not an absolute URL", () => {
     // A relative path would federate as a broken "open profile" link on
     // every peer — fail at startup like the other config checks instead.
