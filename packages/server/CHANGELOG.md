@@ -1,5 +1,11 @@
 # @dwk/server
 
+## 1.0.0-beta.4
+
+### Patch Changes
+
+- 686357f: Update the bundled `body-parser` to 2.4.0 (GHSA-27r3-jxmh-p828).
+
 ## 1.0.0-beta.3
 
 ### Patch Changes
