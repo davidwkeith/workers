@@ -333,7 +333,9 @@ Pure functions in `@dwk/mastodon-api`, fixture-tested:
   `attachment` → `media_attachments` (type, `url`, `description` ← `name`,
   `blurhash`), without the attachments that have no absolute http(s) `url`:
   Mastodon federates a link preview as a `Link` attachment with only an
-  `href`, and one empty `url` makes a strict client reject the whole page;
+  `href`, and one empty `url` makes a strict client reject the whole page.
+  A `Document` (all Mastodon media) takes its `type` from `mediaType`.
+  `published` → `created_at`, in UTC with milliseconds;
   `summary` → `spoiler_text` with `sensitive`; `inReplyTo` →
   `in_reply_to_id` when it resolves to a local snowflake, else null.
   Counters (`replies_count`, `reblogs_count`, `favourites_count`) are

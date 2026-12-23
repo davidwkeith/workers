@@ -235,7 +235,8 @@ for the full cursor contract (`max_received_at`/`since_received_at`/
 ## Entity fields emitted (phase 2)
 
 - **`Status`** (from a `Create`/`Announce` inbox row): `id` (snowflake),
-  `created_at`, `in_reply_to_id: null`, `in_reply_to_account_id: null`
+  `created_at` (AS2 `published`, in UTC with milliseconds; the received time
+  when it is missing or invalid), `in_reply_to_id: null`, `in_reply_to_account_id: null`
   (reply-threading to a local snowflake is a known v1 gap — see below),
   `sensitive`, `spoiler_text`, `visibility: "public"`, `language: null`,
   `uri`/`url` (the embedded object's `id`, falling back to the entry id),
@@ -244,7 +245,8 @@ for the full cursor contract (`max_received_at`/`since_received_at`/
   `relayed_by` row — FEP-1b12 group-relay provenance, wrapped as a boost
   attributed to the relaying group's account), `account` (best-effort
   remote `Account`, see below), `media_attachments` (only attachments with
-  an absolute http(s) `url`; never an empty one), `mentions: []`,
+  an absolute http(s) `url`; never an empty one; the `type` of an AS2
+  `Document` comes from its `mediaType`), `mentions: []`,
   `tags: []`, `emojis: []`, `card: null`, `poll: null`, and `quote`
   (Mastodon 4.5's `Quote`; see below).
 - **`quote`**: `null` unless the post quotes another post the backend holds

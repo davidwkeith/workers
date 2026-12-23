@@ -307,6 +307,61 @@ describe("statusEntity", () => {
     ]);
   });
 
+  /** A received post whose embedded object has the given extra fields. */
+  function noteEntry(fields: Record<string, unknown>): BackendEntry {
+    return {
+      id: encodeSnowflake(1_753_000_000_000, 8),
+      receivedAt: 1_753_000_000_000,
+      objectType: "Note",
+      relayedBy: null,
+      activity: {
+        type: "Create",
+        actor: "https://remote.example/users/alice",
+        object: {
+          id: "https://remote.example/objects/8",
+          type: "Note",
+          content: "<p>hi</p>",
+          ...fields,
+        },
+      },
+    };
+  }
+
+  // Mastodon federates all media as `Document`; Ice Cubes skips `unknown`.
+  it.each([
+    ["Document", "image/jpeg", "image"],
+    ["Document", "video/mp4", "video"],
+    ["Document", "audio/mpeg", "audio"],
+    ["Document", "IMAGE/PNG", "image"],
+    ["Document", "application/pdf", "unknown"],
+    ["Document", undefined, "unknown"],
+    ["Document", ["image/png"], "unknown"],
+    ["Image", "application/octet-stream", "image"],
+  ])("maps a %s with mediaType %j to %s", (type, mediaType, expected) => {
+    const status = statusEntity(
+      noteEntry({
+        attachment: [
+          { type, mediaType, url: "https://remote.example/media/1" },
+        ],
+      }),
+      { baseUrl },
+    );
+    expect(status.media_attachments).toMatchObject([{ type: expected }]);
+  });
+
+  // Ice Cubes parses only dates with milliseconds, and shows "now" otherwise.
+  it.each([
+    ["2026-12-23T22:30:03Z", "2026-12-23T22:30:03.000Z"],
+    ["2026-12-23T22:30:03.123456Z", "2026-12-23T22:30:03.123Z"],
+    ["2026-12-23T14:30:03-08:00", "2026-12-23T22:30:03.000Z"],
+    ["not a date", "2025-07-20T08:26:40.000Z"],
+    [undefined, "2025-07-20T08:26:40.000Z"],
+    [17, "2025-07-20T08:26:40.000Z"],
+  ])("renders published %j as created_at %s", (published, expected) => {
+    const status = statusEntity(noteEntry({ published }), { baseUrl });
+    expect(status.created_at).toBe(expected);
+  });
+
   it("renders a link preview as no media in a mention, a boost and a quote", () => {
     const object = {
       id: "https://remote.example/objects/6",

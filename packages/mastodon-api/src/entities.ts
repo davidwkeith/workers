@@ -328,8 +328,23 @@ const MEDIA_TYPES: ReadonlyMap<unknown, string> = new Map([
   ["Image", "image"],
   ["Video", "video"],
   ["Audio", "audio"],
-  ["Document", "unknown"],
 ]);
+
+/**
+ * The Mastodon media kind of an attachment. Mastodon federates all its media as
+ * `Document` and gives the kind only in `mediaType`, and clients skip an
+ * `"unknown"` attachment, so the MIME type decides when the AS2 type does not.
+ */
+function mediaKind(attachment: Record<string, unknown>): string {
+  const kind = MEDIA_TYPES.get(attachment.type);
+  if (kind) return kind;
+  const mime = attachment.mediaType;
+  const prefix =
+    typeof mime === "string"
+      ? /^(image|video|audio)\//i.exec(mime.trim())?.[1]
+      : undefined;
+  return prefix?.toLowerCase() ?? "unknown";
+}
 
 /** An absolute http(s) URL in serialized form, or `null` for anything else. */
 function mediaUrl(value: unknown): string | null {
@@ -361,7 +376,7 @@ function mediaAttachments(raw: unknown): Record<string, unknown>[] {
     if (url === null) continue;
     media.push({
       id: String(media.length),
-      type: MEDIA_TYPES.get(attachment.type) ?? "unknown",
+      type: mediaKind(attachment),
       url,
       preview_url: url,
       description: typeof attachment.name === "string" ? attachment.name : null,
@@ -428,6 +443,17 @@ function quoteEntity(
 }
 
 /**
+ * AS2 `published` → `created_at` in Mastodon's form, always UTC with
+ * milliseconds. Mastodon federates `published` without them, and Ice Cubes
+ * shows the current time for a date it cannot parse. A missing or invalid date
+ * falls back to the time the post was received.
+ */
+function createdAt(published: unknown, receivedAt: number): string {
+  const time = typeof published === "string" ? Date.parse(published) : NaN;
+  return new Date(Number.isNaN(time) ? receivedAt : time).toISOString();
+}
+
+/**
  * `Create`/`Announce` row → `Status`. A `relayed_by` row is wrapped as a
  * reblog attributed to the relaying group's account (FEP-1b12 provenance —
  * spec/mastodon-client-api.md Decision 3's MCP-spec provenance requirement).
@@ -466,8 +492,6 @@ export function statusEntity(
   );
   const objectId = typeof object.id === "string" ? object.id : null;
   const uri = objectId ?? entry.id;
-  const published =
-    typeof object.published === "string" ? object.published : null;
   const summary = typeof object.summary === "string" ? object.summary : "";
   const sensitive =
     typeof object.sensitive === "boolean" ? object.sensitive : false;
@@ -487,7 +511,7 @@ export function statusEntity(
 
   const inner: Record<string, unknown> = {
     id: entry.id,
-    created_at: published ?? new Date(entry.receivedAt).toISOString(),
+    created_at: createdAt(object.published, entry.receivedAt),
     in_reply_to_id: inReplyToId,
     in_reply_to_account_id: inReplyToAccountId,
     sensitive,
