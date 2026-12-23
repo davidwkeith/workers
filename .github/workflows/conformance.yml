@@ -165,7 +165,8 @@ jobs:
       # Cloudflare is already this project's deploy target) forwarding to the
       # peer's port on this runner. If it does not come up, `webfinger` still
       # runs and the callback cases report `skipped`, then the "Require the
-      # Quick Tunnel" step below fails the job (#643). Not gated on
+      # Quick Tunnel" step below fails the job (#643). If the cloudflared
+      # download fails, this step fails the job at once. Not gated on
       # target_url: the schedule and a bare dispatch fall back to the deployed
       # actor, and still need the callback cases.
       - name: Provision Quick Tunnel (ActivityPub)
