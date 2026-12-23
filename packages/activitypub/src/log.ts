@@ -95,6 +95,14 @@ export const ActivityPubLogEvent = {
    */
   FollowerGone: "activitypub.follower.gone",
   /**
+   * The actor's profile changed (or the owner asked), and an `Update` of the
+   * actor was handed to the delivery queue. Fields: `outcome`: `queued`, with
+   * `trigger` (`change` or `owner`) and `inboxes` (how many it goes to); or,
+   * from the front door, `report_failed` (the current profile could not be
+   * reported to the Durable Object; a later request tries again).
+   */
+  ProfileUpdate: "activitypub.profile.update",
+  /**
    * The default key resolver could not resolve an inbound signer's key —
    * surfaces *why*, since `SignatureRejected`'s `key_unresolved` reason alone
    * doesn't say whether it was a network error, an HTTP status, a malformed

@@ -112,6 +112,38 @@ large media; bodies **MUST** stream and **MUST NOT** be buffered in the DO.
   (`movedTo` plus an owner-published `Move` fanned out to followers) — is out
   of scope.
 
+### Profile changes (#644)
+
+The profile is configuration, so nothing calls the package when it changes.
+Peers otherwise keep the old profile until they read the actor again (about a
+week for Mastodon).
+
+- The front door reports the current profile to the actor's DO through an
+  internal-only route (`__profile`), at most once per isolate and hour, in the
+  background. The DO MUST compare it with the last profile it recorded as sent.
+- The comparison MUST use the owner's configuration (`actor`, `acctDomain`,
+  `sharedInbox`, `publicKeyPem`, and the public half of `integrityKey`), not
+  the emitted document or a resolved default. A release that changes only this
+  package's output MUST NOT send anything.
+- An actor with no recorded profile (new, or upgraded from a version without
+  this) records the current one and sends nothing.
+- A changed profile is queued (`profile_update`, at most one row) and sent from
+  the alarm once it has stayed the same for 5 minutes. A further change
+  replaces it and restarts the delay; a change back to the last sent profile
+  drops it.
+- What is sent is one `Update` with the full served actor document as `object`,
+  addressed to the Public collection and `followers`, to each distinct inbox of
+  the confirmed followers. Its `id` is a fragment of the actor IRI, so it
+  carries no FEP-8b32 proof.
+- It MUST NOT be written to the outbox: peers show the outbox total as the
+  number of posts.
+- **The owner can send it by hand**: an `Update` whose `object` is the actor
+  IRI (or embeds it), published to `POST <actor>/outbox`, sends the served
+  document at once, changed or not, and answers `202`. Whatever the owner's
+  body embeds is ignored, so followers never get a profile that the actor IRI
+  contradicts. `?skipDelivery=1` records the current profile as sent and sends
+  nothing.
+
 ### Server-to-server (federation)
 
 - Inbound `POST /inbox`: verify the HTTP signature, dedup by activity `id`, and

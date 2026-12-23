@@ -99,6 +99,39 @@ No KV is used for any authoritative state, per
 [`spec/non-functional-requirements.md`](../../spec/non-functional-requirements.md):
 follower lists, dedup, and the delivery queue all live in the DO's SQLite.
 
+## Profile changes
+
+When you change the profile and deploy, the actor's followers are told. The
+actor's Durable Object keeps the last profile it sent. When the configured one
+differs (`actor`, `acctDomain`, `sharedInbox`, `publicKeyPem`, or the public
+half of `integrityKey`), it sends one `Update` of the actor to each follower's
+inbox (one copy per shared inbox).
+
+- The change is noticed on the first request to the new deploy, and sent after
+  it has stayed the same for 5 minutes, so quick changes give one `Update`.
+- An `Update` of the profile is never added to the outbox, so the number of
+  posts that peers show does not change.
+- **The first run sends nothing.** A new site, or one that upgrades from a
+  version without this feature, only records its current profile. A release
+  that changes only how this package writes the actor document sends nothing
+  either.
+
+To send the profile by hand, publish an `Update` of the actor to the outbox. Do
+this after a change on another site (a new `rel="me"` link back to you, which
+Mastodon checks only when it processes the actor), or once after the upgrade if
+followers' servers still show an old profile:
+
+```sh
+curl -X POST https://example.com/users/alice/outbox \
+  -H "Authorization: Bearer $AP_PUBLISH_TOKEN" \
+  -H "Content-Type: application/activity+json" \
+  -d '{"type":"Update","object":"https://example.com/users/alice"}'
+```
+
+It answers `202` with the activity and sends the document that the actor IRI
+serves, whatever `object` embeds. With `?skipDelivery=1` it sends nothing and
+only records the current profile as sent, which also drops a waiting change.
+
 ## Object integrity proofs (FEP-8b32)
 
 Set `integrityKey` to an Ed25519 private JWK (for example the output of
@@ -238,7 +271,7 @@ future enhancement (its v1 JSON-LD subset and the AS2 context are tracked in
 Federation events flow through the injected `@dwk/log` `Logger`/`Metrics` seams
 (default no-op): `activitypub.signature.{accepted,rejected}`,
 `activitypub.inbox.{accepted,duplicate}`,
-`activitypub.delivery.{succeeded,failed,blocked}`, and
-`activitypub.publish.rejected`. Per the redaction policy, only reason codes,
+`activitypub.delivery.{succeeded,failed,blocked}`,
+`activitypub.profile.update`, and `activitypub.publish.rejected`. Per the redaction policy, only reason codes,
 activity types, and sanitized hosts are recorded — never key material, tokens,
 or bodies.

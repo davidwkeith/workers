@@ -72,6 +72,14 @@ Also contributes a read-only `@dwk/mcp` tool (`createActivitypubMcpTools` →
   default 30) elapses — a `report_prune` queue row scheduled at resolution
   time and swept from the alarm (#502), the same off-critical-path pattern
   as `pending_accept`/`verify_queue`/`actor_profile_queue`.
+- **Profile changes (#644).** The front door reports the profile to the DO's
+  internal `__profile` route once per isolate; the DO compares it with the last
+  one sent (`kv` `profileSource`) and sends one `Update` of the actor from the
+  `profile_update` queue. `profileSource` (`profile.ts`) is built from the
+  config as the owner wrote it, never from the emitted document: a release that
+  changes only our own output must not make every site message its followers.
+  Add a new option that reaches the actor document there, absent when unset.
+  Never write these `Update`s to the outbox.
 - **Hosting `Group` actors (#376).** `actor.type: "Group"` hosts a FEP-1b12
   community: members are `followers` (a `Follow`, or a `Join`/`Leave` targeting
   the Group actor itself rather than one of its owned events, is the same

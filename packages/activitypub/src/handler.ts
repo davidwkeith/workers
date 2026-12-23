@@ -47,6 +47,11 @@ import {
   OUTCOME_HEADER,
   type PendingMetric,
 } from "./log.js";
+import {
+  profileSource,
+  type ProfileReport,
+  type ProfileReportAction,
+} from "./profile.js";
 import { verifyInboxSignature, type InboxRequest } from "./signature.js";
 
 /** A `fetch`-compatible Worker handler. */
@@ -193,6 +198,93 @@ async function reportGoneActor(
   if (!response.ok) throw new Error(`gone report: ${response.status}`);
 }
 
+/** The actor document, as served at the actor IRI and sent in an `Update` of it. */
+function actorDocument(config: ResolvedConfig): Record<string, JsonValue> {
+  return buildActorDocument(config.iris, config.actor, config.publicKeyPem, {
+    sharedInbox: config.sharedInbox,
+    webfinger: config.webfinger,
+    url: config.url,
+    ...(config.integrityKey
+      ? {
+          assertionMethod: buildAssertionMethod(
+            config.iris.id,
+            config.integrityKey,
+          ),
+        }
+      : {}),
+  });
+}
+
+/** Hand the current profile to the actor's DO (see `object.ts`, `#onProfileReport`). */
+async function reportProfile(
+  config: ResolvedConfig,
+  env: ActivityPubEnv,
+  source: string,
+  action: ProfileReportAction,
+): Promise<Response> {
+  const report: ProfileReport = {
+    action,
+    source,
+    document: actorDocument(config),
+  };
+  return forwardToDo(config, env, `${config.iris.id}/__profile`, {
+    method: "POST",
+    body: JSON.stringify(report),
+    extra: {
+      [INTERNAL_HEADERS.internal]: "1",
+      "content-type": "application/json",
+    },
+  });
+}
+
+/** How long one isolate waits before it reports an unchanged profile again. */
+const PROFILE_REPORT_INTERVAL_MS = 60 * 60_000;
+
+/**
+ * The profile this isolate last reported, per actor. Module-level so that a
+ * composition that builds its handler on every request still reports once, not
+ * once per request, and keyed by namespace because an actor IRI names one
+ * object only within its own. An optimization only: the DO's own record decides
+ * whether anything is sent.
+ */
+const reportedProfiles = new WeakMap<
+  DurableObjectNamespace,
+  Map<string, { source: string; at: number }>
+>();
+
+/**
+ * Report the current profile to the DO, at most once per isolate and
+ * {@link PROFILE_REPORT_INTERVAL_MS}, so that a changed profile is noticed on
+ * the first request after a deploy (#644). Never fails the request it rides on.
+ */
+async function reportProfileOnce(
+  config: ResolvedConfig,
+  env: ActivityPubEnv,
+  source: string,
+): Promise<void> {
+  let reported = reportedProfiles.get(env.ACTOR);
+  if (!reported) reportedProfiles.set(env.ACTOR, (reported = new Map()));
+  const actor = config.iris.id;
+  const last = reported.get(actor);
+  const now = Date.now();
+  if (last?.source === source && now - last.at < PROFILE_REPORT_INTERVAL_MS) {
+    return;
+  }
+  // Recorded before the report so that concurrent requests send only one.
+  const entry = { source, at: now };
+  reported.set(actor, entry);
+  try {
+    const response = await reportProfile(config, env, source, "compare");
+    await response.body?.cancel();
+    if (!response.ok) throw new Error(`profile report: ${response.status}`);
+  } catch {
+    if (reported.get(actor) === entry) reported.delete(actor);
+    emit(config, "warn", ActivityPubLogEvent.ProfileUpdate, {
+      outcome: "report_failed",
+    });
+  }
+}
+
 /**
  * Replay the DO's drained counter deltas (see `object.ts`
  * `#drainPendingMetrics`) into the injected `Metrics` seam — wired here at the
@@ -277,6 +369,7 @@ export function createActivityPub(
 ): ActivityPubHandler {
   const resolved = resolveConfig(config);
   const iris = resolved.iris;
+  const source = profileSource(config);
 
   const actorPath = pathOf(iris.id);
   const inboxPath = pathOf(iris.inbox);
@@ -298,6 +391,13 @@ export function createActivityPub(
     const url = new URL(request.url);
     const path = url.pathname;
     const method = request.method.toUpperCase();
+
+    // A changed profile reaches the package only as a new config, so the first
+    // request to each isolate tells the DO what the profile is now. In the
+    // background where there is one: no peer waits for it.
+    const report = reportProfileOnce(resolved, env, source);
+    if (typeof ctx?.waitUntil === "function") ctx.waitUntil(report);
+    else await report;
 
     // --- NodeInfo (static discovery + mostly-static 2.1 doc) ---------------
     if (path === "/.well-known/nodeinfo" && method === "GET") {
@@ -323,21 +423,7 @@ export function createActivityPub(
       // Serve AS2 to federation peers; an HTML profile page is out of scope.
       // A strict client may still content-negotiate for the JSON-LD profile
       // variant (§3.2), so the response Content-Type honors `Accept`.
-      const body = JSON.stringify(
-        buildActorDocument(iris, resolved.actor, resolved.publicKeyPem, {
-          sharedInbox: resolved.sharedInbox,
-          webfinger: resolved.webfinger,
-          url: resolved.url,
-          ...(resolved.integrityKey
-            ? {
-                assertionMethod: buildAssertionMethod(
-                  iris.id,
-                  resolved.integrityKey,
-                ),
-              }
-            : {}),
-        }),
-      );
+      const body = JSON.stringify(actorDocument(resolved));
       return new Response(method === "HEAD" ? null : body, {
         status: 200,
         headers: {
@@ -516,6 +602,17 @@ export function createActivityPub(
           reason: "invalid_skip_delivery",
         });
         return text(400, "`skipDelivery` must be `1` when present");
+      }
+      // An owner `Update` of the actor itself (#644) sends the served document,
+      // whatever the body embeds, so followers never get a profile that the
+      // actor IRI contradicts. It is never written to the outbox.
+      if (path === outboxPath && isUpdateOf(body, iris.id)) {
+        return reportProfile(
+          resolved,
+          env,
+          source,
+          skipDelivery === "1" ? "record" : "send",
+        );
       }
       const extra: Record<string, string> = {
         [INTERNAL_HEADERS.publish]: "1",
@@ -746,6 +843,19 @@ function selfDeleteActor(body: Uint8Array): string | undefined {
   return actor !== undefined && actor === objectId(record.object)
     ? actor
     : undefined;
+}
+
+/** Whether an owner-published body is an `Update` whose `object` is `iri`. */
+function isUpdateOf(body: Uint8Array, iri: string): boolean {
+  let activity: unknown;
+  try {
+    activity = JSON.parse(new TextDecoder().decode(body));
+  } catch {
+    return false;
+  }
+  if (!activity || typeof activity !== "object") return false;
+  const record = activity as Record<string, JsonValue>;
+  return record.type === "Update" && objectId(record.object) === iri;
 }
 
 /** Whether `iri` is `https:` and has the origin of `other` (when given). */

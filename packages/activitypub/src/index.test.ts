@@ -540,8 +540,9 @@ describe("inbox", () => {
         waitCtx,
       );
       expect(res.status).toBe(202);
-      // The report to the DO runs through `waitUntil`, not before the 202.
-      expect(background).toHaveLength(1);
+      // The report to the DO runs through `waitUntil`, not before the 202,
+      // beside the isolate's first profile report.
+      expect(background).toHaveLength(2);
       await Promise.all(background);
       expect(await goneRows(stub)).toEqual([{ actor: GONE }]);
     });
@@ -643,7 +644,8 @@ describe("inbox", () => {
         waitCtx,
       );
       expect(res.status).toBe(202);
-      expect(background).toHaveLength(1);
+      // The gone report, and the isolate's first profile report.
+      expect(background).toHaveLength(2);
       await Promise.all(background);
       expect(await goneRows(stub)).toEqual([{ actor: SLOW }]);
     });
