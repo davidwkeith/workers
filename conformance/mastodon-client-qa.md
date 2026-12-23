@@ -180,6 +180,13 @@ follows about 140 accounts.
    `url: ""`. Ice Cubes decodes that field as a Swift `URL`, which refuses an
    empty string, so it dropped the whole page. Fixed: attachments without an
    absolute http(s) `url` are left out. Fixture-tested.
+2. **Pictures from Mastodon do not show** (found in the code and the stored
+   posts, not yet seen in the app) — Mastodon federates every picture as
+   `Document` with the kind in `mediaType`. It rendered as `"unknown"`, which
+   Ice Cubes skips. Fixed: `mediaType` decides for a `Document`.
+3. **Posts show the current time** (found the same way) — Mastodon federates
+   `published` without milliseconds, and Ice Cubes parses only dates that have
+   them. Fixed: `created_at` always has milliseconds, in UTC.
 
 ## Result
 
