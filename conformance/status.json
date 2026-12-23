@@ -221,8 +221,8 @@
             },
             "fedify": {
               "status": "passing",
-              "report": "https://github.com/davidwkeith/workers/actions/runs/51200302634",
-              "lastRun": "2026-12-22T23:43:53Z"
+              "report": "https://github.com/davidwkeith/workers/actions/runs/51209918956",
+              "lastRun": "2026-12-23T00:38:15Z"
             },
             "pixelfed": {
               "status": "passing",
