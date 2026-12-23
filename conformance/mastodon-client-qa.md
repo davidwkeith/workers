@@ -168,6 +168,19 @@ run surfaced three findings:
    a real `avatar` URL in the conformance target's config, but nothing in
    `@dwk/mastodon-api` needs to change.
 
+## Quirks surfaced (2026-12-23 Ice Cubes on macOS, dwk.io)
+
+Not a full run of this procedure: the owner signed in to a live site that
+follows about 140 accounts.
+
+1. **Home timeline: "An error occurred while loading posts"** — the server
+   answered `200`, but the page held posts with a link preview. Mastodon
+   federates a preview as an attachment with an `href` and no `url`
+   (`{ type: "Link", href }`), and `media_attachments` then had an entry with
+   `url: ""`. Ice Cubes decodes that field as a Swift `URL`, which refuses an
+   empty string, so it dropped the whole page. Fixed: attachments without an
+   absolute http(s) `url` are left out. Fixture-tested.
+
 ## Result
 
 |                    |                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |

@@ -331,7 +331,10 @@ Pure functions in `@dwk/mastodon-api`, fixture-tested:
   passes through a small allowlist HTML sanitizer at read time (the stored
   JSON is attacker-supplied; budget-friendly — no heavy sanitizer deps).
   `attachment` → `media_attachments` (type, `url`, `description` ← `name`,
-  `blurhash`); `summary` → `spoiler_text` with `sensitive`; `inReplyTo` →
+  `blurhash`), without the attachments that have no absolute http(s) `url`:
+  Mastodon federates a link preview as a `Link` attachment with only an
+  `href`, and one empty `url` makes a strict client reject the whole page;
+  `summary` → `spoiler_text` with `sensitive`; `inReplyTo` →
   `in_reply_to_id` when it resolves to a local snowflake, else null.
   Counters (`replies_count`, `reblogs_count`, `favourites_count`) are
   computed cheaply where possible and `0` otherwise — clients render zeros
