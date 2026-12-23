@@ -34,10 +34,14 @@
       "workerd"
     ],
     "overrides": {
-      "vite": "^8.1.5",
+      "vite": "^8.1.7",
       "@opentelemetry/core": "^2.9.0",
-      "body-parser": "^2.3.0",
-      "sharp": "^0.35.3"
+      "body-parser": "^2.4.0",
+      "sharp": "^0.35.3",
+      "es-toolkit": "^1.53.1",
+      "miniflare@5.20260815.0-alpha>undici": "^7.30.1",
+      "miniflare@5.20260815.0-alpha>ws": "^8.23.0",
+      "@cloudflare/vitest-pool-workers@0.23.0>zod": "^4.6.6"
     }
   },
   "devDependencies": {
