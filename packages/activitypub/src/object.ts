@@ -57,6 +57,11 @@ import {
   DeliveryBlockedError,
 } from "./delivery.js";
 import { DEFAULT_USER_AGENT } from "./http.js";
+import {
+  PROFILE_UPDATE_DELAY_MS,
+  buildProfileUpdate,
+  type ProfileReport,
+} from "./profile.js";
 import { signGetRequest } from "./signature.js";
 import {
   importIntegritySigner,
@@ -76,6 +81,7 @@ export const ALARM_QUEUES = [
   "verify_queue",
   "actor_profile_queue",
   "report_prune",
+  "profile_update",
 ] as const;
 
 /** How long a seen activity `id` is remembered for dedup (7 days). */
@@ -408,6 +414,15 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     this.#sql.exec(
       `CREATE INDEX IF NOT EXISTS idx_report_prune_next_at ON report_prune (next_at)`,
     );
+    // The changed profile waiting to be sent to followers (#644): at most one
+    // row, replaced by each further change, due once the changes have settled.
+    // The last profile sent is the `profileSource` kv entry, and `since` (kv
+    // `profileSince`) is when an isolate last started to serve that profile.
+    this.#sql.exec(
+      `CREATE TABLE IF NOT EXISTS profile_update (
+         id INTEGER PRIMARY KEY CHECK (id = 1), source TEXT NOT NULL,
+         since INTEGER NOT NULL, document TEXT NOT NULL, next_at INTEGER NOT NULL)`,
+    );
     // Counter deltas for alarm-driven work (delivery outcomes), accumulated
     // here because the DO cannot call the injected `Metrics` seam across the
     // isolate boundary; drained to the front door via a response header on the
@@ -608,6 +623,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       // Resolve due auto-Accepts first so a newly-resolved inbox is attempted
       // in this same pass (see `alarm()`).
       const resolved = await this.#processPendingAccepts();
+      this.#processProfileUpdate();
       const due = await this.#processDeliveries();
       const verified = await this.#processVerifications();
       const profiles = await this.#processActorProfiles();
@@ -621,6 +637,14 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       }
       if (method !== "POST") return text(405, "Method Not Allowed");
       return this.#onGoneReport(request);
+    }
+    // The front door's report of the current profile (#644). Internal only.
+    if (path === `${pathOf(iris.id)}/__profile`) {
+      if (request.headers.get(INTERNAL_HEADERS.internal) !== "1") {
+        return text(404, "not found");
+      }
+      if (method !== "POST") return text(405, "Method Not Allowed");
+      return this.#onProfileReport(request);
     }
     // Owner-only inbox listing for the `@dwk/mcp` tool contribution
     // (`activitypub_list_inbox`). Distinct from `iris.inbox`, which stays
@@ -2233,6 +2257,130 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
   }
 
   /**
+   * Compare the reported profile with the last one followers were told about
+   * (#644), or act on the owner's own request (see `ProfileReportAction`).
+   *
+   * An actor with nothing recorded yet (new, or upgraded from a version
+   * without this) records the profile and sends nothing: there is no telling
+   * whether it changed, and sending would make every upgraded site message
+   * all of its followers at once.
+   *
+   * Isolates of the previous deploy can still answer, and report the profile
+   * they were deployed with. Such a report is out of date, not a change back,
+   * so it is ignored (or, for the owner's own request, refused).
+   */
+  async #onProfileReport(request: Request): Promise<Response> {
+    const { action, source, since, document } =
+      (await request.json()) as ProfileReport;
+    const sent = this.#kvGet("profileSource");
+    const waiting = this.#sql
+      .exec<{ source: string; since: number }>(
+        `SELECT source, since FROM profile_update`,
+      )
+      .toArray()[0];
+    const current = waiting ?? {
+      source: sent,
+      since: Number(this.#kvGet("profileSince") ?? 0),
+    };
+    if (source !== current.source && since < current.since) {
+      return action === "compare"
+        ? new Response(null, { status: 204 })
+        : text(409, "A previous version of the site answered. Try again.");
+    }
+    if (action === "send") {
+      const activity = this.#sendProfileUpdate(
+        source,
+        since,
+        document,
+        "owner",
+      );
+      await this.#armAlarm();
+      return json(202, activity);
+    }
+    if (action === "record" || sent === null || sent === source) {
+      // Nothing to tell, which also withdraws a change that was undone.
+      this.#recordProfileSent(source, since);
+      return action === "record"
+        ? json(202, buildProfileUpdate(document))
+        : new Response(null, { status: 204 });
+    }
+    // A further change restarts the delay; a repeat of the same one (each
+    // isolate reports for itself) does not.
+    this.#sql.exec(
+      `INSERT INTO profile_update (id, source, since, document, next_at)
+         VALUES (1, ?, ?, ?, ?)
+         ON CONFLICT (id) DO UPDATE SET
+           next_at = CASE WHEN source = excluded.source
+                          THEN next_at ELSE excluded.next_at END,
+           source = excluded.source, since = MAX(since, excluded.since),
+           document = excluded.document`,
+      source,
+      since,
+      JSON.stringify(document),
+      Date.now() + PROFILE_UPDATE_DELAY_MS,
+    );
+    await this.#armAlarm();
+    return new Response(null, { status: 204 });
+  }
+
+  /** Send the waiting profile change, once it is due. */
+  #processProfileUpdate(): void {
+    const row = this.#sql
+      .exec<{ source: string; since: number; document: string }>(
+        `SELECT source, since, document FROM profile_update WHERE next_at <= ?`,
+        Date.now(),
+      )
+      .toArray()[0];
+    if (!row) return;
+    this.#sendProfileUpdate(
+      row.source,
+      row.since,
+      JSON.parse(row.document) as Record<string, JsonValue>,
+      "change",
+    );
+  }
+
+  /**
+   * Queue an `Update` of the actor for every confirmed follower, and record
+   * the profile as sent. One copy per distinct inbox: the activity names no
+   * follower, so followers behind one shared inbox need only one. Never
+   * written to the outbox, whose total peers show as the number of posts.
+   */
+  #sendProfileUpdate(
+    source: string,
+    since: number,
+    document: Record<string, JsonValue>,
+    trigger: "change" | "owner",
+  ): Record<string, JsonValue> {
+    const activity = buildProfileUpdate(document);
+    const body = JSON.stringify(activity);
+    const inboxes = this.#sql
+      .exec<{ inbox: string }>(
+        `SELECT DISTINCT inbox FROM followers WHERE inbox IS NOT NULL`,
+      )
+      .toArray();
+    for (const { inbox } of inboxes) this.#enqueueDelivery(inbox, body);
+    this.#recordProfileSent(source, since);
+    this.#logDelivery(ActivityPubLogEvent.ProfileUpdate, {
+      outcome: "queued",
+      trigger,
+      inboxes: inboxes.length,
+    });
+    return activity;
+  }
+
+  /** Record the profile followers have, which leaves no change waiting. */
+  #recordProfileSent(source: string, since: number): void {
+    const known =
+      this.#kvGet("profileSource") === source
+        ? Number(this.#kvGet("profileSince") ?? 0)
+        : 0;
+    this.#kvPut("profileSource", source);
+    this.#kvPut("profileSince", String(Math.max(known, since)));
+    this.#sql.exec(`DELETE FROM profile_update`);
+  }
+
+  /**
    * Additionally deliver an owner-published activity to a named `audience`
    * Group's inbox, when it resolves to a safe target (FEP-1b12 §2.3): a
    * community post or vote reaches the community this way, which then
@@ -3754,7 +3902,8 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       event === ActivityPubLogEvent.DeliverySucceeded ||
       event === ActivityPubLogEvent.DeliveryDeferred ||
       event === ActivityPubLogEvent.CircuitClosed ||
-      event === ActivityPubLogEvent.FollowerGone
+      event === ActivityPubLogEvent.FollowerGone ||
+      event === ActivityPubLogEvent.ProfileUpdate
         ? "info"
         : fields.dropped === true
           ? "error"
@@ -4714,23 +4863,25 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
 
   /** Schedule the alarm for the earliest pending delivery or accept, if any. */
   async #armAlarm(): Promise<void> {
-    const next = this.#sql
-      .exec<{
-        next_at: number | null;
-      }>(
-        `SELECT MIN(next_at) AS next_at FROM (${ALARM_QUEUES.map(
-          (table) => `SELECT next_at FROM ${table}`,
-        ).join(" UNION ALL ")})`,
-      )
-      .one().next_at;
-    if (next === null) return;
-    await this.ctx.storage.setAlarm(next);
+    // One query per table: Durable Object SQLite refuses a `UNION` of more
+    // than five terms.
+    const due = ALARM_QUEUES.flatMap(
+      (table) =>
+        this.#sql
+          .exec<{
+            next_at: number | null;
+          }>(`SELECT MIN(next_at) AS next_at FROM ${table}`)
+          .one().next_at ?? [],
+    );
+    if (due.length === 0) return;
+    await this.ctx.storage.setAlarm(Math.min(...due));
   }
 
   override async alarm(): Promise<void> {
     // Resolve any due auto-Accepts first so a newly-resolved inbox is attempted
     // in this same pass, not deferred to the next wake.
     await this.#processPendingAccepts();
+    this.#processProfileUpdate();
     await this.#processDeliveries();
     await this.#processVerifications();
     await this.#processActorProfiles();
