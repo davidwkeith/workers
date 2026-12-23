@@ -95,6 +95,9 @@ section before proceeding to the version bump below.
     tags don't survive the step — see the gotcha).
 - **`@dwk/server` is `"private": true`** — the Node/Express self-hosting host
   ships only as a Docker image and is never published to npm.
+  `privatePackages.version` in `.changeset/config.json` lets Changesets bump
+  it (the Changesets 3 default skips private packages); without a bump, the
+  Release workflow publishes no new image.
 
 ### Prerequisites (one-time)
 
