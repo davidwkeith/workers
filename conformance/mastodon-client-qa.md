@@ -210,6 +210,7 @@ and the home timeline work. These views failed:
 2. **Metrics** shows zeros — no route for `GET /api/v2/notifications`.
    Added in #660, not yet seen in the app.
 3. **Search** — no route for `GET /api/v2/search`.
+   Added in #661, not yet seen in the app.
 4. **Edit profile** — no route for `PATCH /api/v1/accounts/update_credentials`.
 5. **Unfollow** — no route for `POST /api/v1/accounts/:id/unfollow`.
 

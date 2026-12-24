@@ -24,7 +24,6 @@
       "POST /api/v1/accounts/{id}/unpin": "planned",
       "GET /api/v1/accounts/familiar_followers": "planned",
       "GET /api/v1/accounts/lookup": "planned",
-      "GET /api/v1/accounts/search": "planned",
       "PATCH /api/v1/accounts/update_credentials": "planned"
     },
     "announcements": {
@@ -204,9 +203,6 @@
       "GET /api/v1/scheduled_statuses/{id}": "planned",
       "PUT /api/v1/scheduled_statuses/{id}": "planned",
       "DELETE /api/v1/scheduled_statuses/{id}": "planned"
-    },
-    "search": {
-      "GET /api/v2/search": "planned"
     },
     "statuses": {
       "GET /api/v1/statuses": "planned (new in 4.3.0)",
