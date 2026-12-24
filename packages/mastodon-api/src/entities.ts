@@ -711,7 +711,8 @@ export function statusEntity(
 }
 
 /**
- * `Like`/`Announce`/reply-`Create`/`Follow` row → `Notification`, or `null`
+ * `Like`/`Announce`/`Follow` row, or a `Create` that replies to the owner or
+ * has a `Mention` tag for the owner → `Notification`, or `null`
  * if the row fits none of the notification types (design doc: "Rows that
  * fit no type are omitted from this endpoint"). A `Join` is the FEP-1b12
  * membership synonym for `Follow` on a `Group` actor and renders the same
@@ -775,11 +776,15 @@ export function notificationEntity(
   }
   if (type === "Create") {
     const object = activity.object;
-    const inReplyTo =
+    const post: Record<string, unknown> =
       object && typeof object === "object" && !Array.isArray(object)
-        ? (object as Record<string, unknown>).inReplyTo
-        : undefined;
-    if (typeof inReplyTo === "string" && inReplyTo.startsWith(opts.baseUrl)) {
+        ? (object as Record<string, unknown>)
+        : {};
+    const { inReplyTo, tag } = post;
+    if (
+      (typeof inReplyTo === "string" && inReplyTo.startsWith(opts.baseUrl)) ||
+      mentions(tag, opts.baseUrl).some(({ id }) => id === OWNER_ACCOUNT_ID)
+    ) {
       return {
         id: entry.id,
         type: "mention",

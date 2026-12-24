@@ -311,14 +311,18 @@ boost by the group.
 asks for it whatever the server's version, and shows zeros on a `404`. Each
 notification is a group of one, with the `ungrouped-{id}` key that Mastodon uses
 for a notification it does not group. A larger group would have to count its
-members on every page, which the backend seam cannot do. `types[]`,
-`exclude_types[]` and `account_id` are applied; the route reads on through at
-most five backend pages to fill a filtered one. `limit` is 40 by default and 80
+members on every page, which the backend seam cannot do. `limit` is 40 by default and 80
 at most. `most_recent_notification_id` is a JSON number, as Mastodon sends it
 (its documentation says string), with every digit of the snowflake. The other
 v2 notification routes (`policy`, `unread_count`, `:group_key`) are not there,
 so the `version` string MUST stay below `4.3`: from that version clients use
 them and the grouped list in place of the v1 one.
+
+Both notification routes apply `types[]`, `exclude_types[]` and `account_id`, and
+read on through at most five backend pages to fill a filtered one. The types also
+go to the backend, so that a mention is found behind any number of newer likes.
+The Mentions list of Ice Cubes is the v1 route with an `exclude_types[]` for each
+other type.
 
 List endpoints (`timelines/home`, `notifications`,
 `accounts/:id/statuses`) accept `limit`, `max_id`, `since_id`, `min_id`
@@ -424,8 +428,10 @@ for the full cursor contract (`max_received_at`/`since_received_at`/
   `EmojiReact`: Mastodon has no reaction notification type, so the emoji is
   not shown), `Announce` of the owner's own post → `reblog` (the backend leaves
   out a followed account's boost of someone else's post), a
-  `Create` whose `inReplyTo` targets this instance → `mention` (with the
-  full mapped `Status` attached); `Follow` (or its FEP-1b12 `Group`
+  `Create` whose `inReplyTo` targets this instance, or that has a `Mention` tag
+  for the owner → `mention` (with the full mapped `Status` attached). An edit
+  gives no notification. `@dwk/activitypub` also keeps a tagged post that is not
+  a reply in the home timeline, when the owner follows its author; `Follow` (or its FEP-1b12 `Group`
   membership synonym `Join`) → `follow` — `@dwk/activitypub`'s `#onFollow`
   stores the activity in `inbox` for each *new* follower, so a re-Follow
   from an existing follower is not a fresh notification; any other row maps

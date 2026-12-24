@@ -20,6 +20,7 @@ import {
   actorIri,
   buildCollection,
   buildCollectionPage,
+  mentionsActor,
   objectId,
   objectType,
   quotedObjectIri,
@@ -4438,7 +4439,14 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
    */
   #classifyClientEntry(
     activity: ActivityObject,
-  ): "timeline" | "favourite" | "reblog" | "mention" | "follow" | null {
+  ):
+    | "timeline"
+    | "favourite"
+    | "reblog"
+    | "mention"
+    | "tagged"
+    | "follow"
+    | null {
     const type = activity.type;
     if (type === "Create" || type === "Update") {
       // A reply/mention targeting this actor is a notification, not a
@@ -4462,7 +4470,11 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       const objType = objectType(activity.object);
       const postShapes = ["Note", "Article", "Page", "Video"];
       if (objType !== undefined && postShapes.includes(objType)) {
-        return "timeline";
+        // A post that names this actor without a reply to it. The caller also
+        // keeps it in the timeline when the owner follows its author.
+        return mentionsActor(object, this.#config!.iris.id)
+          ? "tagged"
+          : "timeline";
       }
       return null;
     }
@@ -4472,6 +4484,42 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     if (type === "Announce") return "reblog";
     if (type === "Follow" || type === "Join") return "follow";
     return null;
+  }
+
+  /**
+   * The Mastodon type of the notification that a stored activity is, or `null`
+   * for none. An edit (`Update`) is none: the `Create` already gave one.
+   */
+  #notificationType(
+    activity: ActivityObject,
+  ): "favourite" | "reblog" | "mention" | "follow" | null {
+    const classification = this.#classifyClientEntry(activity);
+    switch (classification) {
+      case "mention":
+      case "tagged":
+        return activity.type === "Create" ? "mention" : null;
+      case "reblog":
+        return this.#isOwnPost(objectId(activity.object)) ? "reblog" : null;
+      case "timeline":
+        return null;
+      default:
+        return classification;
+    }
+  }
+
+  /** Whether the owner follows one of these accounts, and it accepted. */
+  #followsAny(...actors: (string | null | undefined)[]): boolean {
+    return actors.some(
+      (actor) =>
+        !!actor &&
+        this.#sql
+          .exec<{ n: number }>(
+            `SELECT EXISTS (SELECT 1 FROM following
+               WHERE actor = ? AND state = 'accepted') AS n`,
+            actor,
+          )
+          .one().n > 0,
+    );
   }
 
   /** Whether an object IRI names a post by the owner, held or not. */
@@ -4524,6 +4572,8 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     // `author=<iri>` restricts a timeline read to one remote actor's rows
     // (`accounts/:id/statuses` for a remote account); the outbox is skipped.
     const author = kind === "timeline" ? url.searchParams.get("author") : null;
+    // `types=mention,follow` restricts a notifications read to these.
+    const types = url.searchParams.get("types")?.split(",");
     const passesFilter = clientStatusFilter(
       url.searchParams,
       (activity) =>
@@ -4592,16 +4642,30 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
            AND (verify_state IS NULL OR verify_state = 'verified')`
       : // A blocked or muted account is out of the owner's home and
         // notifications, but its profile still shows its posts.
+        // A post that does not name the owner is no notification. It is left
+        // out here so that the many posts of the followed accounts do not use
+        // up MAX_SCAN_BATCHES and hide the older notifications.
         `${boundWhere} AND NOT EXISTS (
            SELECT 1 FROM (
              SELECT actor FROM blocked
              UNION ALL
              SELECT actor FROM muted WHERE (until IS NULL OR until > ?)
                ${kind === "notifications" ? "AND notifications = 1" : ""}
-           ) hidden WHERE hidden.actor IN (${INBOX_ACTOR}, relayed_by))`;
+           ) hidden WHERE hidden.actor IN (${INBOX_ACTOR}, relayed_by))
+         ${
+           kind === "notifications"
+             ? `AND (COALESCE(type, json_extract(json, '$.type'))
+                       NOT IN ('Create', 'Update')
+                     OR instr(json, ?) > 0)`
+             : ""
+         }`;
     const params = author
       ? [...boundParams, author, author]
-      : [...boundParams, Date.now()];
+      : [
+          ...boundParams,
+          Date.now(),
+          ...(kind === "notifications" ? [this.#config!.iris.id] : []),
+        ];
 
     const order = oldestFirst ? "ASC" : "DESC";
     const matches: {
@@ -4677,21 +4741,27 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       for (const row of rows) {
         const activity = JSON.parse(row.json) as ActivityObject;
         const classification = this.#classifyClientEntry(activity);
-        const wanted = author
-          ? // On a profile, a reply to the owner and a boost are posts too.
-            // A boost of a post that is not held has nothing to show.
+        let wanted: boolean;
+        if (kind === "notifications") {
+          const type = this.#notificationType(activity);
+          wanted = type !== null && (!types || types.includes(type));
+        } else if (author) {
+          // On a profile, a reply to the owner and a boost are posts too.
+          // A boost of a post that is not held has nothing to show.
+          wanted =
             passesFilter(activity, row.relayed_by === author) &&
             (classification === "timeline" ||
               classification === "mention" ||
+              classification === "tagged" ||
               (activity.type === "Announce" &&
-                !!this.#clientResolved(activity as unknown as JsonValue).boost))
-          : kind === "timeline"
-            ? classification === "timeline"
-            : classification === "favourite" ||
-              (classification === "reblog" &&
-                this.#isOwnPost(objectId(activity.object))) ||
-              classification === "mention" ||
-              classification === "follow";
+                !!this.#clientResolved(activity as unknown as JsonValue)
+                  .boost));
+        } else {
+          wanted =
+            classification === "timeline" ||
+            (classification === "tagged" &&
+              this.#followsAny(actorIri(activity.actor), row.relayed_by));
+        }
         if (wanted) {
           matches.push({
             seq: row.seq,

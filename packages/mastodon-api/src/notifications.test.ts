@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { api, resetDb, obtainAccessToken, testConfig } from "./test-harness.js";
 import type {
   BackendEntry,
+  BackendNotificationQuery,
   BackendPageQuery,
   MastodonBackend,
 } from "./backend.js";
@@ -208,6 +209,91 @@ describe("GET /api/v1/notifications", () => {
     const body = (await response.json()) as unknown[];
     expect(body).toHaveLength(0);
     expect(response.headers.get("link")).toBeNull();
+  });
+
+  it("shows only mentions for the exclude_types[] that the Mentions list of Ice Cubes sends", async () => {
+    await resetDb();
+    const token = await obtainAccessToken();
+    const row = (n: number, activity: Record<string, unknown>) => ({
+      id: encodeSnowflake(1_753_000_000_000 + n, n),
+      receivedAt: 1_753_000_000_000 + n,
+      objectType: null,
+      relayedBy: null,
+      activity: { actor: `https://remote.example/users/u${n}`, ...activity },
+    });
+    const owner = "https://owner.example/users/owner";
+    const all = [
+      row(4, { type: "Follow", object: owner }),
+      row(3, {
+        type: "Create",
+        object: {
+          id: "https://remote.example/objects/3",
+          type: "Note",
+          content: "<p>@owner hello</p>",
+          tag: [{ type: "Mention", href: owner, name: "@owner@owner.example" }],
+        },
+      }),
+      row(2, { type: "Like", object: `${owner}/outbox/1` }),
+      row(1, {
+        type: "Create",
+        object: {
+          id: "https://remote.example/objects/1",
+          type: "Note",
+          tag: [
+            {
+              type: "Mention",
+              href: "https://remote.example/users/dana",
+              name: "@dana",
+            },
+          ],
+        },
+      }),
+    ];
+    const queries: BackendNotificationQuery[] = [];
+    const cfg = {
+      ...testConfig,
+      backend: {
+        ...fakeBackend([]),
+        // Pays no attention to `types`, as an older backend.
+        notifications: async (query: BackendNotificationQuery) => {
+          queries.push(query);
+          return { entries: all };
+        },
+      },
+    };
+    const list = async (query: string) => {
+      const response = await api(cfg)(
+        new Request(`https://owner.example/api/v1/notifications?${query}`, {
+          headers: { authorization: `Bearer ${token}` },
+        }),
+      );
+      expect(response.status).toBe(200);
+      return (await response.json()) as {
+        type: string;
+        account: { id: string };
+        status: { uri: string } | null;
+      }[];
+    };
+    const excluded = ["follow", "follow_request", "reblog", "status"]
+      .concat(["favourite", "poll", "update", "quote", "quoted_update"])
+      .map((type) => `exclude_types[]=${type}`)
+      .join("&");
+    const mentions = await list(`limit=30&${excluded}`);
+    expect(mentions.map((n) => [n.type, n.status?.uri])).toEqual([
+      ["mention", "https://remote.example/objects/3"],
+    ]);
+    expect(queries[0]?.types).toEqual(["mention"]);
+
+    expect((await list("types[]=follow")).map((n) => n.type)).toEqual([
+      "follow",
+    ]);
+    const { id } = mentions[0]!.account;
+    expect(await list(`account_id=${id}`)).toHaveLength(1);
+    // No type is left, so the backend is not asked.
+    const asked = queries.length;
+    expect(await list("types[]=poll")).toEqual([]);
+    expect(queries).toHaveLength(asked);
+    expect(await list("")).toHaveLength(3);
   });
 
   it("clamps limit to the configured max", async () => {
