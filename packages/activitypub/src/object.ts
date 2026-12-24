@@ -20,6 +20,7 @@ import {
   actorIri,
   buildCollection,
   buildCollectionPage,
+  mentionsActor,
   objectId,
   objectType,
   quotedObjectIri,
@@ -195,6 +196,35 @@ const ACTOR_COUNTS_BATCH = 5;
 /** SQL for an inbox row's actor IRI, bare or embedded (indexed). */
 const INBOX_ACTOR =
   "COALESCE(json_extract(json, '$.actor.id'), json_extract(json, '$.actor'))";
+/** An inbox row's activity type, also for a row older than the column. */
+const INBOX_TYPE = "COALESCE(type, json_extract(json, '$.type'))";
+/** The activity types behind each Mastodon notification type. */
+const NOTIFICATION_ACTIVITIES: Readonly<Record<string, readonly string[]>> = {
+  mention: ["Create"],
+  favourite: ["Like", "EmojiReact"],
+  reblog: ["Announce"],
+  follow: ["Follow", "Join"],
+};
+/** What an inbox `Announce` boosts, for a query that also reads `outbox`. */
+const BOOSTED = `COALESCE(inbox.target,
+  json_extract(inbox.json, '$.object.id'), json_extract(inbox.json, '$.object'))`;
+/**
+ * SQL for the inbox rows that can be a notification. The parameters are the
+ * activity types (`count` of them), and three times the actor's IRI.
+ *
+ * All of this is in SQL because the scan stops at `MAX_SCAN_BATCHES`: rows that
+ * are no notification must not use it up and hide the older ones. Those are the
+ * posts of the followed accounts that do not name the owner, and their boosts
+ * of other people's posts. A post of the owner is under the actor's IRI, or in
+ * the outbox with an address of its own, such as a page on the site.
+ */
+const notificationRows = (count: number): string =>
+  `${INBOX_TYPE} IN (${Array(count).fill("?").join(", ")})
+   AND (${INBOX_TYPE} <> 'Create' OR instr(json, ?) > 0)
+   AND (${INBOX_TYPE} <> 'Announce'
+     OR substr(${BOOSTED}, 1, length(?) + 1) = ? || '/'
+     OR EXISTS (SELECT 1 FROM outbox
+          WHERE json_extract(outbox.json, '$.object.id') = ${BOOSTED}))`;
 /** Most stored rows one post search reads in each table, newest first. */
 const MAX_SEARCHED_ROWS = 10_000;
 /** Most posts one search parses to test their text. */
@@ -4438,7 +4468,14 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
    */
   #classifyClientEntry(
     activity: ActivityObject,
-  ): "timeline" | "favourite" | "reblog" | "mention" | "follow" | null {
+  ):
+    | "timeline"
+    | "favourite"
+    | "reblog"
+    | "mention"
+    | "tagged"
+    | "follow"
+    | null {
     const type = activity.type;
     if (type === "Create" || type === "Update") {
       // A reply/mention targeting this actor is a notification, not a
@@ -4462,31 +4499,34 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       const objType = objectType(activity.object);
       const postShapes = ["Note", "Article", "Page", "Video"];
       if (objType !== undefined && postShapes.includes(objType)) {
-        return "timeline";
+        // A post that names this actor without a reply to it. The caller also
+        // keeps it in the timeline when the owner follows its author.
+        return mentionsActor(object, this.#config!.iris.id)
+          ? "tagged"
+          : "timeline";
       }
       return null;
     }
     if (type === "Like" || type === "EmojiReact") return "favourite";
-    // The caller checks whose post it is (`#isOwnPost`): a followed account also
+    // `notificationRows` checks whose post it is: a followed account also
     // delivers its boosts of other people's posts here.
     if (type === "Announce") return "reblog";
     if (type === "Follow" || type === "Join") return "follow";
     return null;
   }
 
-  /** Whether an object IRI names a post by the owner, held or not. */
-  #isOwnPost(iri: string | null | undefined): boolean {
-    if (!iri) return false;
-    if (iri.startsWith(`${this.#config!.iris.id}/`)) return true;
-    // A post published with an address of its own, such as a page on the site.
-    return (
-      this.#sql
-        .exec<{ n: number }>(
-          `SELECT EXISTS (SELECT 1 FROM outbox
-             WHERE json_extract(json, '$.object.id') = ?) AS n`,
-          iri,
-        )
-        .one().n > 0
+  /** Whether the owner follows one of these accounts, and it accepted. */
+  #followsAny(...actors: (string | null | undefined)[]): boolean {
+    return actors.some(
+      (actor) =>
+        !!actor &&
+        this.#sql
+          .exec<{ n: number }>(
+            `SELECT EXISTS (SELECT 1 FROM following
+               WHERE actor = ? AND state = 'accepted') AS n`,
+            actor,
+          )
+          .one().n > 0,
     );
   }
 
@@ -4524,6 +4564,12 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     // `author=<iri>` restricts a timeline read to one remote actor's rows
     // (`accounts/:id/statuses` for a remote account); the outbox is skipped.
     const author = kind === "timeline" ? url.searchParams.get("author") : null;
+    // `types=mention,follow` restricts a notifications read to these.
+    const activityTypes = (
+      url.searchParams.get("types")?.split(",") ??
+      Object.keys(NOTIFICATION_ACTIVITIES)
+    ).flatMap((type) => NOTIFICATION_ACTIVITIES[type] ?? []);
+    const ownId = this.#config!.iris.id;
     const passesFilter = clientStatusFilter(
       url.searchParams,
       (activity) =>
@@ -4598,10 +4644,17 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
              UNION ALL
              SELECT actor FROM muted WHERE (until IS NULL OR until > ?)
                ${kind === "notifications" ? "AND notifications = 1" : ""}
-           ) hidden WHERE hidden.actor IN (${INBOX_ACTOR}, relayed_by))`;
+           ) hidden WHERE hidden.actor IN (${INBOX_ACTOR}, relayed_by))
+         ${kind === "notifications" ? `AND ${notificationRows(activityTypes.length)}` : ""}`;
     const params = author
       ? [...boundParams, author, author]
-      : [...boundParams, Date.now()];
+      : [
+          ...boundParams,
+          Date.now(),
+          ...(kind === "notifications"
+            ? [...activityTypes, ownId, ownId, ownId]
+            : []),
+        ];
 
     const order = oldestFirst ? "ASC" : "DESC";
     const matches: {
@@ -4677,21 +4730,28 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       for (const row of rows) {
         const activity = JSON.parse(row.json) as ActivityObject;
         const classification = this.#classifyClientEntry(activity);
-        const wanted = author
-          ? // On a profile, a reply to the owner and a boost are posts too.
-            // A boost of a post that is not held has nothing to show.
+        let wanted: boolean;
+        if (kind === "notifications") {
+          // `notificationRows` chose the row. A post in it names the owner's
+          // address, but perhaps not as a reply or a mention.
+          wanted = classification !== null && classification !== "timeline";
+        } else if (author) {
+          // On a profile, a reply to the owner and a boost are posts too.
+          // A boost of a post that is not held has nothing to show.
+          wanted =
             passesFilter(activity, row.relayed_by === author) &&
             (classification === "timeline" ||
               classification === "mention" ||
+              classification === "tagged" ||
               (activity.type === "Announce" &&
-                !!this.#clientResolved(activity as unknown as JsonValue).boost))
-          : kind === "timeline"
-            ? classification === "timeline"
-            : classification === "favourite" ||
-              (classification === "reblog" &&
-                this.#isOwnPost(objectId(activity.object))) ||
-              classification === "mention" ||
-              classification === "follow";
+                !!this.#clientResolved(activity as unknown as JsonValue)
+                  .boost));
+        } else {
+          wanted =
+            classification === "timeline" ||
+            (classification === "tagged" &&
+              this.#followsAny(actorIri(activity.actor), row.relayed_by));
+        }
         if (wanted) {
           matches.push({
             seq: row.seq,

@@ -7,6 +7,12 @@
   "routes": [{ "pattern": "conformance.dwk.io", "custom_domain": true }],
   "vars": {
     "BASE_URL": "https://conformance.dwk.io",
+    // The Cloudflare Access application that guards /auth/login (README.md,
+    // "Owner sign-in"). Neither value is a secret.
+    "ACCESS_TEAM_DOMAIN": "dwk-io.cloudflareaccess.com",
+    "ACCESS_AUD": "68805a93f3a6eebd2e3f18861a5ef7933ea468634773bf2fb243cba8eb08322a",
+    // The one address that Access must vouch for.
+    "OWNER_EMAIL": "me@dwk.io",
   },
   "durable_objects": {
     "bindings": [

@@ -43,9 +43,9 @@ redirect to an external IdP, …).
   scopes and an unsigned `scope`/`resource` param altered after consent would
   silently widen the grant), not the raw query, so the token vouches for
   exactly what will be granted — and returns the approval. Reference
-  implementation: `packages/conformance-target/src/approval.ts` (a
-  fixed-behavior test identity that signs only the request-identity fields; a
-  real IdP MUST cover the grant fields too).
+  implementation: `packages/conformance-target/src/approval.ts`, a variant
+  without the `POST`: the hook redirects to a sign-in page that only the owner
+  can open, and that page's form goes back to `GET /authorize` with the token.
 - **Session cookie:** the hook checks a session cookie; if absent or invalid it
   takes over with a login redirect whose post-login destination is the original
   `GET /authorize` URL; if present it returns the approval (optionally after a
