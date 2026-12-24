@@ -1322,12 +1322,144 @@ describe("buildMastodonBackend", () => {
     expect(page.entries).toHaveLength(0);
   });
 
-  it("caps the inbox scan instead of exhausting a plain-post-dominated table", async () => {
+  describe("a post that only tags the owner", () => {
+    const AUTHOR = "https://remote.example/users/bob";
+    const mentionTag = (href: string) => ({
+      type: "Mention",
+      href,
+      name: "@owner@owner.example",
+    });
+    /** `createNote` with a `tag`, which names the owner unless told otherwise. */
+    const taggedNote = (
+      config: ResolvedConfig,
+      tag: unknown = [mentionTag(config.iris.id)],
+    ): Record<string, unknown> => {
+      const note = createNote(config);
+      return {
+        ...note,
+        object: { ...(note["object"] as Record<string, unknown>), tag },
+      };
+    };
+    const idsOf = (page: {
+      entries: readonly { activity: Record<string, unknown> }[];
+    }) => page.entries.map((entry) => entry.activity["id"]);
+    const follow = async (config: ResolvedConfig, state: string) => {
+      const stub = testEnv.ACTOR.get(testEnv.ACTOR.idFromName(config.iris.id));
+      await runInDurableObject(stub, (_instance, { storage }) => {
+        storage.sql.exec(
+          `INSERT INTO following (actor, state, added_at) VALUES (?, ?, 0)`,
+          AUTHOR,
+          state,
+        );
+      });
+    };
+
+    it("is a mention, and stays in the timeline when the owner follows the author", async () => {
+      const config = freshConfig();
+      const note = taggedNote(config);
+      await seedActivity(config, note);
+      const backend = buildMastodonBackend({ config, actor: testEnv.ACTOR });
+      expect(idsOf(await backend.notifications({ limit: 10 }))).toEqual([
+        note["id"],
+      ]);
+      expect(idsOf(await backend.timeline({ limit: 10 }))).toEqual([]);
+      expect(
+        idsOf(await backend.accountStatuses!(AUTHOR, { limit: 10 })),
+      ).toEqual([note["id"]]);
+
+      await follow(config, "accepted");
+      expect(idsOf(await backend.timeline({ limit: 10 }))).toEqual([
+        note["id"],
+      ]);
+      expect(idsOf(await backend.notifications({ limit: 10 }))).toEqual([
+        note["id"],
+      ]);
+    });
+
+    it("counts one tag that is not in a list, and no tag for someone else", async () => {
+      const config = freshConfig();
+      const single = taggedNote(config, mentionTag(config.iris.id));
+      await seedActivity(config, single);
+      for (const tag of [
+        [mentionTag("https://remote.example/users/dana")],
+        [mentionTag(`${config.iris.id}-2`)],
+        [{ type: "Hashtag", href: config.iris.id, name: "#owner" }],
+        [null, "x"],
+      ]) {
+        await seedActivity(config, taggedNote(config, tag));
+      }
+      const backend = buildMastodonBackend({ config, actor: testEnv.ACTOR });
+      expect(idsOf(await backend.notifications({ limit: 10 }))).toEqual([
+        single["id"],
+      ]);
+      expect((await backend.timeline({ limit: 10 })).entries).toHaveLength(4);
+    });
+
+    it("gives no second notification for an edit", async () => {
+      const config = freshConfig();
+      const note = taggedNote(config);
+      await seedActivity(config, note);
+      await seedActivity(config, {
+        ...note,
+        id: `${note["id"] as string}#update`,
+        type: "Update",
+      });
+      const backend = buildMastodonBackend({ config, actor: testEnv.ACTOR });
+      expect(idsOf(await backend.notifications({ limit: 10 }))).toEqual([
+        note["id"],
+      ]);
+    });
+
+    // One scan reads at most 1000 rows for a page of one (MAX_SCAN_BATCHES).
+    it.each([
+      ["likes", ["mention"], (id: string) => `${id}/outbox/1`, "Like"],
+      [
+        "boosts of other people's posts",
+        undefined,
+        () => "https://remote.example/objects/theirs",
+        "Announce",
+      ],
+      ["boosts", ["mention"], (id: string) => `${id}/outbox/1`, "Announce"],
+    ] as const)(
+      "is found behind more newer %s than one scan reads",
+      async (_name, types, target, type) => {
+        const config = freshConfig();
+        const note = taggedNote(config);
+        await seedActivity(config, note);
+        const object = target(config.iris.id);
+        const stub = testEnv.ACTOR.get(
+          testEnv.ACTOR.idFromName(config.iris.id),
+        );
+        await runInDurableObject(stub, (_instance, { storage }) => {
+          for (let i = 0; i < 1100; i++) {
+            const id = `https://remote.example/activities/newer-${i}`;
+            storage.sql.exec(
+              `INSERT INTO inbox (id, json, received_at, type, target)
+                 VALUES (?, ?, ?, ?, ?)`,
+              id,
+              JSON.stringify({ id, type, actor: AUTHOR, object }),
+              Date.now() + i + 1,
+              type,
+              object,
+            );
+          }
+        });
+        const backend = buildMastodonBackend({ config, actor: testEnv.ACTOR });
+        expect(idsOf(await backend.notifications({ limit: 1, types }))).toEqual(
+          [note["id"]],
+        );
+        expect(
+          idsOf(await backend.notifications({ limit: 1, types: ["follow"] })),
+        ).toEqual([]);
+      },
+    );
+  });
+
+  it("finds a mention behind more plain posts than one scan reads", async () => {
     const config = freshConfig();
     const timestamp = Date.now();
-    // limit:1 => BATCH = max(1*4, 40) = 40; MAX_SCAN_BATCHES = 25, so the
-    // scan gives up after 1000 rows. Bury a real mention behind 1000 newer
-    // plain (non-notification) rows so it falls just past that cap.
+    // limit:1 => BATCH = max(1*4, 40) = 40; MAX_SCAN_BATCHES = 25, so one scan
+    // reads at most 1000 rows. Posts that do not name the owner must not count.
     const buriedMention = createMention(config);
     const stub = testEnv.ACTOR.get(testEnv.ACTOR.idFromName(config.iris.id));
     await runInDurableObject(stub, async (_instance, state) => {
@@ -1339,11 +1471,15 @@ describe("buildMastodonBackend", () => {
         timestamp,
       );
       for (let i = 0; i < 1000; i++) {
-        const note = createNote(config);
+        // `createNote` gives the activity an id under the owner's address.
+        const note = {
+          ...createNote(config),
+          id: `https://remote.example/activities/plain-${i}`,
+        };
         state.storage.sql.exec(
           `INSERT INTO inbox (id, json, received_at, object_type)
              VALUES (?, ?, ?, 'Note')`,
-          note["id"] as string,
+          note.id,
           JSON.stringify(note),
           timestamp + i + 1,
         );
@@ -1356,7 +1492,7 @@ describe("buildMastodonBackend", () => {
       page.entries.some(
         (entry) => entry.activity["id"] === buriedMention["id"],
       ),
-    ).toBe(false);
+    ).toBe(true);
   });
 
   it("timeline() maxId cursor translates to max_received_at/tie_seq and excludes newer rows", async () => {

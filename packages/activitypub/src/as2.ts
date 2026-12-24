@@ -465,6 +465,22 @@ export function quotedObjectIri(
   return undefined;
 }
 
+/** Whether an object carries a `Mention` tag for this actor. */
+export function mentionsActor(
+  object: JsonValue | undefined,
+  actor: string,
+): boolean {
+  if (!object || typeof object !== "object" || Array.isArray(object)) {
+    return false;
+  }
+  const { tag } = object as Record<string, JsonValue>;
+  return (Array.isArray(tag) ? tag : [tag]).some((item) => {
+    if (!item || typeof item !== "object" || Array.isArray(item)) return false;
+    const { type, href } = item as Record<string, JsonValue>;
+    return type === "Mention" && href === actor;
+  });
+}
+
 /** Read the `type` of an activity's `object` when it is a nested object. */
 export function objectType(value: JsonValue | undefined): string | undefined {
   if (value && typeof value === "object" && !Array.isArray(value)) {

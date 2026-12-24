@@ -5,7 +5,12 @@
  */
 
 import { authenticateBearer } from "./auth.js";
-import type { BackendEntry, MastodonBackend } from "./backend.js";
+import {
+  NOTIFICATION_TYPES,
+  type BackendEntry,
+  type BackendNotificationQuery,
+  type MastodonBackend,
+} from "./backend.js";
 import {
   credentialAccountEntity,
   entryNeedsOwnerAccount,
@@ -21,7 +26,7 @@ const MAX_LIMIT = 30;
 /** Mastodon's own bounds for the grouped endpoint. */
 const GROUPED_DEFAULT_LIMIT = 40;
 const GROUPED_MAX_LIMIT = 80;
-/** Most backend pages one grouped request reads to fill a filtered page. */
+/** Most backend pages one request reads to fill a filtered page. */
 const MAX_BACKEND_PAGES = 5;
 
 /** Render one page of entries, leaving out the rows that fit no type. */
@@ -49,6 +54,106 @@ async function renderNotifications(
   return rendered;
 }
 
+/** The numeric value of a snowflake id, or null for anything else. */
+function idValue(id: string | undefined): bigint | null {
+  return id !== undefined && /^\d+$/.test(id) ? BigInt(id) : null;
+}
+
+/** The part of `NOTIFICATION_TYPES` a request asks for; absent for all. */
+function wantedTypes(
+  params: URLSearchParams,
+): BackendNotificationQuery["types"] {
+  const types = new Set(params.getAll("types[]"));
+  const excluded = new Set(params.getAll("exclude_types[]"));
+  if (types.size === 0 && excluded.size === 0) return undefined;
+  return NOTIFICATION_TYPES.filter(
+    (type) => (types.size === 0 || types.has(type)) && !excluded.has(type),
+  );
+}
+
+/**
+ * The notifications that a list request asks for, newest first, and the `Link`
+ * header for the pages around them.
+ *
+ * `types[]`, `exclude_types[]` and `account_id` are applied here, so this reads
+ * on through the backend's pages until the page is full.
+ */
+async function notificationPage(
+  ctx: RouteContext,
+  defaults: { readonly limit: number; readonly max: number },
+): Promise<{
+  readonly notifications: Record<string, unknown>[];
+  readonly link: string | null;
+}> {
+  const params = ctx.url.searchParams;
+  const types = wantedTypes(params);
+  const accountId = params.get("account_id");
+  const wanted = (notification: Record<string, unknown>): boolean => {
+    const account = notification["account"] as Record<string, unknown>;
+    return (
+      (!types || types.some((type) => type === notification["type"])) &&
+      (accountId === null || account["id"] === accountId)
+    );
+  };
+
+  const { limit, maxId, sinceId, minId } = pageQuery(
+    ctx.url,
+    defaults,
+    ctx.config.pageSize?.max,
+  );
+  // `min_id` walks up from the bound, everything else walks down from the
+  // newest. The bound at the other end is applied here and not by the backend,
+  // whose same-millisecond tiebreak is for one bound at a time.
+  const ascending = idValue(minId) !== null;
+  const end = idValue(ascending ? maxId : sinceId);
+  const kept: Record<string, unknown>[] = [];
+  const seen: string[] = [];
+  let cursor = ascending ? minId : maxId;
+  let done = types?.length === 0;
+  const { backend } = ctx.config;
+  for (let read = 0; backend && !done && read < MAX_BACKEND_PAGES; read += 1) {
+    const { entries } = await backend.notifications(
+      ascending
+        ? { limit, minId: cursor, types }
+        : { limit, maxId: cursor, types },
+    );
+    const rendered = await renderNotifications(ctx, backend, entries);
+    // A backend page is newest first, whichever way it was selected.
+    for (const { id } of ascending ? [...entries].reverse() : entries) {
+      const value = idValue(id);
+      if (
+        end !== null &&
+        value !== null &&
+        (ascending ? value >= end : value <= end)
+      ) {
+        done = true;
+        break;
+      }
+      seen.push(id);
+      const notification = rendered.get(id);
+      if (notification && wanted(notification)) kept.push(notification);
+      if (kept.length >= limit) {
+        done = true;
+        break;
+      }
+    }
+    if (entries.length < limit) done = true;
+    cursor = seen[seen.length - 1];
+  }
+  if (ascending) {
+    kept.reverse();
+    seen.reverse();
+  }
+
+  return {
+    notifications: kept,
+    link: buildLinkHeader(ctx.url, {
+      firstId: seen[0],
+      lastId: seen[seen.length - 1],
+    }),
+  };
+}
+
 export async function handleNotifications(
   ctx: RouteContext,
 ): Promise<Response> {
@@ -58,32 +163,14 @@ export async function handleNotifications(
   );
   if (!token) return invalidToken();
   if (token.accountId === null) return accountRequired();
-  if (!ctx.config.backend) return Response.json([]);
 
-  const page = await ctx.config.backend.notifications(
-    pageQuery(
-      ctx.url,
-      { limit: DEFAULT_LIMIT, max: MAX_LIMIT },
-      ctx.config.pageSize?.max,
-    ),
-  );
-  const notifications = await renderNotifications(
-    ctx,
-    ctx.config.backend,
-    page.entries,
-  );
-  const link = buildLinkHeader(ctx.url, {
-    firstId: page.entries[0]?.id,
-    lastId: page.entries[page.entries.length - 1]?.id,
+  const { notifications, link } = await notificationPage(ctx, {
+    limit: DEFAULT_LIMIT,
+    max: MAX_LIMIT,
   });
-  const response = Response.json([...notifications.values()]);
+  const response = Response.json(notifications);
   if (link) response.headers.set("link", link);
   return response;
-}
-
-/** The numeric value of a snowflake id, or null for anything else. */
-function idValue(id: string | undefined): bigint | null {
-  return id !== undefined && /^\d+$/.test(id) ? BigInt(id) : null;
 }
 
 /**
@@ -117,9 +204,6 @@ function groupJson(notification: Record<string, unknown>): string {
  * page, which the backend seam cannot do. A group of one never needs that, and
  * a client that adds the counts up (the Metrics view of Ice Cubes) gets the
  * right total for each day.
- *
- * `types[]`, `exclude_types[]` and `account_id` are applied here, so this reads
- * on through the backend's pages until the page is full.
  */
 export async function handleGroupedNotifications(
   ctx: RouteContext,
@@ -131,70 +215,13 @@ export async function handleGroupedNotifications(
   if (!token) return invalidToken();
   if (token.accountId === null) return accountRequired();
 
-  const params = ctx.url.searchParams;
-  const types = new Set(params.getAll("types[]"));
-  const excludeTypes = new Set(params.getAll("exclude_types[]"));
-  const accountId = params.get("account_id");
-  const wanted = (notification: Record<string, unknown>): boolean => {
-    const type = notification["type"] as string;
-    const account = notification["account"] as Record<string, unknown>;
-    return (
-      (types.size === 0 || types.has(type)) &&
-      !excludeTypes.has(type) &&
-      (accountId === null || account["id"] === accountId)
-    );
-  };
-
-  const { limit, maxId, sinceId, minId } = pageQuery(
-    ctx.url,
-    { limit: GROUPED_DEFAULT_LIMIT, max: GROUPED_MAX_LIMIT },
-    ctx.config.pageSize?.max,
-  );
-  // `min_id` walks up from the bound, everything else walks down from the
-  // newest. The bound at the other end is applied here and not by the backend,
-  // whose same-millisecond tiebreak is for one bound at a time.
-  const ascending = idValue(minId) !== null;
-  const end = idValue(ascending ? maxId : sinceId);
-  const kept: Record<string, unknown>[] = [];
-  const seen: string[] = [];
-  let cursor = ascending ? minId : maxId;
-  let done = false;
-  const { backend } = ctx.config;
-  for (let read = 0; backend && !done && read < MAX_BACKEND_PAGES; read += 1) {
-    const { entries } = await backend.notifications(
-      ascending ? { limit, minId: cursor } : { limit, maxId: cursor },
-    );
-    const rendered = await renderNotifications(ctx, backend, entries);
-    // A backend page is newest first, whichever way it was selected.
-    for (const { id } of ascending ? [...entries].reverse() : entries) {
-      const value = idValue(id);
-      if (
-        end !== null &&
-        value !== null &&
-        (ascending ? value >= end : value <= end)
-      ) {
-        done = true;
-        break;
-      }
-      seen.push(id);
-      const notification = rendered.get(id);
-      if (notification && wanted(notification)) kept.push(notification);
-      if (kept.length >= limit) {
-        done = true;
-        break;
-      }
-    }
-    if (entries.length < limit) done = true;
-    cursor = seen[seen.length - 1];
-  }
-  if (ascending) {
-    kept.reverse();
-    seen.reverse();
-  }
-
+  const { notifications, link } = await notificationPage(ctx, {
+    limit: GROUPED_DEFAULT_LIMIT,
+    max: GROUPED_MAX_LIMIT,
+  });
   const accounts = new Map<unknown, unknown>();
   const statuses = new Map<unknown, unknown>();
-  for (const notification of kept) {
+  for (const notification of notifications) {
     const account = notification["account"] as Record<string, unknown>;
     accounts.set(account["id"], account);
     const status = notification["status"] as Record<string, unknown> | null;
@@ -203,13 +230,9 @@ export async function handleGroupedNotifications(
   const response = new Response(
     `{"accounts":${JSON.stringify([...accounts.values()])},` +
       `"statuses":${JSON.stringify([...statuses.values()])},` +
-      `"notification_groups":[${kept.map(groupJson).join(",")}]}`,
+      `"notification_groups":[${notifications.map(groupJson).join(",")}]}`,
     { headers: { "content-type": "application/json" } },
   );
-  const link = buildLinkHeader(ctx.url, {
-    firstId: seen[0],
-    lastId: seen[seen.length - 1],
-  });
   if (link) response.headers.set("link", link);
   return response;
 }
