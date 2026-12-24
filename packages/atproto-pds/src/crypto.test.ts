@@ -1,3 +1,4 @@
+import { secp256k1 } from "@noble/curves/secp256k1.js";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -125,6 +126,16 @@ describe("repository signing key (secp256k1 / k-256)", () => {
     expect(
       publicKeyMultibase(kp.publicKeyRaw, "secp256k1").startsWith("zQ3sh"),
     ).toBe(true);
+  });
+
+  it("signs what another implementation verifies (one SHA-256)", async () => {
+    const kp = await createRepoKeypair("secp256k1");
+    const sign = await loadSigner("secp256k1", kp.privateKeyExport);
+    const data = new TextEncoder().encode("portable");
+    const sig = await sign(data);
+    // noble's defaults hash once, as every AT Protocol implementation does. A
+    // round trip through verifyData cannot see a mistake that both sides make.
+    expect(secp256k1.verify(sig, data, kp.publicKeyRaw)).toBe(true);
   });
 
   it("does not verify a P-256 signature under the k-256 curve", async () => {

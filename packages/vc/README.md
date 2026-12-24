@@ -145,6 +145,7 @@ signing keys, and proof values are **never** logged.
 
 ## Conformance
 
-W3C VCDM 2.0, Data Integrity, and `did:web`. Status is tracked in
+W3C VCDM 2.0, Data Integrity, and `did:web`. The published W3C vectors for
+`eddsa-jcs-2022` and `ecdsa-jcs-2019` run with the tests. Status is tracked in
 [`conformance/status.json`](../../conformance/status.json) and gated for stable
 releases (see [`spec/conformance-and-testing.md`](../../spec/conformance-and-testing.md)).

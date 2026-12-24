@@ -24,9 +24,12 @@ export function encodeTid(timestampMicros: number, clockId: number): string {
   return out;
 }
 
-/** Whether a string is a syntactically valid TID (13 base32-sortable chars). */
+/**
+ * Whether a string is a syntactically valid TID: 13 base32-sortable chars, the
+ * first below `k` because the top bit of the 64-bit value is always 0.
+ */
 export function isValidTid(tid: string): boolean {
-  return /^[234567abcdefghijklmnopqrstuvwxyz]{13}$/.test(tid);
+  return /^[234567a-j][234567a-z]{12}$/.test(tid);
 }
 
 /**

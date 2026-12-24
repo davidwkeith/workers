@@ -282,17 +282,15 @@
     "@dwk/vc": {
       "standard": "Verifiable Credentials",
       "suites": {
-        "vc-data-model-2.0": {
-          "status": "pending",
+        "vc-data-integrity-jcs": {
+          "status": "passing",
           "report": null,
-          "lastRun": null,
-          "targets": {
-            "node": {
-              "status": "pending",
-              "report": null,
-              "lastRun": null
-            }
-          }
+          "lastRun": "2026-12-24T19:21:58Z"
+        },
+        "vc-data-model-2.0": {
+          "status": "not-applicable",
+          "report": null,
+          "lastRun": null
         }
       },
       "integration": {
@@ -378,16 +376,9 @@
       "standard": "WebAuthn",
       "suites": {
         "webauthn-l3": {
-          "status": "pending",
+          "status": "passing",
           "report": null,
-          "lastRun": null,
-          "targets": {
-            "node": {
-              "status": "pending",
-              "report": null,
-              "lastRun": null
-            }
-          }
+          "lastRun": "2026-12-24T19:21:58Z"
         }
       },
       "integration": {
@@ -523,8 +514,14 @@
       }
     },
     "@dwk/http-signatures": {
-      "standard": null,
-      "suites": {},
+      "standard": "HTTP Message Signatures (RFC 9421)",
+      "suites": {
+        "rfc9421-examples": {
+          "status": "passing",
+          "report": null,
+          "lastRun": "2026-12-24T19:21:58Z"
+        }
+      },
       "integration": {
         "status": "not-applicable",
         "cases": []

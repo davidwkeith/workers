@@ -44,13 +44,6 @@ const SECP256K1_MULTICODEC = Uint8Array.from([0xe7, 0x01]);
 const ECDSA_PARAMS = { name: "ECDSA", namedCurve: "P-256" } as const;
 const SIGN_PARAMS = { name: "ECDSA", hash: "SHA-256" } as const;
 
-/** SHA-256 the input, the digest both curves sign/verify over. */
-async function sha256(data: Uint8Array): Promise<Uint8Array> {
-  return new Uint8Array(
-    await crypto.subtle.digest("SHA-256", data as BufferSource),
-  );
-}
-
 // --- P-256 (WebCrypto) ------------------------------------------------------
 
 /** Generate an extractable P-256 signing keypair for a repository. */
@@ -88,13 +81,19 @@ export function compressPublicKey(raw: Uint8Array): Uint8Array {
   return concatBytes([Uint8Array.from([yIsOdd ? 0x03 : 0x02]), x]);
 }
 
+/** The S value of a raw 64-byte `r‖s` signature. */
+function signatureS(signature: Uint8Array): bigint {
+  let s = 0n;
+  for (let i = 32; i < 64; i++) s = (s << 8n) | BigInt(signature[i] as number);
+  return s;
+}
+
 /** Re-serialise a raw `r‖s` signature with its S value low-S normalised. */
 function normalizeLowS(signature: Uint8Array): Uint8Array {
   if (signature.length !== 64) {
     throw new Error("crypto: expected a 64-byte r‖s signature");
   }
-  let s = 0n;
-  for (let i = 32; i < 64; i++) s = (s << 8n) | BigInt(signature[i] as number);
+  const s = signatureS(signature);
   if (s <= P256_HALF_ORDER) return signature;
   // S is in the upper half of the group; replace it with n - S.
   let low = P256_ORDER - s;
@@ -162,7 +161,8 @@ export async function loadSigner(
   if (curve === "secp256k1") {
     const secret = fromHex(privateKeyExport);
     return async (data) =>
-      secp256k1.sign(await sha256(data), secret, { lowS: true });
+      // noble hashes the message itself (`prehash`, on by default).
+      secp256k1.sign(data, secret, { lowS: true });
   }
   const key = await importPrivateJwk(
     JSON.parse(privateKeyExport) as JsonWebKey,
@@ -233,7 +233,7 @@ export function decodeMultikey(multibase: string): DecodedMultikey {
 /**
  * Verify a 64-byte `r‖s` signature against a raw uncompressed public key on the
  * named curve (defaults to P-256). Both paths require low-S, matching what the
- * signers emit.
+ * signers emit; WebCrypto accepts high-S, so the P-256 path checks it first.
  */
 export async function verifyData(
   publicKeyRaw: Uint8Array,
@@ -241,11 +241,11 @@ export async function verifyData(
   signature: Uint8Array,
   curve: SigningCurve = "p256",
 ): Promise<boolean> {
+  if (signature.length !== 64) return false;
   if (curve === "secp256k1") {
-    return secp256k1.verify(signature, await sha256(data), publicKeyRaw, {
-      lowS: true,
-    });
+    return secp256k1.verify(signature, data, publicKeyRaw, { lowS: true });
   }
+  if (signatureS(signature) > P256_HALF_ORDER) return false;
   const key = await crypto.subtle.importKey(
     "raw",
     publicKeyRaw as BufferSource,
