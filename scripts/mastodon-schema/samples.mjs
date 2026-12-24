@@ -145,6 +145,15 @@ const notifications = [
   timeline[2],
 ];
 
+const relationship = (actor) => ({
+  actor,
+  following: true,
+  requested: false,
+  followedBy: true,
+  requestedBy: false,
+  blocking: false,
+});
+
 const page = (entries) => async () => ({ entries });
 
 /** @type {import("../../packages/mastodon-api/src/backend.js").MastodonBackend} */
@@ -162,15 +171,11 @@ const backend = {
     descendants: [timeline[1]],
   }),
   actorProfile: async (actor) => actorProfiles[actor] ?? null,
-  relationships: async (actors) =>
-    actors.map((actor) => ({
-      actor,
-      following: true,
-      requested: false,
-      followedBy: true,
-      requestedBy: false,
-      blocking: false,
-    })),
+  relationships: async (actors) => actors.map((actor) => relationship(actor)),
+  setFollowing: async (actor, following) => ({
+    ...relationship(actor),
+    following,
+  }),
   search: async () => ({
     accounts: [actorProfiles[REMOTE]],
     statuses: [ownerPost, timeline[1]],
@@ -178,6 +183,17 @@ const backend = {
   followRequests: async () => [{ actor: REMOTE, addedAt: AT }],
   respondToFollowRequest: async () => {},
   publishStatus: async () => ownerPost,
+  deleteStatus: async () => ownerPost,
+  setInteraction: async (id, kind, active) => ({
+    ...timeline.find((item) => item.id === id),
+    viewer: {
+      favourited: kind === "favourite" && active,
+      reblogged: kind === "reblog" && active,
+    },
+  }),
+  interactedWith: page([
+    { ...timeline[1], viewer: { favourited: true, reblogged: false } },
+  ]),
 };
 
 const base = {
@@ -342,11 +358,31 @@ export const SAMPLES = [
     init: json({ status: "Hello" }),
   },
   {
+    call: "DELETE /api/v1/statuses/{id}",
+    path: "/api/v1/statuses/100",
+    init: { method: "DELETE" },
+  },
+  ...["favourite", "unfavourite", "reblog", "unreblog"].map((action) => ({
+    call: `POST /api/v1/statuses/{id}/${action}`,
+    path: `/api/v1/statuses/101/${action}`,
+    init: { method: "POST" },
+  })),
+  {
     call: "POST /api/v1/markers",
     path: "/api/v1/markers",
     init: json({ home: { last_read_id: "100" } }),
   },
   get("GET /api/v1/markers", "/api/v1/markers?timeline[]=home"),
+  {
+    call: "POST /api/v1/accounts/{id}/follow",
+    path: `/api/v1/accounts/${REMOTE_ACCOUNT_ID}/follow`,
+    init: { method: "POST" },
+  },
+  {
+    call: "POST /api/v1/accounts/{id}/unfollow",
+    path: `/api/v1/accounts/${REMOTE_ACCOUNT_ID}/unfollow`,
+    init: { method: "POST" },
+  },
   get("GET /api/v1/follow_requests"),
   {
     call: "POST /api/v1/follow_requests/{account_id}/authorize",

@@ -35,7 +35,6 @@ export const STUB_ROUTES: readonly StubRoute[] = [
   { path: "/api/v1/custom_emojis", auth: false, body: [] },
   { path: "/api/v1/announcements", auth: true, body: [] },
   { path: "/api/v1/conversations", auth: true, body: [] },
-  { path: "/api/v1/favourites", auth: true, body: [] },
   { path: "/api/v1/bookmarks", auth: true, body: [] },
   { path: "/api/v1/preferences", auth: true, body: PREFERENCES_DEFAULTS },
   // The Trending and Explore views (2026-12-24 Ice Cubes run). Trends rank what

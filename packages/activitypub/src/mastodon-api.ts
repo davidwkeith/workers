@@ -19,9 +19,12 @@ import {
   type BackendActorProfile,
   type BackendContext,
   type BackendEntry,
+  type BackendCursorPage,
+  type BackendInteraction,
   type BackendPage,
   type BackendPageQuery,
   type BackendPublishInput,
+  type BackendRefusal,
   type BackendRelationship,
   type BackendSearchQuery,
   type BackendSearchResults,
@@ -29,18 +32,41 @@ import {
   type MastodonApiConfig,
   type MastodonApiEnv,
   type MastodonBackend,
+  type Visibility,
 } from "@dwk/mastodon-api";
 import { parseHandle } from "@dwk/webfinger";
 
-import { objectType, type JsonValue } from "./as2.js";
+import {
+  actorIri,
+  objectId,
+  objectType,
+  type ActivityObject,
+  type JsonValue,
+} from "./as2.js";
+import {
+  escapeHtml,
+  hashtags,
+  mentionedHandles,
+  textToHtml,
+  type Mention,
+} from "./compose.js";
 import {
   INTERNAL_HEADERS,
   type ActivityPubEnv,
   type ResolvedConfig,
 } from "./config.js";
+import { lookupHandle } from "./discovery.js";
 import { forwardedConfig } from "./handler.js";
 import type { ActivityPubObject } from "./object.js";
+import { classifyActivity } from "./objects.js";
 import { isActorDocument, resolveObject } from "./remote-object.js";
+
+/** Most accounts and hashtags that one post from an app can name. */
+const MAX_MENTIONS = 20;
+const MAX_TAGS = 32;
+
+/** The activity that stands for each Mastodon action. */
+const INTERACTIONS = { favourite: "Like", reblog: "Announce" } as const;
 
 /** Options for {@link createActivitypubMastodonApi}. */
 export interface ActivitypubMastodonApiOptions {
@@ -51,6 +77,22 @@ export interface ActivitypubMastodonApiOptions {
    * adapter supplies.
    */
   readonly mastodonConfig: Omit<MastodonApiConfig, "backend">;
+}
+
+/** What the owner did with a post (`#clientViewer`). */
+export interface ClientViewer {
+  readonly liked: boolean;
+  readonly boosted: boolean;
+}
+
+interface ClientHeldPost {
+  readonly receivedAt: number;
+  readonly seq: number;
+  readonly source: 0 | 1;
+  readonly authorIri: string | null;
+  readonly object: Record<string, unknown>;
+  readonly interactions?: BackendEntry["interactions"];
+  readonly viewer?: ClientViewer;
 }
 
 /**
@@ -75,20 +117,28 @@ interface ClientEntryRow {
     readonly authorIri: string | null;
   };
   /** Boosted object hydrated from a local row by the DO (`#resolveLocalObject`). */
-  readonly boost?: {
-    readonly receivedAt: number;
-    readonly seq: number;
-    readonly source: 0 | 1;
-    readonly authorIri: string | null;
-    readonly object: Record<string, unknown>;
-  };
+  readonly boost?: ClientHeldPost;
   /** Quoted post hydrated from a local row by the DO, like `boost`. */
-  readonly quote?: {
-    readonly receivedAt: number;
-    readonly seq: number;
-    readonly source: 0 | 1;
-    readonly authorIri: string | null;
-    readonly object: Record<string, unknown>;
+  readonly quote?: ClientHeldPost;
+  readonly viewer?: ClientViewer;
+}
+
+function toViewer(viewer: ClientViewer | undefined): {
+  viewer?: BackendEntry["viewer"];
+} {
+  return viewer
+    ? { viewer: { favourited: viewer.liked, reblogged: viewer.boosted } }
+    : {};
+}
+
+function toHeldPost(row: ClientHeldPost): NonNullable<BackendEntry["boost"]> {
+  return {
+    id: encodeSnowflake(row.receivedAt, row.seq, row.source),
+    authorIri: row.authorIri,
+    authorIsOwner: row.source === 1,
+    object: row.object,
+    interactions: row.interactions,
+    ...toViewer(row.viewer),
   };
 }
 
@@ -124,34 +174,9 @@ function toBackendEntry(row: ClientEntryRow): BackendEntry {
           },
         }
       : {}),
-    ...(row.boost
-      ? {
-          boost: {
-            id: encodeSnowflake(
-              row.boost.receivedAt,
-              row.boost.seq,
-              row.boost.source,
-            ),
-            authorIri: row.boost.authorIri,
-            authorIsOwner: row.boost.source === 1,
-            object: row.boost.object,
-          },
-        }
-      : {}),
-    ...(row.quote
-      ? {
-          quote: {
-            id: encodeSnowflake(
-              row.quote.receivedAt,
-              row.quote.seq,
-              row.quote.source,
-            ),
-            authorIri: row.quote.authorIri,
-            authorIsOwner: row.quote.source === 1,
-            object: row.quote.object,
-          },
-        }
-      : {}),
+    ...(row.boost ? { boost: toHeldPost(row.boost) } : {}),
+    ...(row.quote ? { quote: toHeldPost(row.quote) } : {}),
+    ...toViewer(row.viewer),
   };
 }
 
@@ -190,6 +215,44 @@ function filterParams(
     ...(filter.excludeReblogs ? { exclude_reblogs: "1" } : {}),
     ...(filter.onlyMedia ? { only_media: "1" } : {}),
   };
+}
+
+/** The post that a reply answers. */
+export interface ReplyTarget {
+  readonly object: string;
+  /** Absent for the owner's own post. */
+  readonly author?: string;
+  /** The community that the post is in. */
+  readonly audience?: string;
+}
+
+/** A post as its own server describes it. The actor need not hold it. */
+export interface NamedPost extends ReplyTarget {
+  readonly author: string;
+  /** The author's handle, `user@host` in lower case, and profile page. */
+  readonly handle: string;
+  readonly page: string;
+  /** Whether it is public or unlisted, so that it can be boosted. */
+  readonly open: boolean;
+}
+
+/**
+ * The same actions for a post that is named by its address and not by a status
+ * id, for the remote-interaction page.
+ */
+export interface NamedPostBackend {
+  /** What the owner did with the post. */
+  viewer(object: string): Promise<ClientViewer>;
+  /** `false` when the post cannot be boosted. */
+  interact(
+    post: NamedPost,
+    kind: BackendInteraction,
+    active: boolean,
+  ): Promise<boolean>;
+  reply(
+    post: NamedPost,
+    input: BackendPublishInput,
+  ): Promise<BackendEntry | BackendRefusal>;
 }
 
 /**
@@ -235,7 +298,7 @@ export async function publishOnce(
 export function buildMastodonBackend(options: {
   readonly config: ResolvedConfig;
   readonly actor: DurableObjectNamespace<ActivityPubObject>;
-}): MastodonBackend {
+}): MastodonBackend & { readonly named: NamedPostBackend } {
   const { config, actor } = options;
 
   const internalHeaders = (): Headers => {
@@ -290,6 +353,90 @@ export function buildMastodonBackend(options: {
     return { entries };
   }
 
+  const publishHeaders = (): Headers => {
+    const headers = internalHeaders();
+    headers.set(INTERNAL_HEADERS.publish, "1");
+    headers.set("content-type", "application/json");
+    return headers;
+  };
+
+  /** A `__client/<route>` address for one stored entry, or `null` for a bad id. */
+  const entryUrl = (route: string, id: string): URL | null => {
+    const decoded = decodeSnowflake(id);
+    if (!decoded) return null;
+    const url = new URL(`${config.iris.id}/__client/${route}`);
+    url.searchParams.set("received_at", String(decoded.receivedAtMs));
+    url.searchParams.set("seq_low", String(decoded.seqLow));
+    url.searchParams.set("source", String(decoded.source));
+    return url;
+  };
+
+  const entry = async (id: string): Promise<BackendEntry | null> => {
+    const url = entryUrl("entry", id);
+    if (!url) return null;
+    const response = await stub().fetch(
+      new Request(url.toString(), { headers: internalHeaders() }),
+    );
+    if (!response.ok) return null;
+    return toBackendEntry((await response.json()) as ClientEntryRow);
+  };
+
+  /** The post that a reply answers, or `null` when it is not a held post. */
+  const replyTarget = async (id: string): Promise<ReplyTarget | null> => {
+    const activity = (await entry(id))?.activity as ActivityObject | undefined;
+    if (activity?.type !== "Create" && activity?.type !== "Update") return null;
+    const object = objectId(activity.object);
+    if (!object) return null;
+    const author = actorIri(activity.actor);
+    const { audience } = classifyActivity(activity);
+    return {
+      object,
+      author: author === config.iris.id ? undefined : author,
+      audience,
+    };
+  };
+
+  const isOwnHandle = (handle: string): boolean =>
+    handle ===
+    `${config.actor.username}@${new URL(config.baseUrl).host}`.toLowerCase();
+
+  /**
+   * Who each handle stands for: from the profiles that the actor already has,
+   * or else from the handle's own server. One that cannot be found is left out.
+   */
+  const resolveMentions = async (
+    named: readonly string[],
+    given: ReadonlyMap<string, Mention> = new Map(),
+  ): Promise<ReadonlyMap<string, Mention>> => {
+    const found = new Map([...given].filter(([h]) => named.includes(h)));
+    const handles = named
+      .filter((h) => !isOwnHandle(h) && !found.has(h))
+      .slice(0, MAX_MENTIONS - found.size);
+    if (handles.length === 0) return found;
+    const url = new URL(`${config.iris.id}/__client/handles`);
+    for (const handle of handles) url.searchParams.append("handle", handle);
+    const response = await stub().fetch(
+      new Request(url.toString(), { headers: internalHeaders() }),
+    );
+    const { items } = response.ok
+      ? ((await response.json()) as { items: (Mention & { handle: string })[] })
+      : { items: [] };
+    const known = new Map(items.map((item) => [item.handle, item]));
+    await Promise.all(
+      handles
+        .filter((handle) => !known.has(handle))
+        .map(async (handle) => {
+          const iri = await lookupHandle(handle, config);
+          if (iri) known.set(handle, { handle, actor: iri, url: iri });
+        }),
+    );
+    for (const handle of handles) {
+      const mention = known.get(handle);
+      if (mention) found.set(handle, mention);
+    }
+    return found;
+  };
+
   const relationships = async (
     actors: readonly string[],
   ): Promise<readonly BackendRelationship[]> => {
@@ -300,6 +447,88 @@ export function buildMastodonBackend(options: {
     );
     if (!response.ok) return [];
     return ((await response.json()) as { items: BackendRelationship[] }).items;
+  };
+
+  /** Publish a post. `known` are handles that need no lookup. */
+  const publish = async (
+    input: BackendPublishInput,
+    parent?: ReplyTarget,
+    known?: ReadonlyMap<string, Mention>,
+  ): Promise<BackendEntry | BackendRefusal> => {
+    const { visibility = "public" } = input;
+    // Whether anyone who has the address can read the post.
+    const isOpen = visibility === "public" || visibility === "unlisted";
+    const mentions = await resolveMentions(
+      mentionedHandles(input.status),
+      known,
+    );
+    if (!isOpen) {
+      // Otherwise the owner would think that this account got the post.
+      const lost = mentionedHandles(input.status).find(
+        (handle) => !mentions.has(handle) && !isOwnHandle(handle),
+      );
+      if (lost) {
+        return {
+          refused: 422,
+          message: `Validation failed: @${lost} was not found`,
+        };
+      }
+    }
+    if (visibility === "direct" && mentions.size === 0) {
+      return {
+        refused: 422,
+        message: "Validation failed: Mention who gets this direct post",
+      };
+    }
+    const tags = hashtags(input.status);
+    const body: Record<string, unknown> = {
+      kind: "note",
+      content: textToHtml(input.status, mentions),
+      visibility,
+      mentions: [...mentions].map(([handle, { actor: iri }]) => ({
+        actor: iri,
+        name: `@${handle}`,
+      })),
+      tags: tags.slice(0, MAX_TAGS),
+      ...(parent ? { inReplyTo: parent.object } : {}),
+      // As in Mastodon, the author gets a reply that does not name them too.
+      ...(parent?.author && isOpen ? { cc: [parent.author] } : {}),
+      ...(parent?.audience && isOpen ? { audience: parent.audience } : {}),
+    };
+    // The content warning federates as the Note's `summary`, which AP peers
+    // treat as HTML on the wire — escape it like `content` so a `<`/`&` typed
+    // into a CW never becomes literal markup on a receiving instance.
+    if (input.spoilerText !== undefined) {
+      body.summary = escapeHtml(input.spoilerText);
+    }
+    if (input.sensitive !== undefined) body.sensitive = input.sensitive;
+    const url = new URL(`${config.iris.id}/__client/publish`);
+    // An app that sends no `Idempotency-Key` (Ice Cubes) can still send one
+    // post twice. The same post again within seconds is such a repeat.
+    url.searchParams.set(
+      "key",
+      input.idempotencyKey
+        ? `app:${input.idempotencyKey}`
+        : `post:${await sha256Hex(JSON.stringify(input))}`,
+    );
+    url.searchParams.set(
+      "key_ttl",
+      String(input.idempotencyKey ? 60 * 60_000 : 10_000),
+    );
+    const response = await stub().fetch(
+      new Request(url.toString(), {
+        method: "POST",
+        headers: publishHeaders(),
+        body: JSON.stringify(body),
+      }),
+    );
+    if (!response.ok) {
+      throw new Error(
+        `__client/publish failed (${response.status}): ${await response.text()}`,
+      );
+    }
+    const row = (await response.json()) as ClientEntryRow;
+    return toBackendEntry(row);
   };
 
   return {
@@ -331,28 +560,11 @@ export function buildMastodonBackend(options: {
       listEntries("timeline", query, { author, ...filterParams(filter) }),
     notifications: (query) => listEntries("notifications", query),
 
-    async entry(id: string): Promise<BackendEntry | null> {
-      const decoded = decodeSnowflake(id);
-      if (!decoded) return null;
-      const url = new URL(`${config.iris.id}/__client/entry`);
-      url.searchParams.set("received_at", String(decoded.receivedAtMs));
-      url.searchParams.set("seq_low", String(decoded.seqLow));
-      url.searchParams.set("source", String(decoded.source));
-      const response = await stub().fetch(
-        new Request(url.toString(), { headers: internalHeaders() }),
-      );
-      if (!response.ok) return null;
-      const row = (await response.json()) as ClientEntryRow;
-      return toBackendEntry(row);
-    },
+    entry,
 
     async context(id: string): Promise<BackendContext | null> {
-      const decoded = decodeSnowflake(id);
-      if (!decoded) return null;
-      const url = new URL(`${config.iris.id}/__client/context`);
-      url.searchParams.set("received_at", String(decoded.receivedAtMs));
-      url.searchParams.set("seq_low", String(decoded.seqLow));
-      url.searchParams.set("source", String(decoded.source));
+      const url = entryUrl("context", id);
+      if (!url) return null;
       const response = await stub().fetch(
         new Request(url.toString(), { headers: internalHeaders() }),
       );
@@ -461,38 +673,140 @@ export function buildMastodonBackend(options: {
       return state;
     },
 
-    async publishStatus(input: BackendPublishInput): Promise<BackendEntry> {
-      // Render the client's plain-text status into the HTML an AS2 Note
-      // carries. The DO's outbox stores it verbatim and the read path
-      // re-sanitizes on the way out, so escaping here is belt-and-suspenders.
-      const headers = internalHeaders();
-      headers.set(INTERNAL_HEADERS.publish, "1");
-      headers.set("content-type", "application/json");
-      const body: Record<string, unknown> = {
-        kind: "note",
-        content: plainTextToHtml(input.status),
-      };
-      // The content warning federates as the Note's `summary`, which AP peers
-      // treat as HTML on the wire — escape it like `content` so a `<`/`&` typed
-      // into a CW never becomes literal markup on a receiving instance.
-      if (input.spoilerText !== undefined) {
-        body.summary = escapeHtml(input.spoilerText);
+    async publishStatus(
+      input: BackendPublishInput,
+    ): Promise<BackendEntry | BackendRefusal> {
+      const parent = input.inReplyToId
+        ? await replyTarget(input.inReplyToId)
+        : undefined;
+      if (parent === null) {
+        return {
+          refused: 404,
+          message:
+            "The post you are trying to reply to does not appear to exist.",
+        };
       }
-      if (input.sensitive !== undefined) body.sensitive = input.sensitive;
+      return publish(input, parent);
+    },
+
+    async deleteStatus(id: string): Promise<BackendEntry | null> {
+      const url = entryUrl("delete", id);
+      if (!url) return null;
       const response = await stub().fetch(
-        new Request(`${config.iris.id}/__client/publish`, {
+        new Request(url.toString(), {
           method: "POST",
-          headers,
-          body: JSON.stringify(body),
+          headers: publishHeaders(),
         }),
       );
+      if (response.status === 404) return null;
       if (!response.ok) {
         throw new Error(
-          `__client/publish failed (${response.status}): ${await response.text()}`,
+          `__client/delete failed (${response.status}): ${await response.text()}`,
         );
       }
-      const row = (await response.json()) as ClientEntryRow;
-      return toBackendEntry(row);
+      return toBackendEntry((await response.json()) as ClientEntryRow);
+    },
+
+    named: {
+      async viewer(object) {
+        const url = new URL(`${config.iris.id}/__client/interact`);
+        url.searchParams.set("object", object);
+        const response = await stub().fetch(
+          new Request(url.toString(), { headers: internalHeaders() }),
+        );
+        if (!response.ok) {
+          throw new Error(`__client/interact failed (${response.status})`);
+        }
+        return (await response.json()) as ClientViewer;
+      },
+
+      async interact(post, kind, active) {
+        const url = new URL(`${config.iris.id}/__client/interact`);
+        url.searchParams.set("object", post.object);
+        url.searchParams.set("author", post.author);
+        if (post.audience) url.searchParams.set("audience", post.audience);
+        if (post.open) url.searchParams.set("open", "1");
+        url.searchParams.set("kind", INTERACTIONS[kind]);
+        if (!active) url.searchParams.set("undo", "1");
+        const response = await stub().fetch(
+          new Request(url.toString(), {
+            method: "POST",
+            headers: publishHeaders(),
+          }),
+        );
+        await response.body?.cancel();
+        if (!response.ok && response.status !== 404) {
+          throw new Error(`__client/interact failed (${response.status})`);
+        }
+        return response.ok;
+      },
+
+      reply: (post, input) =>
+        publish(
+          input,
+          post,
+          new Map([[post.handle, { actor: post.author, url: post.page }]]),
+        ),
+    },
+
+    async setInteraction(
+      id: string,
+      kind: BackendInteraction,
+      active: boolean,
+      options: { visibility?: Visibility } = {},
+    ): Promise<BackendEntry | null> {
+      const url = entryUrl("interact", id);
+      if (!url) return null;
+      url.searchParams.set("kind", INTERACTIONS[kind]);
+      if (!active) url.searchParams.set("undo", "1");
+      if (options.visibility) {
+        url.searchParams.set("visibility", options.visibility);
+      }
+      const response = await stub().fetch(
+        new Request(url.toString(), {
+          method: "POST",
+          headers: publishHeaders(),
+        }),
+      );
+      if (response.status === 404) return null;
+      if (!response.ok) {
+        throw new Error(
+          `__client/interact failed (${response.status}): ${await response.text()}`,
+        );
+      }
+      return toBackendEntry((await response.json()) as ClientEntryRow);
+    },
+
+    async interactedWith(
+      kind: BackendInteraction,
+      query: BackendPageQuery,
+    ): Promise<BackendCursorPage<BackendEntry>> {
+      const url = new URL(`${config.iris.id}/__client/interacted`);
+      url.searchParams.set("kind", INTERACTIONS[kind]);
+      url.searchParams.set("limit", String(query.limit));
+      for (const [name, cursor] of [
+        ["before", query.maxId],
+        ["after", query.sinceId],
+        ["next_after", query.minId],
+      ] as const) {
+        if (cursor && /^\d+$/.test(cursor)) url.searchParams.set(name, cursor);
+      }
+      const response = await stub().fetch(
+        new Request(url.toString(), { headers: internalHeaders() }),
+      );
+      if (!response.ok) {
+        throw new Error(`__client/interacted failed (${response.status})`);
+      }
+      const { items, first, last } = (await response.json()) as {
+        items: ClientEntryRow[];
+        first: number | null;
+        last: number | null;
+      };
+      return {
+        entries: items.map(toBackendEntry),
+        ...(first === null ? {} : { firstCursor: String(first) }),
+        ...(last === null ? {} : { lastCursor: String(last) }),
+      };
     },
 
     async followRequests() {
@@ -543,25 +857,13 @@ export function buildMastodonBackend(options: {
   };
 }
 
-/** Escape the HTML metacharacters so trusted-owner plain text federates cleanly. */
-function escapeHtml(value: string): string {
-  return value
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;");
-}
-
-/**
- * Escape a plain-text status and wrap it as the HTML an AS2 `Note` carries:
- * `\n\n` splits paragraphs, a single `\n` becomes `<br>`. Mastodon clients
- * submit plain text and expect the server to render markup.
- */
-function plainTextToHtml(text: string): string {
-  return text
-    .split(/\n{2,}/)
-    .map(
-      (paragraph) => `<p>${escapeHtml(paragraph).replace(/\n/g, "<br>")}</p>`,
-    )
+async function sha256Hex(value: string): Promise<string> {
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(value),
+  );
+  return [...new Uint8Array(digest)]
+    .map((byte) => byte.toString(16).padStart(2, "0"))
     .join("");
 }
 

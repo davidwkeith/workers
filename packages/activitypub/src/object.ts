@@ -55,6 +55,7 @@ import {
   classifyActivity,
   isValidPublished,
   parsePostInput,
+  postAddressing,
   type PostInput,
 } from "./objects.js";
 import { INTERNAL_HEADERS, type ForwardedConfig } from "./config.js";
@@ -321,6 +322,24 @@ function moveBodies(me: string, mover: string, target: string): string {
   });
 }
 
+/**
+ * The `outbox o` rows that anyone may read: not a restricted publish (#496),
+ * and not a post that the owner has since deleted. The `Delete` itself stays.
+ */
+const PUBLIC_OUTBOX = `COALESCE(o.restricted, 0) = 0
+  AND ((json_extract(o.json, '$.type') IS NOT 'Create'
+        AND json_extract(o.json, '$.type') IS NOT 'Update')
+    OR (NOT EXISTS (
+          SELECT 1 FROM outbox d
+           WHERE json_extract(d.json, '$.type') = 'Delete'
+             AND json_extract(d.json, '$.object')
+                 = json_extract(o.json, '$.object.id'))
+        AND NOT EXISTS (
+          SELECT 1 FROM outbox d
+           WHERE json_extract(d.json, '$.object.id')
+                 = json_extract(o.json, '$.object.id')
+             AND json_extract(d.json, '$.type') = 'Delete')))`;
+
 export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
   readonly #sql: SqlStorage;
   #config: ForwardedConfig | null = null;
@@ -369,6 +388,21 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
          actor TEXT PRIMARY KEY, added_at INTEGER NOT NULL, tried_at INTEGER,
          try_status INTEGER, rejected_at INTEGER NOT NULL,
          next_at INTEGER NOT NULL)`,
+    );
+    // The posts that the owner liked (`Like`) or boosted (`Announce`) from a
+    // Mastodon app, one row for each post. `activity` is what we sent, because
+    // its `Undo` must name it. A like is nowhere else: only the author gets it.
+    this.#sql.exec(
+      `CREATE TABLE IF NOT EXISTS client_interaction (
+         seq INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL,
+         object TEXT NOT NULL, activity TEXT NOT NULL, UNIQUE (kind, object))`,
+    );
+    // Posts that a Mastodon app sent, so that a second press of the button does
+    // not post twice (`#clientPublish`). `key` is the app's `Idempotency-Key`,
+    // or a hash of the post when it sends none.
+    this.#sql.exec(
+      `CREATE TABLE IF NOT EXISTS client_post (
+         key TEXT PRIMARY KEY, outbox_id TEXT NOT NULL, until INTEGER NOT NULL)`,
     );
     // Follows of ours that went to another address, because the account moved
     // there (#645). The owner can still open the old profile, and an unfollow
@@ -605,6 +639,28 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     // row out of the public outbox collection and the NodeInfo counts. NULL
     // (every pre-existing row) reads as public.
     this.#ensureColumn("outbox", "restricted", "INTEGER");
+    // Posts for named readers that an older version stored as public. Once.
+    if (this.#kvGet("namedReadersRestricted") === null) {
+      for (const { seq, json } of this.#sql
+        .exec<{ seq: number; json: string }>(
+          // A post before the edits and the delete of it, which depend on it.
+          `SELECT seq, json FROM outbox WHERE COALESCE(restricted, 0) = 0
+             ORDER BY json_extract(json, '$.type') = 'Create' DESC`,
+        )
+        .toArray()) {
+        let activity: Record<string, JsonValue>;
+        try {
+          activity = JSON.parse(json) as Record<string, JsonValue>;
+        } catch {
+          continue;
+        }
+        if (!isForNamedReaders(activity) || this.#isAboutPublicPost(activity)) {
+          continue;
+        }
+        this.#sql.exec(`UPDATE outbox SET restricted = 1 WHERE seq = ?`, seq);
+      }
+      this.#kvPut("namedReadersRestricted", "1");
+    }
     // Dereferencing an object by IRI (`#serveOutboxItem`) finds its `Create`,
     // `Update`s and `Delete` by the embedded object's id.
     this.#sql.exec(
@@ -849,6 +905,30 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         return text(404, "not found");
       }
       return this.#clientPublish(request);
+    }
+    if (path === `${pathOf(iris.id)}/__client/delete`) {
+      if (request.headers.get(INTERNAL_HEADERS.internal) !== "1") {
+        return text(404, "not found");
+      }
+      return this.#clientDelete(request);
+    }
+    if (path === `${pathOf(iris.id)}/__client/interact`) {
+      if (request.headers.get(INTERNAL_HEADERS.internal) !== "1") {
+        return text(404, "not found");
+      }
+      return this.#clientInteract(request);
+    }
+    if (path === `${pathOf(iris.id)}/__client/interacted`) {
+      if (request.headers.get(INTERNAL_HEADERS.internal) !== "1") {
+        return text(404, "not found");
+      }
+      return this.#clientInteracted(request);
+    }
+    if (path === `${pathOf(iris.id)}/__client/handles`) {
+      if (request.headers.get(INTERNAL_HEADERS.internal) !== "1") {
+        return text(404, "not found");
+      }
+      return this.#clientHandles(request);
     }
 
     if (path === pathOf(iris.followers)) {
@@ -1453,14 +1533,33 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     // A deleted post (a reply, say): drop the `Create`/`Update` rows that carry
     // it, but only ones from the deleting actor, so nobody can delete someone
     // else's post from this inbox.
+    const dropped = this.#sql
+      .exec(
+        `DELETE FROM inbox
+           WHERE COALESCE(type, json_extract(json, '$.type')) IN ('Create', 'Update')
+             AND json_extract(json, '$.object.id') = ?
+             AND ${INBOX_ACTOR} = ? RETURNING seq`,
+        gone,
+        deleter,
+      )
+      .toArray();
+    if (dropped.length > 0 && sameOrigin(gone, deleter)) {
+      this.#forgetInteractions(gone);
+    }
+  }
+
+  /**
+   * Forget what the owner did with a post that is deleted. Nothing is sent:
+   * every server drops the likes and boosts of a post with the post.
+   */
+  #forgetInteractions(object: string): void {
     this.#sql.exec(
-      `DELETE FROM inbox
-         WHERE COALESCE(type, json_extract(json, '$.type')) IN ('Create', 'Update')
-           AND json_extract(json, '$.object.id') = ?
-           AND COALESCE(json_extract(json, '$.actor.id'), json_extract(json, '$.actor')) = ?`,
-      gone,
-      deleter,
+      `DELETE FROM outbox WHERE id IN (
+         SELECT json_extract(activity, '$.id') FROM client_interaction
+           WHERE kind = 'Announce' AND object = ?)`,
+      object,
     );
+    this.#sql.exec(`DELETE FROM client_interaction WHERE object = ?`, object);
   }
 
   /** Whether an actor is banned from this `Group` (#376). */
@@ -1886,6 +1985,24 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     }
 
     const activity = this.#asOutboxActivity(input, config.iris);
+    if (CONTENT_TYPES.has(activity.type)) {
+      // Guessing the readers of a post could show it to everyone.
+      if (hasUnreadableAddressing(activity)) {
+        return text(400, "`to`, `cc`, `bto` and `bcc` must name actors by id");
+      }
+      this.#keepReaders(activity);
+      // The post itself stays public, with the text before the edit.
+      if (
+        activity.type === "Update" &&
+        isForNamedReaders(activity) &&
+        this.#isAboutPublicPost(activity)
+      ) {
+        return text(
+          400,
+          "The post is public. Address the `Update` to the public, or delete the post",
+        );
+      }
+    }
     const id = activity.id as string;
     const skipDelivery =
       request.headers.get(INTERNAL_HEADERS.skipDelivery) === "1";
@@ -1970,8 +2087,12 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     // individually; an activity addressed ONLY blindly is restricted — stored
     // out of the public outbox collection and never fanned out to followers.
     const blind = blindRecipients(activity, config.iris);
+    // Everyone may know that a public post is deleted.
+    const isPrivate =
+      isForNamedReaders(activity) && !this.#isAboutPublicPost(activity);
     const restricted =
-      blind.length > 0 && !isPubliclyAddressed(activity, config.iris);
+      isPrivate ||
+      (blind.length > 0 && !isPubliclyAddressed(activity, config.iris));
     this.#sql.exec(
       `INSERT OR IGNORE INTO outbox (id, json, published_at, restricted) VALUES (?, ?, ?, ?)`,
       id,
@@ -1994,6 +2115,12 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     // record the relationship and deliver to the target's inbox — resolved
     // from the alarm like every other outbound actor fetch (§2.1).
     if (this.#routeRelationshipActivity(activity, body)) {
+      await this.#armAlarm();
+      return json(201, activity as JsonValue, { location: id });
+    }
+
+    if (isPrivate) {
+      this.#deliverAddressed(activity);
       await this.#armAlarm();
       return json(201, activity as JsonValue, { location: id });
     }
@@ -2309,7 +2436,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         bodies.follow.id ?? null,
       );
       this.#forgetRejectedFollow(target);
-      this.#dropQueued((queued) => undoneFollowTarget(queued) === target);
+      this.#dropQueued(target, (queued) => undoesFollow(queued, target));
       this.#enqueueDelivery(resolved.inbox, JSON.stringify(bodies.follow));
     }
     this.#sql.exec(
@@ -2362,7 +2489,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       // If it did move, the alarm finds the new address again.
       this.#forgetMove(target);
       this.#forgetRejectedFollow(target);
-      this.#dropQueued((queued) => undoneFollowTarget(queued) === target);
+      this.#dropQueued(target, (queued) => undoesFollow(queued, target));
       this.#enqueuePendingDelivery(target, body);
       return true;
     }
@@ -2375,7 +2502,11 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       if (!target) return true;
       this.#sql.exec(`DELETE FROM following WHERE actor = ?`, target);
       this.#forgetRejectedFollow(target);
-      this.#dropQueued((queued) => followTarget(queued) === target);
+      this.#dropQueued(
+        target,
+        (queued) =>
+          queued.type === "Follow" && objectId(queued.object) === target,
+      );
       if (isSafeTarget(target)) this.#enqueuePendingDelivery(target, body);
       return true;
     }
@@ -2552,22 +2683,28 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
   }
 
   /**
-   * Drop the queued follow activities that a newer one replaces. Each row has
-   * its own retries, so without this a `Follow` that failed once could arrive
-   * after the `Undo` that the owner sent later (or the reverse), and the peer
-   * would keep the state that the owner changed.
+   * Drop the queued activities that a newer one replaces. Each row has its own
+   * retries, so without this a `Follow` that failed once could arrive after the
+   * `Undo` that the owner sent later (or the reverse), and the peer would keep
+   * the state that the owner changed. `iri` is one that each of them contains.
    */
-  #dropQueued(replaced: (body: string) => boolean): void {
+  #dropQueued(
+    iri: string,
+    replaced: (activity: ActivityObject) => boolean,
+  ): void {
     for (const table of ["pending_accept", "delivery"]) {
       const rows = this.#sql
         .exec<{ seq: number; json: string }>(
-          `SELECT seq, json FROM ${table} WHERE instr(json, '"Follow"')${
-            table === "pending_accept" ? " AND kind = 'deliver'" : ""
+          `SELECT seq, json FROM ${table} WHERE instr(json, ?)${
+            table === "pending_accept"
+              ? " AND kind IN ('deliver', 'deliver_direct')"
+              : ""
           }`,
+          JSON.stringify(iri),
         )
         .toArray();
       for (const row of rows) {
-        if (!replaced(row.json)) continue;
+        if (!replaced(JSON.parse(row.json) as ActivityObject)) continue;
         this.#sql.exec(`DELETE FROM ${table} WHERE seq = ?`, row.seq);
       }
     }
@@ -2819,23 +2956,17 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
 
   /**
    * Build a `Create(Note|Article|Page)` from a parsed {@link PostInput}, store
-   * it to the outbox, and fan it out to followers (and any community
-   * `audience`) exactly like the AS2 publish path — returning the stored row's
-   * outbox coordinates so a caller that needs the Mastodon-shaped snowflake
-   * (the `__client/publish` write path) can build it. Shared by `#publishPost`
-   * and `#clientPublish`.
+   * it to the outbox, and deliver it to everyone it is addressed to. The insert
+   * comes before the first `await`. Shared by `#publishPost` and
+   * `#clientPublish`.
    */
   async #storePost(
     input: PostInput,
-    opts: { skipDelivery?: boolean } = {},
-  ): Promise<{
-    activityId: string;
-    activity: Record<string, JsonValue>;
-    seq: number;
-    publishedAt: number;
-  }> {
+    opts: { skipDelivery?: boolean; activityId?: string } = {},
+  ): Promise<{ activityId: string; activity: Record<string, JsonValue> }> {
     const config = this.#config!;
-    const activityId = `${config.iris.outbox}/${crypto.randomUUID()}`;
+    const activityId =
+      opts.activityId ?? `${config.iris.outbox}/${crypto.randomUUID()}`;
     const published = isValidPublished(input.published)
       ? new Date(input.published).toISOString()
       : new Date().toISOString();
@@ -2844,42 +2975,127 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       objectId: `${activityId}/object`,
       published,
     });
-    const publishedAt = Date.parse(published);
-    // Blind addressing (#496), exactly as `#publish`: blind recipients are
-    // delivered to individually; a post addressed only blindly is restricted.
-    const blind = blindRecipients(activity, config.iris);
-    const restricted =
-      blind.length > 0 && !isPubliclyAddressed(activity, config.iris);
+    // Only a post for the public is served to anyone who asks (`restricted`):
+    // one for followers or for a few accounts reaches them by delivery alone.
     this.#sql.exec(
       `INSERT OR IGNORE INTO outbox (id, json, published_at, restricted) VALUES (?, ?, ?, ?)`,
       activityId,
       JSON.stringify(activity),
-      publishedAt,
-      restricted ? 1 : 0,
+      Date.parse(published),
+      isForEveryone(activity) ? 0 : 1,
     );
 
     // Quiet-insert mode (#451, backfill): store the row and stop — no
     // follower fan-out, no community delivery, no alarm. `#clientPublish`
     // never sets this, so its live-posting behavior is unchanged.
     if (!opts.skipDelivery) {
-      this.#deliverOwnerActivity(activity, blind, restricted, input.audience);
+      this.#deliverAddressed(activity, input.audience);
       await this.#armAlarm();
     }
+    return { activityId, activity };
+  }
 
-    const seq = this.#sql
-      .exec<{ seq: number }>(`SELECT seq FROM outbox WHERE id = ?`, activityId)
-      .one().seq;
-    return { activityId, activity, seq, publishedAt };
+  /** Whether this is an `Update` or `Delete` of a post that anyone can read. */
+  #isAboutPublicPost(activity: Record<string, JsonValue>): boolean {
+    return (
+      (activity.type === "Update" || activity.type === "Delete") &&
+      this.#sql
+        .exec<{ n: number }>(
+          `SELECT COUNT(*) AS n FROM outbox
+             WHERE json_extract(json, '$.object.id') = ?
+               AND json_extract(json, '$.type') = 'Create'
+               AND COALESCE(restricted, 0) = 0`,
+          objectId(activity.object) ?? "",
+        )
+        .one().n > 0
+    );
+  }
+
+  /**
+   * An `Update` or `Delete` that names nobody goes to those who got the post,
+   * when that is private. Otherwise it would tell everyone about it.
+   */
+  #keepReaders(activity: Record<string, JsonValue>): void {
+    if (activity.type !== "Update" && activity.type !== "Delete") return;
+    const isAddressed = addressingSources(activity).some((source) =>
+      ADDRESSING.some((field) => audienceValues(source[field]).length > 0),
+    );
+    if (isAddressed) return;
+    const [row] = this.#sql
+      .exec<{ json: string }>(
+        `SELECT json FROM outbox
+           WHERE json_extract(json, '$.object.id') = ?
+             AND json_extract(json, '$.type') = 'Create' AND restricted = 1`,
+        objectId(activity.object) ?? "",
+      )
+      .toArray();
+    if (!row) return;
+    const post = JSON.parse(row.json) as Record<string, JsonValue>;
+    for (const field of ADDRESSING) {
+      if (post[field] !== undefined) activity[field] = post[field];
+    }
+  }
+
+  /**
+   * Deliver an owner's activity to everyone it is addressed to: the followers
+   * when it names them or the public, each account in `to`/`cc`, the blind
+   * recipients (#496), and for a public one the community `audience`, which
+   * announces what it gets to all its members.
+   */
+  #deliverAddressed(
+    activity: Record<string, JsonValue>,
+    community?: string,
+  ): void {
+    const { iris } = this.#config!;
+    const audience = isForEveryone(activity) ? community : undefined;
+    const toFollowers = isPubliclyAddressed(activity, iris);
+    this.#deliverOwnerActivity(
+      activity,
+      blindRecipients(activity, iris),
+      !toFollowers,
+      audience,
+    );
+    const body = JSON.stringify(withoutBlindAddressing(activity));
+    for (const actor of addressees(activity)) {
+      if (
+        actor === PUBLIC_AUDIENCE ||
+        actor === iris.followers ||
+        actor === iris.id ||
+        actor === audience ||
+        !isSafeTarget(actor)
+      ) {
+        continue;
+      }
+      // A follower already gets the copy for the followers.
+      if (toFollowers && this.#hasFollowerInbox(actor)) continue;
+      this.#enqueuePendingDelivery(actor, body);
+    }
+  }
+
+  #hasFollowerInbox(actor: string): boolean {
+    return (
+      this.#sql
+        .exec<{ n: number }>(
+          `SELECT COUNT(*) AS n FROM followers
+             WHERE actor = ? AND inbox IS NOT NULL`,
+          actor,
+        )
+        .one().n > 0
+    );
   }
 
   /**
    * Internal owner-write path for the Mastodon client API (`POST
    * /api/v1/statuses`, #349 phase-4 writes): publish a status and return it in
-   * the `__client/*` row shape (`{seq, receivedAt, activity, source: 1}`) so
-   * the adapter renders it with the same `statusEntity` mapper the read path
-   * uses. The mastodon-api layer has already authenticated the owner and
-   * enforced the `write` scope before setting the publish marker; this route
-   * requires both the internal and publish markers, exactly like `/publish`.
+   * the `__client/*` row shape, so the adapter renders it with the same
+   * `statusEntity` mapper the read path uses. The mastodon-api layer has
+   * already authenticated the owner and enforced the `write` scope before
+   * setting the publish marker; this route requires both the internal and
+   * publish markers, exactly like `/publish`.
+   *
+   * `key` and `key_ttl` in the query name the request: a second one with the
+   * same key, within that many milliseconds, answers the first post and
+   * publishes nothing.
    */
   async #clientPublish(request: Request): Promise<Response> {
     if (request.headers.get(INTERNAL_HEADERS.publish) !== "1") {
@@ -2893,18 +3109,360 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     }
     const parsed = parsePostInput(body);
     if (!parsed.ok) return text(400, parsed.error);
-    const stored = await this.#storePost(parsed.input);
+
+    const params = new URL(request.url).searchParams;
+    const key = params.get("key");
+    const now = Date.now();
+    this.#sql.exec(`DELETE FROM client_post WHERE until <= ?`, now);
+    // No `await` from here to the insert in `#storePost`, so two requests that
+    // arrive together cannot both pass the check.
+    const known = this.#sql
+      .exec<{ outbox_id: string }>(
+        `SELECT outbox_id FROM client_post WHERE key = ?`,
+        key,
+      )
+      .toArray()[0];
+    const activityId =
+      known?.outbox_id ?? `${this.#config!.iris.outbox}/${crypto.randomUUID()}`;
+    if (!known) {
+      if (key) {
+        this.#sql.exec(
+          `INSERT INTO client_post (key, outbox_id, until) VALUES (?, ?, ?)`,
+          key,
+          activityId,
+          now + Number(params.get("key_ttl")),
+        );
+      }
+      await this.#storePost(parsed.input, { activityId });
+    }
+    const { seq } = this.#sql
+      .exec<{ seq: number }>(`SELECT seq FROM outbox WHERE id = ?`, activityId)
+      .one();
+    return json(200, this.#renderClientRow(this.#clientRowBySeq(1, seq)!));
+  }
+
+  /**
+   * `__client/delete?received_at=…&seq_low=…&source=1` — delete one of the
+   * owner's posts (`DELETE /api/v1/statuses/:id`): publish a `Delete` to
+   * everyone who got the post, and answer the post as it was. `404` when it is
+   * not the owner's, or is deleted already.
+   */
+  async #clientDelete(request: Request): Promise<Response> {
+    if (request.headers.get(INTERNAL_HEADERS.publish) !== "1") {
+      return text(403, "Publishing is not enabled");
+    }
+    const { iris } = this.#config!;
+    const row = this.#findClientRow(new URL(request.url));
+    const post =
+      row?.source === 1
+        ? (JSON.parse(row.json) as Record<string, JsonValue>)
+        : null;
+    const object = post && objectId(post.object);
+    // Not a `Follow` row, say, whose object is someone's account.
+    if (
+      !row ||
+      !object ||
+      (post?.type !== "Create" && post?.type !== "Update")
+    ) {
+      return json(404, { error: "not found" } as JsonValue);
+    }
+    const answer = this.#renderClientRow(row);
+    const id = `${iris.outbox}/${crypto.randomUUID()}`;
+    const published = new Date().toISOString();
+    const activity: Record<string, JsonValue> = {
+      "@context": AS2_NS,
+      id,
+      type: "Delete",
+      actor: iris.id,
+      published,
+      object: { id: object, type: "Tombstone" },
+    };
+    for (const field of ["to", "cc", "bto", "audience"] as const) {
+      const value = post[field];
+      if (value !== undefined) activity[field] = value;
+    }
+    this.#dropQueued(
+      object,
+      ({ type, object: queued }) =>
+        (type === "Create" || type === "Update") && objectId(queued) === object,
+    );
+    this.#forgetInteractions(object);
+    // The owner can delete a post and send the same text again.
+    this.#sql.exec(`DELETE FROM client_post WHERE outbox_id = ?`, post.id);
+    this.#sql.exec(
+      `INSERT INTO outbox (id, json, published_at, restricted) VALUES (?, ?, ?, ?)`,
+      id,
+      JSON.stringify(activity),
+      Date.parse(published),
+      isForEveryone(post) ? 0 : 1,
+    );
+    this.#deliverAddressed(
+      activity,
+      typeof post.audience === "string" ? post.audience : undefined,
+    );
+    await this.#armAlarm();
+    return json(200, answer);
+  }
+
+  /**
+   * `__client/interact?received_at=…&seq_low=…&source=…&kind=Like|Announce` —
+   * like or boost a held post, or take it back with `undo=1`. Nothing is sent
+   * when that changes nothing. Answers the post, or for a new boost the boost.
+   * `404` when the post is not held, or is not open enough to boost.
+   *
+   * `object=<post>&author=<actor>` in place of the first three names a post that
+   * need not be held (the remote-interaction page), with `audience` and `open=1`
+   * as its own server gives them. The answer is then `#clientViewer`'s; a `GET`
+   * reads only that.
+   */
+  async #clientInteract(request: Request): Promise<Response> {
+    const { searchParams } = new URL(request.url);
+    const named = searchParams.get("object");
+    if (request.method === "GET") {
+      return json(200, this.#clientViewer({ object: named }));
+    }
+    if (request.headers.get(INTERNAL_HEADERS.publish) !== "1") {
+      return text(403, "Publishing is not enabled");
+    }
+    const { iris } = this.#config!;
+    const kind = searchParams.get("kind");
+    const visibility = searchParams.get("visibility") ?? "public";
+    if (
+      (kind !== "Like" && kind !== "Announce") ||
+      (visibility !== "public" &&
+        visibility !== "unlisted" &&
+        visibility !== "private")
+    ) {
+      return text(400, "bad interaction");
+    }
+    const post = named
+      ? {
+          iri: named,
+          author: searchParams.get("author") ?? "",
+          audience: searchParams.get("audience") ?? undefined,
+          open: searchParams.get("open") === "1",
+          row: null,
+        }
+      : this.#heldPost(new URL(request.url));
+    const undo = searchParams.get("undo") === "1";
+    if (!post?.author || (kind === "Announce" && !undo && !post.open)) {
+      return json(404, { error: "not found" } as JsonValue);
+    }
+    const { iri } = post;
+
+    // No `await` from here to the write, so that two presses act once.
+    const known = this.#sql
+      .exec<{ activity: string }>(
+        `SELECT activity FROM client_interaction WHERE kind = ? AND object = ?`,
+        kind,
+        iri,
+      )
+      .toArray()[0];
+    let sent =
+      known && (JSON.parse(known.activity) as Record<string, JsonValue>);
+    if (undo && sent) {
+      this.#undoInteraction(kind, iri, sent);
+      sent = undefined;
+    } else if (!undo && !sent) {
+      const author = post.author === iris.id ? [] : [post.author];
+      const group = post.audience ? [post.audience] : [];
+      sent =
+        kind === "Like"
+          ? {
+              "@context": AS2_NS,
+              id: `${iris.id}#likes/${crypto.randomUUID()}`,
+              type: kind,
+              actor: iris.id,
+              object: iri,
+              to: [...author, ...group],
+            }
+          : {
+              "@context": AS2_NS,
+              id: `${iris.outbox}/${crypto.randomUUID()}`,
+              type: kind,
+              actor: iris.id,
+              published: new Date().toISOString(),
+              object: iri,
+              ...(postAddressing({ visibility, cc: author }, iris) as {
+                to: string[];
+                cc: string[];
+              }),
+            };
+      this.#sql.exec(
+        `INSERT INTO client_interaction (kind, object, activity)
+           VALUES (?, ?, ?)`,
+        kind,
+        iri,
+        JSON.stringify(sent),
+      );
+      if (kind === "Announce") {
+        this.#sql.exec(
+          `INSERT INTO outbox (id, json, published_at, restricted)
+             VALUES (?, ?, ?, ?)`,
+          sent.id,
+          JSON.stringify(sent),
+          Date.parse(sent.published as string),
+          visibility === "private" ? 1 : 0,
+        );
+      } else {
+        // An `Undo` that still waits would take this like away again.
+        this.#dropQueued(
+          iri,
+          ({ type, object }) =>
+            type === "Undo" &&
+            objectType(object) === "Like" &&
+            objectId((object as ActivityObject).object) === iri,
+        );
+      }
+      this.#deliverAddressed(sent);
+    }
+    await this.#armAlarm();
+    if (!post.row) return json(200, this.#clientViewer({ object: iri }));
+    const boost = kind === "Announce" && sent && this.#outboxRow(sent.id);
+    return json(200, this.#renderClientRow(boost || post.row));
+  }
+
+  /** The held post to like or boost. For someone's boost, the boosted post. */
+  #heldPost(url: URL): {
+    iri: string;
+    author: string;
+    audience?: string;
+    open: boolean;
+    /** What the app gets as the answer. */
+    row: ClientRow;
+  } | null {
+    const row = this.#findClientRow(url);
+    if (!row) return null;
+    const { type, object } = JSON.parse(row.json) as ActivityObject;
+    const iri = objectId(object);
+    const held = iri ? this.#resolveLocalObject(iri) : null;
+    const post = held && this.#clientRowBySeq(held.source, held.seq);
+    if (!iri || !held?.authorIri || !post) return null;
+    const activity = JSON.parse(post.json) as ActivityObject;
+    return {
+      iri,
+      author: held.authorIri,
+      audience: classifyActivity(activity).audience,
+      open: addressees(activity as Record<string, JsonValue>).has(
+        PUBLIC_AUDIENCE,
+      ),
+      // The app looks for the id that it asked about, also when the post was
+      // edited since: the edit is a row of its own.
+      row: type === "Create" || type === "Update" ? row : post,
+    };
+  }
+
+  /** Take back a like or a boost: forget it, and tell who got it. */
+  #undoInteraction(
+    kind: "Like" | "Announce",
+    object: string,
+    sent: Record<string, JsonValue>,
+  ): void {
+    const { iris } = this.#config!;
+    this.#sql.exec(
+      `DELETE FROM client_interaction WHERE kind = ? AND object = ?`,
+      kind,
+      object,
+    );
+    this.#sql.exec(`DELETE FROM outbox WHERE id = ?`, sent.id as string);
+    this.#dropQueued(sent.id as string, (queued) => queued.id === sent.id);
+    const { "@context": _context, ...undone } = sent;
+    this.#deliverAddressed({
+      "@context": AS2_NS,
+      id: `${iris.id}#undos/${crypto.randomUUID()}`,
+      type: "Undo",
+      actor: iris.id,
+      ...(sent.to ? { to: sent.to } : {}),
+      ...(sent.cc ? { cc: sent.cc } : {}),
+      object: undone,
+    });
+  }
+
+  /** The `outbox` row with this activity id. */
+  #outboxRow(id: JsonValue | undefined): ClientRow | null {
+    const [row] = this.#sql
+      .exec<{ seq: number }>(`SELECT seq FROM outbox WHERE id = ?`, id)
+      .toArray();
+    return row ? this.#clientRowBySeq(1, row.seq) : null;
+  }
+
+  /**
+   * `__client/interacted?kind=Like&limit=…` — the held posts that the owner
+   * liked, the latest like first. `before`, `after` and `next_after` (the
+   * oldest page above it) are cursors: the `cursor` of an item.
+   */
+  #clientInteracted(request: Request): Response {
+    const { searchParams } = new URL(request.url);
+    const number = (key: string): number | null =>
+      searchParams.has(key) ? Number(searchParams.get(key)) || 0 : null;
+    const upward = number("next_after");
+    const rows = this.#sql
+      .exec<{ seq: number; object: string }>(
+        `SELECT seq, object FROM client_interaction
+           WHERE kind = ?1 AND (?2 IS NULL OR seq < ?2)
+             AND (?3 IS NULL OR seq > ?3)
+           ORDER BY seq ${upward === null ? "DESC" : "ASC"} LIMIT ?4`,
+        searchParams.get("kind"),
+        number("before"),
+        upward ?? number("after"),
+        number("limit") ?? 20,
+      )
+      .toArray();
+    if (upward !== null) rows.reverse();
+    const items = rows.flatMap(({ object }) => {
+      const held = this.#resolveLocalObject(object);
+      const row = held && this.#clientRowBySeq(held.source, held.seq);
+      return row ? [this.#renderClientRow(row)] : [];
+    });
     return json(200, {
-      seq: stored.seq,
-      receivedAt: stored.publishedAt,
-      activity: stored.activity,
-      // Owner-authored, never group-relayed — set explicitly so the row's
-      // declared `relayedBy: string | null` holds, matching every other
-      // `__client/*` producer (an omitted field would reach `toBackendEntry`
-      // as `undefined`).
-      relayedBy: null,
-      source: 1,
-    } as unknown as JsonValue);
+      items,
+      // Of the rows, not the items: a post that is gone must not end the list.
+      first: rows[0]?.seq ?? null,
+      last: rows.at(-1)?.seq ?? null,
+    });
+  }
+
+  /** Whether the owner liked and boosted the post of an activity. */
+  #clientViewer(activity: JsonValue): { liked: boolean; boosted: boolean } {
+    const kinds = this.#sql
+      .exec<{ kind: string }>(
+        `SELECT kind FROM client_interaction WHERE object = ?`,
+        objectId((activity as Record<string, JsonValue>).object) ?? "",
+      )
+      .toArray()
+      .map(({ kind }) => kind);
+    return {
+      liked: kinds.includes("Like"),
+      boosted: kinds.includes("Announce"),
+    };
+  }
+
+  /**
+   * `__client/handles?handle=user@host&…` — the actors that we already know
+   * under these handles, from their cached documents. A handle that fits no
+   * actor, or more than one, is left out: the caller asks its server.
+   */
+  #clientHandles(request: Request): Response {
+    const items = new URL(request.url).searchParams
+      .getAll("handle")
+      .flatMap((handle) => {
+        const [user, host] = handle.toLowerCase().split("@");
+        const rows = this.#sql
+          .exec<{ actor: string; url: string | number | null }>(
+            `SELECT actor, json_extract(json, '$.url') AS url FROM actor_cache
+               WHERE instr(actor, ?) = 1
+                 AND lower(json_extract(json, '$.preferredUsername')) = ?`,
+            `https://${host}/`,
+            user,
+          )
+          .toArray();
+        const [row] = rows;
+        if (!row || rows.length > 1) return [];
+        const url =
+          typeof row.url === "string" ? safeProfileUrl(row.url) : undefined;
+        return [{ handle, actor: row.actor, url: url ?? row.actor }];
+      });
+    return json(200, { items });
   }
 
   /**
@@ -2958,12 +3516,15 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       };
     }
     // A bare object: wrap it in a Create addressed to the public + followers
-    // — unless it carries blind addressing and no visible addressing of its
-    // own, in which case defaulting to public would silently publish a
-    // restricted post (#496): the blind fields are hoisted onto the wrapper
-    // and the public defaults are withheld.
-    const blind = input.bto !== undefined || input.bcc !== undefined;
-    const addressing: Record<string, JsonValue> = blind
+    // — unless it has addressing of its own, visible or blind, in which case
+    // defaulting to public would silently publish a restricted post (#496):
+    // its fields are hoisted onto the wrapper and the public defaults are
+    // withheld.
+    const addressed = ADDRESSING.some((field) => {
+      const value = input[field];
+      return Array.isArray(value) ? value.length > 0 : value !== undefined;
+    });
+    const addressing: Record<string, JsonValue> = addressed
       ? {
           to: (input.to ?? []) as JsonValue,
           cc: (input.cc ?? []) as JsonValue,
@@ -3290,16 +3851,24 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         : kind === "followers"
           ? "followers"
           : "following";
-    // Restricted (blind-addressed) publishes are invisible to the public
-    // collection and every count derived from it (#496).
     const where =
       kind === "following"
         ? " WHERE state = 'accepted'"
         : kind === "outbox"
-          ? " WHERE COALESCE(restricted, 0) = 0"
+          ? ` WHERE ${PUBLIC_OUTBOX}`
           : "";
     return this.#sql
-      .exec<{ n: number }>(`SELECT COUNT(*) AS n FROM ${table}${where}`)
+      .exec<{ n: number }>(`SELECT COUNT(*) AS n FROM ${table} o${where}`)
+      .one().n;
+  }
+
+  /** The owner's public posts, without the other activities in the outbox. */
+  #countPosts(): number {
+    return this.#sql
+      .exec<{ n: number }>(
+        `SELECT COUNT(*) AS n FROM outbox o
+           WHERE json_extract(o.json, '$.type') = 'Create' AND ${PUBLIC_OUTBOX}`,
+      )
       .one().n;
   }
 
@@ -3310,11 +3879,10 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
   ): JsonValue[] {
     const offset = (page - 1) * pageSize;
     if (kind === "outbox") {
-      // Restricted rows never appear; a public row that carried `bto` is
-      // served without it — blind addressing is delivery-only (AP §6.1).
+      // A public row that carried `bto` is served without it — blind addressing is delivery-only (AP §6.1).
       return this.#sql
         .exec<{ json: string }>(
-          `SELECT json FROM outbox WHERE COALESCE(restricted, 0) = 0
+          `SELECT json FROM outbox o WHERE ${PUBLIC_OUTBOX}
              ORDER BY published_at DESC, seq DESC LIMIT ? OFFSET ?`,
           pageSize,
           offset,
@@ -3413,18 +3981,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
              FROM outbox o
             WHERE json_extract(o.json, '$.type') = 'Create'
               AND json_extract(o.json, '$.object.id') IS NOT NULL
-              AND COALESCE(o.restricted, 0) = 0
-              -- A post the owner has since deleted no longer counts.
-              AND NOT EXISTS (
-                SELECT 1 FROM outbox d
-                 WHERE json_extract(d.json, '$.type') = 'Delete'
-                   AND json_extract(d.json, '$.object')
-                       = json_extract(o.json, '$.object.id'))
-              AND NOT EXISTS (
-                SELECT 1 FROM outbox d
-                 WHERE json_extract(d.json, '$.object.id')
-                       = json_extract(o.json, '$.object.id')
-                   AND json_extract(d.json, '$.type') = 'Delete')
+              AND ${PUBLIC_OUTBOX}
          ),
          -- CROSS JOIN pins own (the owner's posts) as the outer loop, so
          -- each post is one seek on idx_inbox_target_seq, never an inbox scan.
@@ -3917,14 +4474,20 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
           const activity = JSON.parse(row.json) as ActivityObject;
           const type = activity.type;
           const shape = objectType(activity.object);
-          if (
+          const isPost =
             (type === "Create" || type === "Update") &&
             (shape === "Note" ||
               shape === "Article" ||
               shape === "Page" ||
               shape === "Video") &&
-            passesFilter(activity)
-          ) {
+            !this.#ownPostDeleted(objectId(activity.object) ?? "");
+          // As on every profile, a boost of a post that is not held has nothing
+          // to show.
+          const isBoost =
+            ownerOnly &&
+            type === "Announce" &&
+            !!this.#clientResolved(activity as unknown as JsonValue).boost;
+          if ((isPost || isBoost) && passesFilter(activity)) {
             outboxMatches.push({
               seq: row.seq,
               receivedAt: row.published_at,
@@ -3958,26 +4521,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       }
     }
 
-    const items = matches.map((entry) => {
-      const resolved = this.#clientResolved(entry.activity);
-      return {
-        ...entry,
-        interactions: this.#clientInteractions(entry.activity),
-        // Enrich the resolved reply/boost authors too, so a hydrated reblog's
-        // `account` renders from the cached profile (a free DO-local read)
-        // rather than the IRI-derived fallback.
-        actorProfiles: this.#clientActorProfiles(
-          entry.activity,
-          entry.relayedBy,
-          [
-            resolved.boost?.authorIri,
-            resolved.replyTo?.authorIri,
-            resolved.quote?.authorIri,
-          ],
-        ),
-        ...resolved,
-      };
-    });
+    const items = matches.map((entry) => this.#renderClientEntry(entry));
     return json(200, {
       items,
       combinedNewestFirst,
@@ -4125,6 +4669,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       )
       .toArray()[0];
     if (outboxRow) {
+      if (this.#ownPostDeleted(iri)) return null;
       return {
         receivedAt: outboxRow.published_at,
         seq: outboxRow.seq,
@@ -4171,7 +4716,10 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
   }
 
   /** Extract interaction counts from the stored inbox without any network I/O. */
-  #clientInteractions(activity: JsonValue): {
+  #clientInteractions(
+    activity: JsonValue,
+    own: { liked: boolean; boosted: boolean },
+  ): {
     replies: number;
     favourites: number;
     reblogs: number;
@@ -4187,23 +4735,29 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     const placeholders = targets.map(() => "?").join(", ");
     const row = this.#sql
       .exec<{ replies: number; favourites: number; reblogs: number }>(
-        `SELECT
-           SUM(CASE WHEN json_extract(json, '$.type') IN ('Create', 'Update')
-                         AND json_extract(json, '$.object.inReplyTo') IN (${placeholders}) THEN 1 ELSE 0 END) AS replies,
-           SUM(CASE WHEN json_extract(json, '$.type') IN ('Like', 'EmojiReact')
-                         AND json_extract(json, '$.object') IN (${placeholders}) THEN 1 ELSE 0 END) AS favourites,
-           SUM(CASE WHEN json_extract(json, '$.type') = 'Announce'
-                         AND json_extract(json, '$.object') IN (${placeholders}) THEN 1 ELSE 0 END) AS reblogs
-         FROM inbox WHERE verify_state IS NOT 'failed'`,
-        ...targets,
-        ...targets,
+        `SELECT COALESCE(SUM(type = 'Create'), 0) AS replies,
+                COALESCE(SUM(type IN ('Like', 'EmojiReact')), 0) AS favourites,
+                COALESCE(SUM(type = 'Announce'), 0) AS reblogs
+           FROM (SELECT COALESCE(type, json_extract(json, '$.type')) AS type
+                   FROM inbox
+                   WHERE target IN (${placeholders})
+                     AND verify_state IS NOT 'failed')`,
         ...targets,
       )
       .one();
+    const ownReplies = this.#sql
+      .exec<{ id: string | null }>(
+        `SELECT json_extract(json, '$.object.id') AS id FROM outbox
+           WHERE json_extract(json, '$.object.inReplyTo') IN (${placeholders})
+             AND json_extract(json, '$.type') = 'Create'`,
+        ...targets,
+      )
+      .toArray()
+      .filter(({ id }) => id && !this.#ownPostDeleted(id)).length;
     return {
-      replies: Number(row.replies ?? 0),
-      favourites: Number(row.favourites ?? 0),
-      reblogs: Number(row.reblogs ?? 0),
+      replies: row.replies + ownReplies,
+      favourites: row.favourites + (own.liked ? 1 : 0),
+      reblogs: row.reblogs + (own.boosted ? 1 : 0),
     };
   }
 
@@ -4413,26 +4967,57 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       seqLow !== null
         ? (rows.find((r) => r.seq % 32768 === Number(seqLow)) ?? rows[0])
         : rows[0];
-    return row ? { ...row, source: source === "1" ? 1 : 0 } : null;
+    if (!row) return null;
+    if (source !== "1") return { ...row, source: 0 };
+    const object = objectId((JSON.parse(row.json) as ActivityObject).object);
+    return object && this.#ownPostDeleted(object)
+      ? null
+      : { ...row, source: 1 };
   }
 
   /** One stored row in the `__client/*` wire shape. */
   #renderClientRow(row: ClientRow): JsonValue {
-    const parsed = JSON.parse(row.json) as JsonValue;
-    const resolved = this.#clientResolved(parsed);
-    return {
+    return this.#renderClientEntry({
       seq: row.seq,
       receivedAt: row.received_at,
-      activity: parsed,
+      activity: JSON.parse(row.json) as JsonValue,
       relayedBy: row.relayed_by,
       source: row.source,
-      interactions: this.#clientInteractions(parsed),
-      actorProfiles: this.#clientActorProfiles(parsed, row.relayed_by, [
-        resolved.boost?.authorIri,
-        resolved.replyTo?.authorIri,
-        resolved.quote?.authorIri,
-      ]),
-      ...resolved,
+    });
+  }
+
+  #renderClientEntry(entry: {
+    readonly seq: number;
+    readonly receivedAt: number;
+    readonly activity: JsonValue;
+    readonly relayedBy: string | null;
+    readonly source?: 0 | 1;
+  }): JsonValue {
+    const { replyTo, boost, quote } = this.#clientResolved(entry.activity);
+    const stateOf = (activity: JsonValue) => {
+      const viewer = this.#clientViewer(activity);
+      return {
+        interactions: this.#clientInteractions(activity, viewer),
+        viewer,
+      };
+    };
+    // A boost names the same post, so it has the same state.
+    const state = stateOf(entry.activity);
+    // An absent (`undefined`) field is dropped by `JSON.stringify`.
+    return {
+      ...entry,
+      ...state,
+      // Enrich the resolved reply/boost authors too, so a hydrated reblog's
+      // `account` renders from the cached profile (a free DO-local read)
+      // rather than the IRI-derived fallback.
+      actorProfiles: this.#clientActorProfiles(
+        entry.activity,
+        entry.relayedBy,
+        [boost?.authorIri, replyTo?.authorIri, quote?.authorIri],
+      ),
+      replyTo,
+      boost: boost && { ...boost, ...state },
+      quote: quote && { ...quote, ...stateOf({ object: quote.object }) },
     } as unknown as JsonValue;
   }
 
@@ -5905,7 +6490,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
   // -- helpers ---------------------------------------------------------------
 
   #stats(): Response {
-    const localPosts = this.#count("outbox");
+    const localPosts = this.#countPosts();
     return json(200, {
       users: 1,
       localPosts,
@@ -6273,13 +6858,38 @@ function asArray(value: JsonValue | undefined): readonly JsonValue[] {
   return Array.isArray(value) ? value : [value];
 }
 
-/** Flatten an addressing field (`to`/`cc`/…) to the set of IRI strings it names. */
+/** The fields that say who gets an activity. `audience` names a community. */
+const ADDRESSING = ["to", "cc", "bto", "bcc"] as const;
+
+/** The activities that show a post, or tell about it. */
+const CONTENT_TYPES: ReadonlySet<unknown> = new Set([
+  "Create",
+  "Update",
+  "Delete",
+  "Announce",
+]);
+
+/**
+ * Flatten an addressing field (`to`/`cc`/…) to the IRIs it names, each a string
+ * or an object with an `id`. The short names that AP §5.6 allows for the Public
+ * collection become its IRI.
+ */
 function audienceValues(value: JsonValue | undefined): string[] {
-  if (typeof value === "string") return [value];
-  if (Array.isArray(value)) {
-    return value.filter((v): v is string => typeof v === "string");
-  }
-  return [];
+  return asArray(value).flatMap((entry) => {
+    const iri = objectId(entry);
+    if (!iri) return [];
+    return iri === "as:Public" || iri === "Public" ? [PUBLIC_AUDIENCE] : [iri];
+  });
+}
+
+/** Whether an addressing field has an entry that names nobody we can read. */
+function hasUnreadableAddressing(activity: Record<string, JsonValue>): boolean {
+  return addressingSources(activity).some((source) =>
+    ADDRESSING.some(
+      (field) =>
+        audienceValues(source[field]).length < asArray(source[field]).length,
+    ),
+  );
 }
 
 /**
@@ -6300,6 +6910,34 @@ function addressingSources(
     }
   }
   return sources;
+}
+
+/** Everyone the visible addressing (`to`/`cc`) names, collections included. */
+export function addressees(activity: Record<string, JsonValue>): Set<string> {
+  return new Set(
+    addressingSources(activity).flatMap((source) => [
+      ...audienceValues(source.to),
+      ...audienceValues(source.cc),
+    ]),
+  );
+}
+
+/** Whether the visible addressing names the Public collection. */
+function isForEveryone(activity: Record<string, JsonValue>): boolean {
+  return addressingSources(activity).some((source) =>
+    (["to", "cc", "audience"] as const).some((field) =>
+      audienceValues(source[field]).includes(PUBLIC_AUDIENCE),
+    ),
+  );
+}
+
+/** Whether a post, or news about one, names its readers but not the public. */
+function isForNamedReaders(activity: Record<string, JsonValue>): boolean {
+  return (
+    CONTENT_TYPES.has(activity.type) &&
+    addressees(activity).size > 0 &&
+    !isForEveryone(activity)
+  );
 }
 
 /**
@@ -6395,13 +7033,13 @@ function followTarget(body: string): string | undefined {
   return activity.type === "Follow" ? objectId(activity.object) : undefined;
 }
 
-/** The actor whose follow a queued activity undoes, or `undefined`. */
-function undoneFollowTarget(body: string): string | undefined {
-  if (!body.includes('"Follow"')) return undefined;
-  const activity = JSON.parse(body) as Record<string, JsonValue>;
-  return activity.type === "Undo" && objectType(activity.object) === "Follow"
-    ? objectId((activity.object as Record<string, JsonValue>).object)
-    : undefined;
+/** Whether a queued activity undoes our follow of `target`. */
+function undoesFollow(queued: ActivityObject, target: string): boolean {
+  return (
+    queued.type === "Undo" &&
+    objectType(queued.object) === "Follow" &&
+    objectId((queued.object as ActivityObject).object) === target
+  );
 }
 
 /**

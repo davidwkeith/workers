@@ -5,7 +5,8 @@
  * Mastodon asks the visitor for their home server, looks for a template in that
  * server's WebFinger answer ({@link remoteInteractionLinks}), falls back to
  * `/authorize_interaction?uri=…`, and sends the browser there with the web
- * address of the profile or post. It does not say which button was pressed.
+ * address of the profile or post. It does not say which button was pressed, so
+ * the page for a post offers reply, like and boost.
  *
  * Two rules shape this module:
  *
@@ -13,8 +14,8 @@
  *   link, so nothing is fetched, shown or followed before
  *   {@link RemoteInteractionOptions.authenticateOwner} says the request is the
  *   owner's. The package ships no sign-in of its own.
- * - **A `GET` never follows.** It shows who would be followed; the follow needs
- *   the owner's press, whose form carries a token bound to that one account.
+ * - **A `GET` changes nothing.** It shows the account or the post; each action
+ *   needs the owner's press, whose form carries a token bound to what was shown.
  *
  * While a follow waits for its answer, the page asks this site (never the other
  * server) for the state, and shows the answer when it comes.
@@ -30,7 +31,12 @@ import { objectId, type JsonValue } from "./as2.js";
 import { readRequestBodyCapped } from "./body.js";
 import type { ResolvedConfig } from "./config.js";
 import { ActivityPubLogEvent } from "./log.js";
-import { buildMastodonBackend, publishOnce } from "./mastodon-api.js";
+import {
+  buildMastodonBackend,
+  publishOnce,
+  type ClientViewer,
+  type NamedPost,
+} from "./mastodon-api.js";
 import type { ActivityPubObject } from "./object.js";
 import {
   fetchObject,
@@ -38,6 +44,7 @@ import {
   resolveObject,
   type ObjectDocument,
 } from "./remote-object.js";
+import { toPost, type PostDocument } from "./remote-post.js";
 
 /** Options for {@link createRemoteInteraction}. */
 export interface RemoteInteractionOptions {
@@ -70,8 +77,8 @@ export interface RemoteInteractionLink {
  * - `ostatus…/subscribe` is what most fediverse software looks for.
  * - The FEP-3b86 `Follow` intent is what Mastodon looks for first.
  *
- * The FEP's `Like`, `Announce` and `Object` intents are not listed, because the
- * page cannot do those yet.
+ * - The FEP's `Object` intent is for a post. Its `Like` and `Announce` intents
+ *   are not listed: the page is the same for each of them.
  */
 export function remoteInteractionLinks(
   url: string,
@@ -85,12 +92,24 @@ export function remoteInteractionLinks(
       rel: "https://w3id.org/fep/3b86/Follow",
       template: `${url}?uri={object}`,
     },
+    {
+      rel: "https://w3id.org/fep/3b86/Object",
+      template: `${url}?uri={object}`,
+    },
   ];
 }
 
-/** Long enough to read the page and decide; short enough to bound a leak. */
-const FORM_TTL_SECONDS = 900;
 const MAX_NAME_LENGTH = 100;
+/** As in Mastodon, and as for a post from an app. */
+const MAX_REPLY_LENGTH = 500;
+
+/** Who can see a reply, the widest first. */
+const REPLY_AUDIENCES = [
+  ["public", "Everyone"],
+  ["unlisted", "Everyone, but not in public timelines"],
+  ["private", "Your followers and the people you mention"],
+  ["direct", "Only the people you mention"],
+] as const;
 
 /** An account the owner can follow, as its own server describes it. */
 interface RemoteAccount {
@@ -110,7 +129,13 @@ type Target =
       readonly account: RemoteAccount;
       readonly movedFrom?: RemoteAccount;
     }
-  /** Something that is not an account: most often a post. */
+  | {
+      readonly kind: "post";
+      readonly post: PostDocument;
+      readonly author: RemoteAccount;
+      readonly page: string;
+    }
+  /** Something that is neither: a list, say. */
   | { readonly kind: "object"; readonly id: string }
   /** An address on this site. */
   | { readonly kind: "self" }
@@ -161,6 +186,105 @@ export function createRemoteInteraction(
     }
   };
 
+  /** The forms for a post. `draft` is a reply that was refused. */
+  const postForms = async (
+    facts: PostFacts,
+    viewer: ClientViewer,
+    draft?: { readonly text: string; readonly visibility: string },
+  ): Promise<string> => {
+    const subject = JSON.stringify(facts);
+    const signed = `<input type="hidden" name="post" value="${escapeHtml(subject)}">
+<input type="hidden" name="token" value="${escapeHtml(await signForm("post", signingKey, me, subject))}">`;
+    const like = viewer.liked
+      ? `<button name="action" value="unlike">Take back your like</button>`
+      : `<button name="action" value="like">Like</button>`;
+    const boost = viewer.boosted
+      ? `<button name="action" value="unboost">Take back your boost</button>`
+      : facts.open
+        ? `<button name="action" value="boost">Boost</button>`
+        : "";
+    const audiences = replyAudiences(facts)
+      .map(
+        ([value, label]) =>
+          `<option value="${value}"${value === draft?.visibility ? " selected" : ""}>${label}</option>`,
+      )
+      .join("");
+    return `<form method="post">
+${signed}
+${like} ${boost}
+</form>
+<form method="post">
+${signed}
+<p><label for="text">Your reply</label><br>
+<textarea id="text" name="text" rows="6" cols="40" maxlength="${MAX_REPLY_LENGTH}" required>${escapeHtml(draft?.text ?? `@${facts.handle} `)}</textarea></p>
+<p><label for="visibility">Who can see it</label><br>
+<select id="visibility" name="visibility">${audiences}</select></p>${
+      facts.warning === undefined
+        ? ""
+        : `\n<p>Your reply gets the same content warning: ${escapeHtml(facts.warning)}</p>`
+    }
+<button name="action" value="reply">Reply</button> as ${escapeHtml(myHandle)}
+</form>`;
+  };
+
+  const showPost = async (
+    target: Extract<Target, { kind: "post" }>,
+  ): Promise<Response> => {
+    const { post, author } = target;
+    const state = (await relationships([author.id]))?.[0];
+    const viewer = await backend.named.viewer(post.id).catch(() => null);
+    // Without the state there is no telling whether the owner blocks the author.
+    if (!state || !viewer) {
+      emit("warn", { outcome: "failed", host: hostOf(post.id) });
+      return page(
+        500,
+        "Something went wrong",
+        "<p>This site could not read what you did with this post. Reload the page to try again.</p>",
+      );
+    }
+    const text =
+      post.warning === undefined
+        ? post.lines
+        : [`Content warning: ${post.warning}`];
+    const about = `<p><strong>${escapeHtml(author.name)}</strong><br>${escapeHtml(author.handle)}<br>${link(target.page)}</p>${
+      text.length === 0
+        ? ""
+        : `\n<blockquote>${text.map((line) => escapeHtml(plain(line, Infinity))).join("<br>")}</blockquote>`
+    }`;
+    if (state.blocking) {
+      return page(
+        200,
+        "You block this account",
+        `${about}\n<p>Unblock it first if you want to reply to its posts, or like or boost them.</p>`,
+      );
+    }
+    const open = post.widest !== "direct";
+    const done = [
+      ...(viewer.liked ? ["You like this post."] : []),
+      ...(viewer.boosted ? ["You boosted this post."] : []),
+      ...(open ? [] : ["This post is not public, so you cannot boost it."]),
+      ...(post.isPoll ? ["You cannot vote from this page."] : []),
+    ];
+    const forms = await postForms(
+      {
+        object: post.id,
+        author: author.id,
+        ...(post.audience ? { audience: post.audience } : {}),
+        handle: author.handle.slice(1).toLowerCase(),
+        page: author.page,
+        open,
+        widest: post.widest,
+        ...(post.warning === undefined ? {} : { warning: post.warning }),
+      },
+      viewer,
+    );
+    return page(
+      200,
+      "Reply, like or boost?",
+      `${about}${done.map((line) => `\n<p>${line}</p>`).join("")}\n${forms}`,
+    );
+  };
+
   const emit = (level: "info" | "warn", fields: LogFields): void => {
     config.logger[level](ActivityPubLogEvent.RemoteInteraction, fields);
     config.metrics.count(ActivityPubLogEvent.RemoteInteraction, fields);
@@ -176,8 +300,8 @@ export function createRemoteInteraction(
     if (!uri) {
       return page(
         400,
-        "Nothing to follow",
-        "<p>The address does not name an account. Start again from the other site.</p>",
+        "Nothing to show",
+        "<p>The address does not name an account or a post. Start again from the other site.</p>",
       );
     }
     const target = await resolveTarget(uri, config);
@@ -185,8 +309,8 @@ export function createRemoteInteraction(
       emit("warn", { outcome: "unreachable", host: hostOf(uri) });
       return page(
         502,
-        "Account not found",
-        `<p>This site could not read an account at ${code(uri)}. The other server may be slow, or it may refuse this site.</p>`,
+        "Not found",
+        `<p>This site could not read an account or a post at ${code(uri)}. The other server may be slow, or it may refuse this site.</p>`,
       );
     }
     if (target.kind === "self") {
@@ -199,11 +323,11 @@ export function createRemoteInteraction(
     if (target.kind === "object") {
       return page(
         200,
-        "Not possible here yet",
-        `<p>${link(target.id)} is not an account. It is probably a post.</p>
-<p>From this page you can only follow accounts. You cannot reply to a post, like it or boost it here yet.</p>`,
+        "Not possible here",
+        `<p>${link(target.id)} is not an account or a post.</p>`,
       );
     }
+    if (target.kind === "post") return showPost(target);
 
     const { account, movedFrom } = target;
     const states = await relationships(
@@ -250,7 +374,7 @@ export function createRemoteInteraction(
         WAIT_FOR_ANSWER,
       );
     }
-    const token = await signFollow(signingKey, me, account.id);
+    const token = await signForm("follow", signingKey, me, account.id);
     return page(
       200,
       "Follow this account?",
@@ -294,16 +418,26 @@ export function createRemoteInteraction(
       body === null ? "" : new TextDecoder().decode(body),
     );
     const id = form.get("actor") ?? "";
+    const post = form.get("post");
     if (
       isCrossSite(request, url) ||
-      !(await verifyFollow(signingKey, me, id, form.get("token") ?? ""))
+      !(await verifyForm(
+        post === null ? "follow" : "post",
+        signingKey,
+        me,
+        post ?? id,
+        form.get("token") ?? "",
+      ))
     ) {
       emit("warn", { outcome: "refused" });
       return page(
         403,
         "This page expired",
-        "<p>Nothing was sent. Start again from the other site.</p>",
+        `<p>Nothing was sent. Start again from the other site.</p>${isCrossSite(request, url) ? "" : unsentText(form)}`,
       );
+    }
+    if (post !== null) {
+      return submitPost(form, JSON.parse(post) as PostFacts, url);
     }
     const outcome = await follow(id);
     emit(outcome === "failed" ? "warn" : "info", { outcome, host: hostOf(id) });
@@ -314,16 +448,84 @@ export function createRemoteInteraction(
         "<p>Something went wrong on this site. Go back and try again.</p>",
       );
     }
-    // Back to the same page, which now shows the new state, so that a reload
-    // does not submit the form again. A path that began with `//` would name
-    // another host.
-    return new Response(null, {
-      status: 303,
-      headers: {
-        location: `${url.pathname.replace(/^\/+/, "/")}${url.search}`,
-        "cache-control": "no-store",
-      },
+    return backTo(url);
+  };
+
+  /** Do what the owner pressed on the page of a post. */
+  const submitPost = async (
+    form: URLSearchParams,
+    facts: PostFacts,
+    url: URL,
+  ): Promise<Response> => {
+    const action = form.get("action") ?? "";
+    const host = hostOf(facts.object);
+    const failed = () => {
+      emit("warn", { outcome: "failed", host });
+      return page(
+        500,
+        "Something went wrong",
+        `<p>Nothing was sent. Go back and try again.</p>${unsentText(form)}`,
+      );
+    };
+    const state = (await relationships([facts.author]))?.[0];
+    if (!state) return failed();
+    // Blocked after the page was shown: the page says so.
+    if (state.blocking) return backTo(url);
+    try {
+      if (action === "reply") return await sendReply(form, facts);
+      const change = POST_ACTIONS[action];
+      if (!change) return failed();
+      await backend.named.interact(facts, ...change);
+      emit("info", { outcome: action, host });
+      return backTo(url);
+    } catch {
+      return failed();
+    }
+  };
+
+  const sendReply = async (
+    form: URLSearchParams,
+    facts: PostFacts,
+  ): Promise<Response> => {
+    // A browser sends each line break of a form as two characters.
+    const text = (form.get("text") ?? "").replaceAll("\r\n", "\n").trim();
+    const visibility = replyAudiences(facts).find(
+      ([value]) => value === form.get("visibility"),
+    )?.[0];
+    const refuse = async (why: string) =>
+      page(
+        422,
+        "The reply was not sent",
+        `<p>${escapeHtml(why)}</p>\n${await postForms(
+          facts,
+          await backend.named.viewer(facts.object),
+          { text, visibility: visibility ?? "" },
+        )}`,
+      );
+    if (!text) return refuse("Write something first.");
+    if (text.length > MAX_REPLY_LENGTH) {
+      return refuse(`It is longer than ${MAX_REPLY_LENGTH} characters.`);
+    }
+    // Never wider than the owner chose, so never a default.
+    if (!visibility) return refuse("Choose who can see it.");
+    const sent = await backend.named.reply(facts, {
+      status: text,
+      visibility,
+      ...(facts.warning === undefined
+        ? {}
+        : { spoilerText: facts.warning, sensitive: true }),
+      // One form sends one text once, also after Back.
+      idempotencyKey: JSON.stringify([form.get("token"), visibility, text]),
     });
+    if ("refused" in sent) {
+      return refuse(sent.message.replace(/^Validation failed: /, ""));
+    }
+    emit("info", { outcome: "replied", host: hostOf(facts.object) });
+    return page(
+      200,
+      "Your reply was sent",
+      `<p>It answers this post by @${escapeHtml(facts.handle)}:<br>${link(facts.object)}</p>`,
+    );
   };
 
   return async (request) => {
@@ -349,6 +551,55 @@ export function createRemoteInteraction(
   };
 }
 
+/**
+ * Back to the same page, which now shows the new state, so that a reload does
+ * not submit the form again. A path that began with `//` would name another
+ * host.
+ */
+function backTo(url: URL): Response {
+  return new Response(null, {
+    status: 303,
+    headers: {
+      location: `${url.pathname.replace(/^\/+/, "/")}${url.search}`,
+      "cache-control": "no-store",
+    },
+  });
+}
+
+/**
+ * What the page read about a post, signed into its forms. The submit then needs
+ * no second answer from the other server.
+ */
+interface PostFacts extends NamedPost {
+  readonly widest: PostDocument["widest"];
+  readonly warning?: string;
+}
+
+const POST_ACTIONS: Readonly<
+  Record<string, readonly ["favourite" | "reblog", boolean]>
+> = {
+  like: ["favourite", true],
+  unlike: ["favourite", false],
+  boost: ["reblog", true],
+  unboost: ["reblog", false],
+};
+
+/** The reply in a form that cannot be sent, for the owner to copy. */
+function unsentText(form: URLSearchParams): string {
+  const text = form.get("text");
+  return form.get("action") === "reply" && text
+    ? `\n<p><label for="text">Your reply</label><br>
+<textarea id="text" rows="6" cols="40" readonly>${escapeHtml(text)}</textarea></p>`
+    : "";
+}
+
+/** A reply is never for more people than the post that it answers. */
+function replyAudiences({ widest }: PostFacts) {
+  return REPLY_AUDIENCES.slice(
+    REPLY_AUDIENCES.findIndex(([value]) => value === widest),
+  );
+}
+
 // -- resolving `uri` ---------------------------------------------------------
 
 /** Find out what `uri` is, as the server that owns it describes it. */
@@ -360,7 +611,7 @@ async function resolveTarget(
   if (doc === "self") return { kind: "self" };
   if (!doc) return { kind: "unreachable" };
   const account = toAccount(doc);
-  if (!account) return { kind: "object", id: doc.id };
+  if (!account) return resolvePost(doc, config);
   if (account.movedTo) {
     // Show the account that would really be followed. The Durable Object makes
     // the same check before it sends a `Follow` to a new address (#645).
@@ -371,6 +622,33 @@ async function resolveTarget(
     }
   }
   return { kind: "account", account };
+}
+
+async function resolvePost(
+  doc: ObjectDocument,
+  config: ResolvedConfig,
+): Promise<Target> {
+  const post = toPost(doc);
+  if (!post) return { kind: "object", id: doc.id };
+  const authorDoc = await fetchObject(post.author, config);
+  const author = authorDoc && toAccount(authorDoc);
+  // `toPost` checked the author's address, so the document must have it too.
+  if (!author || author.id !== post.author) return { kind: "unreachable" };
+  return { kind: "post", post, author, page: webPage(doc) };
+}
+
+/** The web page of `doc`, when on the same host as its id; the id otherwise. */
+function webPage(doc: ObjectDocument): string {
+  const urls = Array.isArray(doc.url) ? doc.url : [doc.url];
+  return (
+    urls.find(
+      (url): url is string =>
+        typeof url === "string" &&
+        URL.canParse(url) &&
+        new URL(url).protocol === "https:" &&
+        new URL(url).host === new URL(doc.id).host,
+    ) ?? doc.id
+  );
 }
 
 /** The account in `doc`, or `null` when it is something else. */
@@ -385,14 +663,6 @@ function toAccount(doc: ObjectDocument): RemoteAccount | null {
       .map((part) => part.replace(/^@/, ""))
       .find((part) => /^[^\s@/]+$/.test(part)) ?? host;
   const handle = `@${username}@${host}`;
-  const urls = Array.isArray(doc.url) ? doc.url : [doc.url];
-  const page = urls.find(
-    (url): url is string =>
-      typeof url === "string" &&
-      URL.canParse(url) &&
-      new URL(url).protocol === "https:" &&
-      new URL(url).host === host,
-  );
   const aliases = Array.isArray(doc.alsoKnownAs)
     ? doc.alsoKnownAs
     : [doc.alsoKnownAs];
@@ -401,7 +671,7 @@ function toAccount(doc: ObjectDocument): RemoteAccount | null {
     id: doc.id,
     name: plain(doc.name) || handle,
     handle,
-    page: page ?? doc.id,
+    page: webPage(doc),
     approvesFollowers: doc.manuallyApprovesFollowers === true,
     alsoKnownAs: aliases.filter(
       (alias): alias is string => typeof alias === "string",
@@ -414,10 +684,10 @@ function toAccount(doc: ObjectDocument): RemoteAccount | null {
  * Remote text on one line: no control or text-direction characters. U+200D
  * stays, because it joins the parts of an emoji.
  */
-function plain(value: unknown): string {
+function plain(value: unknown, max = MAX_NAME_LENGTH): string {
   if (typeof value !== "string") return "";
   return [...value.replace(/(?!\u200d)[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, "").trim()]
-    .slice(0, MAX_NAME_LENGTH)
+    .slice(0, max)
     .join("");
 }
 
@@ -438,10 +708,21 @@ function isCrossSite(request: Request, url: URL): boolean {
   return !URL.canParse(origin) || new URL(origin).host !== url.host;
 }
 
-async function followMac(
+/**
+ * The name keeps the forms apart, so that the token of one never fits the other.
+ * The time is long enough to decide, or to write a reply; short enough to bound
+ * a leak. A repeat of a reply is known for one hour, so not longer than that.
+ */
+const FORMS = {
+  follow: { name: "dwk-remote-follow:v1", seconds: 900 },
+  post: { name: "dwk-remote-post:v1", seconds: 3600 },
+} as const;
+
+async function formMac(
+  form: keyof typeof FORMS,
   key: string,
   me: string,
-  target: string,
+  subject: string,
   expires: string,
 ): Promise<string> {
   const encoder = new TextEncoder();
@@ -456,33 +737,33 @@ async function followMac(
     "HMAC",
     hmac,
     // JSON keeps the fields apart whatever they contain.
-    encoder.encode(
-      JSON.stringify(["dwk-remote-follow:v1", me, target, expires]),
-    ),
+    encoder.encode(JSON.stringify([FORMS[form].name, me, subject, expires])),
   );
   return [...new Uint8Array(mac)]
     .map((byte) => byte.toString(16).padStart(2, "0"))
     .join("");
 }
 
-async function signFollow(
+async function signForm(
+  form: keyof typeof FORMS,
   key: string,
   me: string,
-  target: string,
+  subject: string,
 ): Promise<string> {
-  const expires = String(Math.floor(Date.now() / 1000) + FORM_TTL_SECONDS);
-  return `${expires}.${await followMac(key, me, target, expires)}`;
+  const expires = String(Math.floor(Date.now() / 1000) + FORMS[form].seconds);
+  return `${expires}.${await formMac(form, key, me, subject, expires)}`;
 }
 
-async function verifyFollow(
+async function verifyForm(
+  form: keyof typeof FORMS,
   key: string,
   me: string,
-  target: string,
+  subject: string,
   token: string,
 ): Promise<boolean> {
   const [expires = "", mac = ""] = token.split(".");
-  if (!target || !(Number(expires) > Date.now() / 1000)) return false;
-  const expected = await followMac(key, me, target, expires);
+  if (!subject || !(Number(expires) > Date.now() / 1000)) return false;
+  const expected = await formMac(form, key, me, subject, expires);
   if (mac.length !== expected.length) return false;
   let diff = 0;
   for (let i = 0; i < mac.length; i++) {

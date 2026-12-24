@@ -32,6 +32,9 @@ export type {
   MastodonBackend,
   BackendAccount,
   BackendAccountCounts,
+  BackendCursorPage,
+  BackendHeldPost,
+  BackendInteraction,
   BackendPage,
   BackendPageQuery,
   BackendEntry,
@@ -41,7 +44,10 @@ export type {
   BackendSearchQuery,
   BackendSearchResults,
   BackendStatusFilter,
+  BackendViewer,
   BackendPublishInput,
+  BackendRefusal,
+  Visibility,
 } from "./backend.js";
 export { mastodonError } from "./errors.js";
 export {
