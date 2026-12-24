@@ -3623,42 +3623,25 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
   /**
    * `__client/own_post?object=<iri>` — the owner's own post at an id or a web
    * address: the object as it is now, whatever its type, or `null`. The
-   * remote-interaction page asks, which cannot fetch its own hostname. An object
-   * that was published without addressing gets that of its activity.
+   * remote-interaction page asks, which cannot fetch its own hostname.
    */
   #clientOwnPost(request: Request): Response {
-    const address = new URL(request.url).searchParams.get("object");
-    const versions = this.#sql
-      .exec<{ json: string }>(
-        `SELECT json FROM outbox
+    const [found] = this.#sql
+      .exec<{ id: string }>(
+        `SELECT json_extract(json, '$.object.id') AS id FROM outbox
            WHERE json_extract(json, '$.type') IN ('Create', 'Update')
-             AND json_extract(json, '$.object.id') = (
-               SELECT json_extract(json, '$.object.id') FROM outbox
-                 WHERE json_extract(json, '$.type') IN ('Create', 'Update')
-                   AND ?1 IN (json_extract(json, '$.object.id'),
-                              json_extract(json, '$.object.url'))
-                 ORDER BY json_extract(json, '$.object.id') = ?1 DESC, seq DESC
-                 LIMIT 1)
-           ORDER BY seq DESC`,
-        address,
+             AND ?1 IN (json_extract(json, '$.object.id'),
+                        json_extract(json, '$.object.url'))
+           ORDER BY json_extract(json, '$.object.id') = ?1 DESC, seq DESC
+           LIMIT 1`,
+        new URL(request.url).searchParams.get("object"),
       )
-      .toArray()
-      .map(({ json }) => JSON.parse(json) as Record<string, JsonValue>);
-    const post = versions[0]?.object as Record<string, JsonValue> | undefined;
-    if (!post || this.#ownPostDeleted(post.id as string)) {
-      return json(200, null);
-    }
-    // An edit can leave out the author, and the addressing: then an earlier
-    // version has it.
-    const addressed = [post, ...versions].find(
-      ({ to, cc }) => (to ?? cc) !== undefined,
+      .toArray();
+    const post = this.#ownPost(found?.id);
+    return json(
+      200,
+      post ? { ...post, attributedTo: this.#config!.iris.id } : null,
     );
-    return json(200, {
-      ...post,
-      attributedTo: this.#config!.iris.id,
-      ...(addressed?.to === undefined ? {} : { to: addressed.to }),
-      ...(addressed?.cc === undefined ? {} : { cc: addressed.cc }),
-    });
   }
 
   /** The held post to like or boost. For someone's boost, the boosted post. */
@@ -4766,11 +4749,12 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     const actor = searchParams.get("actor");
     const shown = this.#shownNotifications(searchParams.get("types"));
     const rows = this.#sql.exec<{ json: string }>(
-      `SELECT json FROM inbox WHERE ${READABLE_ROW} AND ${shown.where}
-         ${actor === null ? "" : `AND ${INBOX_ACTOR} = ?`}
-         ${since === null ? "" : "AND (received_at > ? OR (received_at = ? AND seq % 32768 > ?))"}`,
-      ...shown.params,
-      ...(actor === null ? [] : [actor]),
+      // The cursor first: SQLite then does the costly checks only on what is
+      // newer. An app asks for this number again and again.
+      `SELECT json FROM inbox WHERE ${READABLE_ROW}
+         ${since === null ? "" : "AND (received_at > ? OR (received_at = ? AND seq % 32768 > ?))"}
+         AND ${shown.where}
+         ${actor === null ? "" : `AND ${INBOX_ACTOR} = ?`}`,
       ...(since === null
         ? []
         : [
@@ -4778,6 +4762,8 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
             Number(since),
             Number(searchParams.get("tie_seq") ?? 0),
           ]),
+      ...shown.params,
+      ...(actor === null ? [] : [actor]),
     );
     let count = 0;
     // Row by row, so that a long list is not in memory at once.
@@ -5306,7 +5292,8 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         seq: outboxRow.seq,
         source: 1,
         authorIri: this.#config!.iris.id,
-        object: parseObject(outboxRow.json),
+        // The id is that of the first row, and the text that of the last edit.
+        object: this.#lastOwnVersion(iri) ?? parseObject(outboxRow.json),
       };
     }
     // Inbox: a peer's post we have stored (and not tombstoned / failed).
@@ -5611,12 +5598,22 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       : { ...row, source: 1 };
   }
 
-  /** One stored row in the `__client/*` wire shape. */
+  /**
+   * One stored row in the `__client/*` wire shape. The owner's own post has the
+   * text of the last edit, also under the id of the row that published it.
+   */
   #renderClientRow(row: ClientRow): JsonValue {
+    const activity = JSON.parse(row.json) as Record<string, JsonValue>;
+    const isOwnPost =
+      row.source === 1 &&
+      (activity.type === "Create" || activity.type === "Update");
+    const post = isOwnPost
+      ? this.#lastOwnVersion(objectId(activity.object) ?? "")
+      : undefined;
     return this.#renderClientEntry({
       seq: row.seq,
       receivedAt: row.received_at,
-      activity: JSON.parse(row.json) as JsonValue,
+      activity: post ? { ...activity, object: post } : activity,
       relayedBy: row.relayed_by,
       source: row.source,
     });
@@ -6935,17 +6932,43 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     };
   }
 
-  /** The owner's post with this address, unless it was deleted. */
-  #ownPost(iri: string | undefined): JsonValue | undefined {
-    if (!iri || this.#ownPostDeleted(iri)) return undefined;
-    const [row] = this.#sql
+  /** The owner's post with this id as it is now, unless it was deleted. */
+  #ownPost(iri: string | undefined): Record<string, JsonValue> | undefined {
+    return !iri || this.#ownPostDeleted(iri)
+      ? undefined
+      : this.#lastOwnVersion(iri);
+  }
+
+  /**
+   * The object that the owner published last under this id, in a `Create` or an
+   * edit. A post can have its addressing only in the activity, and an edit can
+   * leave it out, or leave out the parent: then an earlier version has it.
+   */
+  #lastOwnVersion(iri: string): Record<string, JsonValue> | undefined {
+    const versions = this.#sql
       .exec<{ json: string }>(
-        `SELECT json FROM outbox WHERE json_extract(json, '$.object.id') = ?
-           ORDER BY seq DESC LIMIT 1`,
+        `SELECT json FROM outbox
+           WHERE json_extract(json, '$.object.id') = ?
+             AND json_extract(json, '$.type') IN ('Create', 'Update')
+           ORDER BY seq DESC`,
         iri,
       )
-      .toArray();
-    return row && (JSON.parse(row.json) as ActivityObject).object;
+      .toArray()
+      .map(({ json }) => JSON.parse(json) as Record<string, JsonValue>);
+    const post = versions[0]?.object as Record<string, JsonValue> | undefined;
+    if (!post) return undefined;
+    const addressed = [post, ...versions].find(
+      ({ to, cc }) => (to ?? cc) !== undefined,
+    );
+    const inReplyTo = versions
+      .map(({ object }) => (object as Record<string, JsonValue>).inReplyTo)
+      .find((parent) => parent !== undefined);
+    return {
+      ...post,
+      ...(inReplyTo === undefined ? {} : { inReplyTo }),
+      ...(addressed?.to === undefined ? {} : { to: addressed.to }),
+      ...(addressed?.cc === undefined ? {} : { cc: addressed.cc }),
+    };
   }
 
   #markVerified(seq: number, activityId: string): void {

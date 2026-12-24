@@ -84,6 +84,40 @@ describe("one notification", () => {
     });
   });
 
+  it("has the text of the last edit, under the first id", async () => {
+    const owner = await makeAuthor();
+    await owner.receive("Like");
+    const id = await owner.newest();
+    // An edit that leaves out who gets the post.
+    await owner.sql(
+      `INSERT INTO outbox (id, json, published_at) VALUES (?, ?, ?)`,
+      `${owner.post}#edit`,
+      JSON.stringify({
+        type: "Update",
+        actor: owner.me,
+        object: { id: owner.post, type: "Note", content: "<p>Edited</p>" },
+      }),
+      1_790_000_000_001,
+    );
+    const entry = await owner.backend.notification!(id);
+    const [before] = await owner.outbox();
+    const edited = {
+      content: "<p>Edited</p>",
+      to: (before!.object as Json).to,
+    };
+    expect(edited.to).toBeDefined();
+    expect(entry?.boost).toMatchObject({
+      id: owner.postStatus,
+      object: edited,
+    });
+    // The app reads the post again when it opens it.
+    const opened = await owner.backend.entry(owner.postStatus);
+    expect(opened).toMatchObject({
+      id: owner.postStatus,
+      activity: { type: "Create", object: edited },
+    });
+  });
+
   it("has no post after the owner deleted it", async () => {
     const owner = await makeAuthor();
     await owner.receive("Like");

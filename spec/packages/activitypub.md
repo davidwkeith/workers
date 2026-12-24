@@ -106,7 +106,9 @@ large media; bodies **MUST** stream and **MUST NOT** be buffered in the DO.
   agree. The rows MUST stay: threads, counts and the backfeed read them.
 - **A like or a boost names the post by an address**, and the client reads add
   the post from the copy that the actor holds. They never use a copy inside the
-  activity, because that one is the sender's.
+  activity, because that one is the sender's. A post of the owner has the text of
+  the last `Update` and the id of its `Create`, as in the push and when the app
+  opens it.
 - **A deleted post leaves the outbox collection** and `totalItems`; its `Delete`
   stays. The number of posts (`__stats`, NodeInfo `localPosts`) counts the
   public `Create`s that are not deleted, and no other activity.
