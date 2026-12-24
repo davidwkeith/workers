@@ -2,13 +2,24 @@
 
 const encoder = new TextEncoder();
 
-function base64Url(bytes: Uint8Array): string {
+/** Unpadded base64url. */
+export function base64Url(bytes: Uint8Array): string {
   let binary = "";
   for (const byte of bytes) binary += String.fromCharCode(byte);
   return btoa(binary)
     .replaceAll("+", "-")
     .replaceAll("/", "_")
     .replace(/=+$/, "");
+}
+
+/** The bytes of a base64 or base64url string, or `null` when it is neither. */
+export function base64Bytes(value: string): Uint8Array | null {
+  try {
+    const binary = atob(value.replaceAll("-", "+").replaceAll("_", "/"));
+    return Uint8Array.from(binary, (char) => char.charCodeAt(0));
+  } catch {
+    return null;
+  }
 }
 
 /** A 256-bit random base64url identifier (tokens, codes, client ids). */

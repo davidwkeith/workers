@@ -31,6 +31,14 @@ import {
   type JsonValue,
 } from "./as2.js";
 import { hostFromUrl } from "@dwk/log";
+import {
+  createPushSender,
+  encodeSnowflake,
+  type PushNotification,
+  type PushPolicy,
+  type PushSender,
+  type WebPushConfig,
+} from "@dwk/mastodon-api";
 import { readBodyCapped, safeFetch } from "@dwk/safe-fetch";
 import type { SignatureProfile } from "@dwk/http-signatures";
 
@@ -83,7 +91,7 @@ import {
   signOwnActivity,
   type IntegritySigner,
 } from "./integrity.js";
-import type { ActivityPubEnv } from "./config.js";
+import type { ActivityPubEnv, WebPushEnv } from "./config.js";
 
 /**
  * The tables whose `next_at` the actor alarm is armed from (`#armAlarm`). Add a
@@ -98,10 +106,18 @@ export const ALARM_QUEUES = [
   "report_prune",
   "profile_update",
   "rejected_follow",
+  "push_queue",
 ] as const;
 
 /** How long the owner can see that a follow was rejected (30 days, #646). */
 const REJECTED_FOLLOW_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+/** A push that did not go out in this time is news no more (48 hours). */
+const PUSH_TTL_MS = 48 * 60 * 60 * 1000;
+/**
+ * How long one try of a push can take. Until then no other pass sends the same
+ * one, also when this pass died halfway.
+ */
+const PUSH_LEASE_MS = 60_000;
 /** How long a seen activity `id` is remembered for dedup (7 days). */
 const SEEN_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 /**
@@ -198,33 +214,62 @@ const INBOX_ACTOR =
   "COALESCE(json_extract(json, '$.actor.id'), json_extract(json, '$.actor'))";
 /** An inbox row's activity type, also for a row older than the column. */
 const INBOX_TYPE = "COALESCE(type, json_extract(json, '$.type'))";
+/** A type in the list of notifications. A request to follow is a `follow` there. */
+type ListedNotification = Exclude<PushNotification["type"], "follow_request">;
 /** The activity types behind each Mastodon notification type. */
-const NOTIFICATION_ACTIVITIES: Readonly<Record<string, readonly string[]>> = {
+const NOTIFICATION_ACTIVITIES: Readonly<
+  Record<ListedNotification, readonly string[]>
+> = {
   mention: ["Create"],
   favourite: ["Like", "EmojiReact"],
   reblog: ["Announce"],
   follow: ["Follow", "Join"],
 };
-/** What an inbox `Announce` boosts, for a query that also reads `outbox`. */
-const BOOSTED = `COALESCE(inbox.target,
+/** SQL for the types of an `Announce`d object that is an activity, not a post. */
+const ANNOUNCED_ACTIVITY_TYPES = [
+  ...RELAYED_ACTIVITY_TYPES,
+  "Undo",
+  "Announce",
+  "Add",
+  "Remove",
+  "Block",
+  "Lock",
+  "Flag",
+]
+  .map((type) => `'${type}'`)
+  .join(", ");
+/** What an inbox row likes or boosts, for a query that also reads `outbox`. */
+const REACTED_TO = `COALESCE(inbox.target,
   json_extract(inbox.json, '$.object.id'), json_extract(inbox.json, '$.object'))`;
 /**
- * SQL for the inbox rows that can be a notification. The parameters are the
- * activity types (`count` of them), and three times the actor's IRI.
+ * SQL for the inbox rows that can be a notification, with the parameters of
+ * `notificationParams`.
  *
  * All of this is in SQL because the scan stops at `MAX_SCAN_BATCHES`: rows that
  * are no notification must not use it up and hide the older ones. Those are the
- * posts of the followed accounts that do not name the owner, and their boosts
- * of other people's posts. A post of the owner is under the actor's IRI, or in
- * the outbox with an address of its own, such as a page on the site.
+ * posts of the followed accounts that do not name the owner, their boosts of
+ * other people's posts, the likes of other people's posts that a group relays,
+ * and what the owner did, when a group sends it back: as it is, or as an
+ * `Announce` of the whole activity (FEP-1b12), which is no boost. A post of the owner is
+ * under the actor's IRI, or in the outbox with an address of its own, such as a
+ * page on the site.
  */
-const notificationRows = (count: number): string =>
-  `${INBOX_TYPE} IN (${Array(count).fill("?").join(", ")})
+const notificationRows = (types: readonly string[]): string =>
+  `${INBOX_TYPE} IN (${types.map(() => "?").join(", ")})
+   AND ${INBOX_ACTOR} IS NOT ?
    AND (${INBOX_TYPE} <> 'Create' OR instr(json, ?) > 0)
    AND (${INBOX_TYPE} <> 'Announce'
-     OR substr(${BOOSTED}, 1, length(?) + 1) = ? || '/'
+     OR COALESCE(json_extract(json, '$.object.type'), '')
+          NOT IN (${ANNOUNCED_ACTIVITY_TYPES}))
+   AND (${INBOX_TYPE} NOT IN ('Announce', 'Like', 'EmojiReact')
+     OR substr(${REACTED_TO}, 1, length(?) + 1) = ? || '/'
      OR EXISTS (SELECT 1 FROM outbox
-          WHERE json_extract(outbox.json, '$.object.id') = ${BOOSTED}))`;
+          WHERE json_extract(outbox.json, '$.object.id') = ${REACTED_TO}))`;
+/** The parameters of `notificationRows`: the activity types, and the actor. */
+const notificationParams = (
+  types: readonly string[],
+  ownId: string,
+): string[] => [...types, ownId, ownId, ownId, ownId];
 /** Most stored rows one post search reads in each table, newest first. */
 const MAX_SEARCHED_ROWS = 10_000;
 /** Most posts one search parses to test their text. */
@@ -578,6 +623,16 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
          id INTEGER PRIMARY KEY CHECK (id = 1), source TEXT NOT NULL,
          since INTEGER NOT NULL, document TEXT NOT NULL, next_at INTEGER NOT NULL)`,
     );
+    // Web Push messages to send (`#processPushes`). A row without a
+    // `subscription` is a new notification: it becomes one row for each
+    // subscription that wants it, so that each has its own retries. `type` is
+    // Mastodon's name for the notification.
+    this.#sql.exec(
+      `CREATE TABLE IF NOT EXISTS push_queue (
+         seq INTEGER PRIMARY KEY AUTOINCREMENT, inbox_seq INTEGER NOT NULL,
+         type TEXT NOT NULL, subscription INTEGER,
+         attempts INTEGER NOT NULL DEFAULT 0, next_at INTEGER NOT NULL)`,
+    );
     // Counter deltas for alarm-driven work (delivery outcomes), accumulated
     // here because the DO cannot call the injected `Metrics` seam across the
     // isolate boundary; drained to the front door via a response header on the
@@ -841,7 +896,10 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       const due = await this.#processDeliveries();
       const verified = await this.#processVerifications();
       const profiles = await this.#processActorProfiles();
-      return json(200, { processed: due + resolved + verified + profiles });
+      const pushes = await this.#processPushes();
+      return json(200, {
+        processed: due + resolved + verified + profiles + pushes,
+      });
     }
     // The front door's report that a signer's actor document answered `410`
     // from its own origin (see handler.ts `reportGoneActor`). Internal only.
@@ -1921,20 +1979,23 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     // with NULL columns exactly as before.
     const { objectType, audience } = classifyActivity(activity);
     const type = typeof activity.type === "string" ? activity.type : null;
-    this.#sql.exec(
-      `INSERT OR IGNORE INTO inbox
-         (id, json, received_at, object_type, audience, relayed_by, verify_state, type, target)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      id,
-      JSON.stringify(activity),
-      Date.now(),
-      objectType ?? null,
-      audience ?? relay?.audienceFallback ?? null,
-      relay?.relayedBy ?? null,
-      relay?.verifyState ?? null,
-      type,
-      interactionTarget(activity) ?? null,
-    );
+    const [stored] = this.#sql
+      .exec<{ seq: number }>(
+        `INSERT OR IGNORE INTO inbox
+           (id, json, received_at, object_type, audience, relayed_by, verify_state, type, target)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING seq`,
+        id,
+        JSON.stringify(activity),
+        Date.now(),
+        objectType ?? null,
+        audience ?? relay?.audienceFallback ?? null,
+        relay?.relayedBy ?? null,
+        relay?.verifyState ?? null,
+        type,
+        interactionTarget(activity) ?? null,
+      )
+      .toArray();
+    if (stored) this.#queuePush(stored.seq, activity);
     const actor = actorIri(activity.actor);
     if (actor && isSafeTarget(actor)) this.#queueActorProfile(actor);
     if (relay?.relayedBy && isSafeTarget(relay.relayedBy)) {
@@ -4508,11 +4569,34 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       return null;
     }
     if (type === "Like" || type === "EmojiReact") return "favourite";
-    // `notificationRows` checks whose post it is: a followed account also
-    // delivers its boosts of other people's posts here.
+    // `notificationRows` checks whose post a boost or a like is for: those of
+    // other people's posts arrive here too.
     if (type === "Announce") return "reblog";
     if (type === "Follow" || type === "Join") return "follow";
     return null;
+  }
+
+  /**
+   * Mastodon's name for the notification that a stored row is, or `null` when
+   * it is none: the same rows as in the list of notifications.
+   */
+  #notificationType(
+    seq: number,
+    activity: ActivityObject,
+  ): ListedNotification | null {
+    const classification = this.#classifyClientEntry(activity);
+    if (classification === null || classification === "timeline") return null;
+    const type = classification === "tagged" ? "mention" : classification;
+    const activityTypes = NOTIFICATION_ACTIVITIES[type];
+    const { n } = this.#sql
+      .exec<{ n: number }>(
+        `SELECT COUNT(*) AS n FROM inbox
+           WHERE seq = ? AND ${notificationRows(activityTypes)}`,
+        seq,
+        ...notificationParams(activityTypes, this.#config!.iris.id),
+      )
+      .one();
+    return n > 0 ? type : null;
   }
 
   /** Whether the owner follows one of these accounts, and it accepted. */
@@ -4568,7 +4652,9 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     const activityTypes = (
       url.searchParams.get("types")?.split(",") ??
       Object.keys(NOTIFICATION_ACTIVITIES)
-    ).flatMap((type) => NOTIFICATION_ACTIVITIES[type] ?? []);
+    ).flatMap(
+      (type) => NOTIFICATION_ACTIVITIES[type as ListedNotification] ?? [],
+    );
     const ownId = this.#config!.iris.id;
     const passesFilter = clientStatusFilter(
       url.searchParams,
@@ -4645,14 +4731,14 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
              SELECT actor FROM muted WHERE (until IS NULL OR until > ?)
                ${kind === "notifications" ? "AND notifications = 1" : ""}
            ) hidden WHERE hidden.actor IN (${INBOX_ACTOR}, relayed_by))
-         ${kind === "notifications" ? `AND ${notificationRows(activityTypes.length)}` : ""}`;
+         ${kind === "notifications" ? `AND ${notificationRows(activityTypes)}` : ""}`;
     const params = author
       ? [...boundParams, author, author]
       : [
           ...boundParams,
           Date.now(),
           ...(kind === "notifications"
-            ? [...activityTypes, ownId, ownId, ownId]
+            ? notificationParams(activityTypes, ownId)
             : []),
         ];
 
@@ -5755,6 +5841,8 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       event === ActivityPubLogEvent.DeliveryDeferred ||
       event === ActivityPubLogEvent.CircuitClosed ||
       event === ActivityPubLogEvent.FollowerGone ||
+      event === ActivityPubLogEvent.PushSent ||
+      event === ActivityPubLogEvent.PushSubscriptionRemoved ||
       event === ActivityPubLogEvent.ProfileUpdate
         ? "info"
         : fields.dropped === true
@@ -6439,6 +6527,234 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     return due.length;
   }
 
+  /**
+   * Queue the push of a new `inbox` row, when it is a notification. It waits as
+   * long as the fetch of the actor's profile, which gives the name to show.
+   */
+  #queuePush(seq: number, activity: ActivityObject): void {
+    if (!this.#config?.webPush) return;
+    const listed = this.#notificationType(seq, activity);
+    if (!listed) return;
+    const actor = actorIri(activity.actor);
+    const type: PushNotification["type"] =
+      listed === "follow" && actor && this.#relationship(actor).requestedBy
+        ? "follow_request"
+        : listed;
+    this.#sql.exec(
+      `INSERT INTO push_queue (inbox_seq, type, next_at) VALUES (?, ?, ?)`,
+      seq,
+      type,
+      Date.now() + ACTOR_PROFILE_DEBOUNCE_MS,
+    );
+  }
+
+  /** Take the due rows of one kind, so that no other pass takes them too. */
+  #claimPushes(kind: "IS NULL" | "IS NOT NULL"): PushRow[] {
+    const now = Date.now();
+    return this.#sql
+      .exec<PushRow>(
+        `UPDATE push_queue SET next_at = ? WHERE seq IN (
+           SELECT seq FROM push_queue
+             WHERE next_at <= ? AND subscription ${kind}
+             ORDER BY next_at LIMIT ?)
+           RETURNING seq, inbox_seq, type, subscription, attempts`,
+        now + PUSH_LEASE_MS,
+        now,
+        DELIVERY_BATCH,
+      )
+      .toArray();
+  }
+
+  /**
+   * Send the due Web Push messages. `#config` can be `null` here (an alarm on a
+   * cold isolate), so this reads only what is persisted.
+   */
+  async #processPushes(): Promise<number> {
+    const stored = this.#kvGet("webPush");
+    if (!stored) {
+      this.#sql.exec(`DELETE FROM push_queue`);
+      return 0;
+    }
+    let sender: PushSender | null = null;
+    const processed = async (
+      rows: readonly PushRow[],
+      run: (row: PushRow, sender: PushSender) => Promise<void>,
+    ): Promise<number> => {
+      // Side by side, so that one slow push service does not hold up the rest.
+      await Promise.all(
+        rows.map(async (row) => {
+          try {
+            sender ??= createPushSender({
+              webPush: JSON.parse(stored) as WebPushConfig,
+              // `createMastodonStore` throws when the binding is missing.
+              env: this.env as WebPushEnv,
+              fetch,
+              userAgent: this.#deliveryUserAgent(),
+            });
+            await run(row, sender);
+          } catch (error) {
+            this.#retryPush(row, {
+              reason: "error",
+              errorName: error instanceof Error ? error.name : "unknown",
+            });
+          }
+        }),
+      );
+      return rows.length;
+    };
+    const count =
+      (await processed(this.#claimPushes("IS NULL"), (row, to) =>
+        this.#expandPush(row, to),
+      )) +
+      (await processed(this.#claimPushes("IS NOT NULL"), (row, to) =>
+        this.#sendPush(row, to),
+      ));
+    await this.#armAlarm();
+    return count;
+  }
+
+  /** Make one row for each subscription that wants this notification. */
+  async #expandPush(row: PushRow, sender: PushSender): Promise<void> {
+    const notification = this.#pushNotification(row);
+    if (notification === "unverified") {
+      this.#retryPush(row, { reason: "unverified" });
+      return;
+    }
+    const targets = notification ? await sender.targets(row.type) : [];
+    this.#sql.exec(`DELETE FROM push_queue WHERE seq = ?`, row.seq);
+    if (!notification || targets.length === 0) return;
+    const { following, followedBy } = this.#relationship(notification.actor);
+    const isAllowed: Readonly<Record<PushPolicy, boolean>> = {
+      all: true,
+      followed: following,
+      follower: followedBy,
+      none: false,
+    };
+    for (const { id, policy } of targets) {
+      if (!isAllowed[policy]) continue;
+      this.#sql.exec(
+        `INSERT INTO push_queue (inbox_seq, type, subscription, next_at)
+           VALUES (?, ?, ?, ?)`,
+        row.inbox_seq,
+        row.type,
+        id,
+        Date.now(),
+      );
+    }
+  }
+
+  async #sendPush(row: PushRow, sender: PushSender): Promise<void> {
+    const notification = this.#pushNotification(row);
+    const result =
+      notification && notification !== "unverified" && row.subscription !== null
+        ? await sender.send(row.subscription, notification)
+        : null;
+    const target = {
+      targetHost: result?.host ?? "unknown",
+      status: result?.status ?? 0,
+    };
+    if (result?.outcome === "retry") {
+      this.#retryPush(row, target);
+      return;
+    }
+    this.#sql.exec(`DELETE FROM push_queue WHERE seq = ?`, row.seq);
+    if (result?.outcome === "sent") {
+      this.#logDelivery(ActivityPubLogEvent.PushSent, {
+        ...target,
+        type: row.type,
+      });
+    } else if (result?.outcome === "removed") {
+      this.#logDelivery(ActivityPubLogEvent.PushSubscriptionRemoved, {
+        ...target,
+        type: row.type,
+      });
+    } else if (result?.outcome === "refused") {
+      this.#logDelivery(ActivityPubLogEvent.PushFailed, {
+        ...target,
+        type: row.type,
+        attempts: row.attempts + 1,
+        dropped: true,
+      });
+    }
+  }
+
+  /** Try this push again later, or give it up at the attempts ceiling. */
+  #retryPush(row: PushRow, why: Record<string, string | number>): void {
+    const dropped = this.#rescheduleOrDrop("push_queue", row.seq, row.attempts);
+    // To wait for a check is no failure.
+    if (why.reason === "unverified" && !dropped) return;
+    this.#logDelivery(ActivityPubLogEvent.PushFailed, {
+      ...why,
+      type: row.type,
+      attempts: row.attempts + 1,
+      dropped,
+    });
+  }
+
+  /**
+   * What a queued push says, from the row as it is now. `null` when there is
+   * nothing to say any more: it was undone or removed, it is old, or the owner
+   * blocked or muted the account since. `"unverified"` while its origin has not
+   * confirmed a relayed activity: a push cannot be taken back.
+   */
+  #pushNotification(row: PushRow): PushNotification | "unverified" | null {
+    const [stored] = this.#sql
+      .exec<{
+        json: string;
+        received_at: number;
+        relayed_by: string | null;
+        verify_state: string | null;
+      }>(
+        `SELECT json, received_at, relayed_by, verify_state FROM inbox
+           WHERE seq = ? AND removed_at IS NULL AND received_at > ?`,
+        row.inbox_seq,
+        Date.now() - PUSH_TTL_MS,
+      )
+      .toArray();
+    if (!stored || stored.verify_state === "failed") return null;
+    const activity = JSON.parse(stored.json) as ActivityObject;
+    const actor = actorIri(activity.actor);
+    if (!actor) return null;
+    const isHidden = (iri: string): boolean =>
+      this.#isBlocked(iri) || this.#muteOf(iri)?.notifications === 1;
+    if (isHidden(actor) || (stored.relayed_by && isHidden(stored.relayed_by))) {
+      return null;
+    }
+    // The activity of a follow stays in the inbox when the follow ends, and when
+    // the owner answers the request.
+    const { followedBy, requestedBy } = this.#relationship(actor);
+    if (row.type === "follow" && !followedBy) return null;
+    if (row.type === "follow_request" && !requestedBy) return null;
+    if (stored.verify_state === "pending" && this.#verifyMode() !== "off") {
+      return "unverified";
+    }
+    return {
+      id: encodeSnowflake(stored.received_at, row.inbox_seq, 0),
+      type: row.type,
+      actor,
+      profile: this.#cachedActorProfile(actor),
+      post:
+        row.type === "mention"
+          ? activity.object
+          : row.type === "follow" || row.type === "follow_request"
+            ? undefined
+            : this.#ownPost(interactionTarget(activity)),
+    };
+  }
+
+  /** The owner's post with this address, unless it was deleted. */
+  #ownPost(iri: string | undefined): JsonValue | undefined {
+    if (!iri || this.#ownPostDeleted(iri)) return undefined;
+    const [row] = this.#sql
+      .exec<{ json: string }>(
+        `SELECT json FROM outbox WHERE json_extract(json, '$.object.id') = ?
+           ORDER BY seq DESC LIMIT 1`,
+        iri,
+      )
+      .toArray();
+    return row && (JSON.parse(row.json) as ActivityObject).object;
+  }
+
   #markVerified(seq: number, activityId: string): void {
     this.#sql.exec(
       `UPDATE inbox SET verify_state = 'verified' WHERE id = ?`,
@@ -6457,7 +6773,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
 
   /** Reschedules with backoff, or deletes at the attempts ceiling. Returns whether it dropped. */
   #rescheduleOrDrop(
-    table: "delivery" | "pending_accept" | "verify_queue",
+    table: "delivery" | "pending_accept" | "verify_queue" | "push_queue",
     seq: number,
     attempts: number,
   ): boolean {
@@ -6845,6 +7161,8 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     await this.#processDeliveries();
     await this.#processVerifications();
     await this.#processActorProfiles();
+    // After the profiles, so that a push can name an account that is new here.
+    await this.#processPushes();
     await this.#pruneResolvedReports();
   }
 
@@ -7019,6 +7337,10 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         `DELETE FROM kv WHERE k IN ('integrityKey', 'integrityActor')`,
       );
     }
+    // The Web Push key also signs from the alarm, and goes with the config.
+    if (config.webPush) {
+      this.#kvPut("webPush", JSON.stringify(config.webPush));
+    } else this.#sql.exec(`DELETE FROM kv WHERE k = 'webPush'`);
     // Persist the retry policy too: an alarm can wake on a cold isolate where
     // `#config` is null, and the backoff must still honor the configured policy
     // rather than silently fall back to defaults.
@@ -7085,6 +7407,15 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     }
   }
 }
+
+/** One `push_queue` row that this pass took. */
+type PushRow = {
+  readonly seq: number;
+  readonly inbox_seq: number;
+  readonly type: PushNotification["type"];
+  readonly subscription: number | null;
+  readonly attempts: number;
+};
 
 /** The path portion (with query) of an IRI, for routing comparisons. */
 function pathOf(iri: string): string {

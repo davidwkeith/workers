@@ -217,6 +217,9 @@ importers:
       '@dwk/oauth':
         specifier: workspace:*
         version: link:../oauth
+      '@dwk/safe-fetch':
+        specifier: workspace:*
+        version: link:../safe-fetch
 
   packages/mcp:
     dependencies:

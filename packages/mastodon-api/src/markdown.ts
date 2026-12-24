@@ -322,6 +322,33 @@ function withoutComments(html: string): string {
 }
 
 /**
+ * The text of an HTML fragment, for a place that shows no markup. Blocks and
+ * line breaks become newlines. The result is text: escape it before it goes
+ * into HTML again.
+ */
+export function htmlToText(html: string): string {
+  let out = "";
+  let hidden = false;
+  for (const [token] of withoutComments(html).matchAll(
+    /<\/?[a-z][^<>]*>|[^<]+|</gi,
+  )) {
+    const tag = /^<(\/?)([a-z][a-z0-9]*)/i.exec(token);
+    if (!tag) {
+      if (!hidden) out += decodeEntities(token.replace(/\s+/g, " "));
+      continue;
+    }
+    const name = tag[2]?.toLowerCase() ?? "";
+    if (name === "script" || name === "style") hidden = tag[1] !== "/";
+    else if (/^(?:br|p|div|li|ul|ol|blockquote|h[1-6])$/.test(name))
+      out += "\n";
+  }
+  return out
+    .replace(/[ \t\u00a0]+/g, " ")
+    .replace(/ ?\n[ \n]*/g, "\n")
+    .trim();
+}
+
+/**
  * The Markdown of a configured HTML bio. What the subset has no mark for keeps
  * its text. For the site owner's own HTML: this is a reader's best effort, not
  * a sanitizer.

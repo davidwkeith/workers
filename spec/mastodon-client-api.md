@@ -449,9 +449,8 @@ script-size ceilings.
 - **Streaming API** (WebSocket/SSE). Clients poll when no streaming URL is
   advertised. The DO could serve WebSockets later (hibernation API), but not
   in v1.
-- **Web Push** (`/api/v1/push/subscription` → `404`; no `vapid_key` in the
-  app entity — one of the quirks the client matrix must confirm real apps
-  tolerate).
+- **Web Push.** v1 had none. It came later as an opt-in (`webPush`); see
+  [packages/mastodon-api.md](packages/mastodon-api.md#web-push-opt-in-configwebpush).
 - **Multi-account** — one actor per deployment, as everywhere in this repo.
 - **Trends, directories, polls, filters that filter** — stubbed or
   absent per the roster above.

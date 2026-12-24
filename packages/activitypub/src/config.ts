@@ -17,6 +17,11 @@ import {
   type Metrics,
 } from "@dwk/log";
 
+import {
+  assertWebPushConfig,
+  type MastodonApiEnv,
+  type WebPushConfig,
+} from "@dwk/mastodon-api";
 import { safeFetch, SsrfError } from "@dwk/safe-fetch";
 
 import type { ActorIris, ActorProfile } from "./as2.js";
@@ -51,6 +56,14 @@ export interface ActivityPubEnv {
    */
   readonly ACTOR: DurableObjectNamespace<ActivityPubObject>;
 }
+
+/**
+ * The bindings with {@link ActivityPubConfig.webPush}: also `AUTH_DB`, where the
+ * Durable Object finds the push subscriptions. It is not in
+ * {@link ActivityPubEnv}, not even as an optional one: a Worker's `Env` that
+ * extends that type and another package's required `AUTH_DB` would not compile.
+ */
+export type WebPushEnv = ActivityPubEnv & MastodonApiEnv;
 
 /** How group-relayed (`Announce`-unwrapped) activities are origin-verified. */
 export type RelayVerificationMode = "tiered" | "immediate" | "off";
@@ -169,6 +182,16 @@ export interface ActivityPubConfig {
    */
   readonly editableProfile?: boolean;
 
+  /**
+   * Send Web Push to the owner's Mastodon apps, which subscribe through
+   * `createActivitypubMastodonApi`: a mention, a like, a boost or a new follower
+   * then reaches an app that is closed. The key is a secret binding's value,
+   * parsed. It needs `@dwk/mastodon-api`'s D1 binding `AUTH_DB` in the Worker
+   * that has the Durable Object. Without this, apps cannot subscribe. A malformed key fails at
+   * startup.
+   */
+  readonly webPush?: WebPushConfig;
+
   /** Members served per `OrderedCollection` page. Defaults to 50. */
   readonly pageSize?: number;
 
@@ -253,6 +276,7 @@ export interface ResolvedConfig {
   readonly integrityKey?: JsonWebKey;
   readonly publishToken?: string;
   readonly editableProfile: boolean;
+  readonly webPush?: WebPushConfig;
   /** {@link profileSource} of the config this was resolved from. */
   readonly profileSource: string;
   readonly pageSize: number;
@@ -338,6 +362,8 @@ export interface ForwardedConfig {
   readonly privateKeyPem?: string;
   /** Ed25519 JWK so the DO can add FEP-8b32 proofs to deliveries from its alarm. */
   readonly integrityKey?: JsonWebKey;
+  /** VAPID key and contact so the DO can send Web Push from its alarm. */
+  readonly webPush?: WebPushConfig;
   /** `User-Agent` the DO sends on outbound deliveries from its alarm. */
   readonly userAgent: string;
 }
@@ -577,6 +603,7 @@ export function resolveConfig(config: ActivityPubConfig): ResolvedConfig {
   }
   if (config.integrityKey !== undefined)
     assertIntegrityKey(config.integrityKey);
+  if (config.webPush !== undefined) assertWebPushConfig(config.webPush);
   const baseUrl = normalizeBaseUrl(config.baseUrl);
   const fetchImpl = config.fetch ?? fetch;
   const sharedInbox =
@@ -678,6 +705,7 @@ export function resolveConfig(config: ActivityPubConfig): ResolvedConfig {
     publicKeyPem: config.publicKeyPem,
     privateKeyPem: config.privateKeyPem,
     ...(config.integrityKey ? { integrityKey: config.integrityKey } : {}),
+    ...(config.webPush ? { webPush: config.webPush } : {}),
     publishToken: config.publishToken,
     editableProfile: config.editableProfile ?? false,
     profileSource: profileSource(config),

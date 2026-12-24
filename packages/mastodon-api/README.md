@@ -95,6 +95,17 @@ With `allowWrites: true` in the config, an app that the owner approved with the
 Without it, each of these answers `404`. A stolen token can then do these things
 too, until you revoke it.
 
+## Push notifications (opt-in)
+
+With `webPush` in the config, an app can subscribe to
+[Web Push](https://docs.joinmastodon.org/methods/push/) with the `push` scope, for
+mentions, likes, boosts and new followers. The backend must send the messages:
+[`@dwk/activitypub`](../activitypub/README.md#push-notifications-to-mastodon-apps)
+does, and its README tells how to make the key. Set `webPush` there and not here.
+
+A different backend can send with `createPushSender`. Messages are encrypted for
+the app, and an app that you sign out gets no more of them.
+
 ## Spec
 
 `spec/packages/mastodon-api.md` — authoritative requirements. Design:

@@ -230,6 +230,21 @@ on another server that follows the first:
       `404`.
 - [ ] A video is refused with a message.
 
+## Push notifications (not run yet)
+
+This needs `webPush` in the deployment (`WEB_PUSH_KEY` on `conformance.dwk.io`)
+and a real device. In Ice Cubes: **Settings**, then **Push Notifications**.
+
+- [ ] Turn on push notifications. The switches stay on when you open the screen
+      again.
+- [ ] Close the app. From another account, mention, like, boost and follow the
+      owner. Each one gives an alert with the name, and the text of the post.
+- [ ] Block that account and mention the owner again: no alert.
+- [ ] Turn off one switch: no alert of that type.
+- [ ] Sign out of the app: no more alerts.
+- [ ] An alert has no avatar, and a tap does not open the post. **Expected, not a
+      bug**, until #681.
+
 ## Quirks surfaced (2026-12-24 Ice Cubes on iPhone, dwk.io)
 
 Not a full run of this procedure: the owner used the app on a live site. Sign-in

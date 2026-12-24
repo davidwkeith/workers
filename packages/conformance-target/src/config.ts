@@ -91,6 +91,11 @@ export interface ConformanceEnv
    * cases report `skipped`).
    */
   readonly ACTIVITYPUB_PUBLISH_TOKEN?: string;
+  /**
+   * VAPID key for Web Push to Mastodon apps: a private P-256 JWK as JSON
+   * (secret; optional: when unset, apps cannot subscribe).
+   */
+  readonly WEB_PUSH_KEY?: string;
   /** atproto session credentials (secrets). */
   readonly ATPROTO_PASSWORD: string;
   readonly ATPROTO_JWT_SECRET: string;
@@ -218,6 +223,14 @@ export function configsFor(env: ConformanceEnv): TargetConfigs {
       editableProfile: true,
       ...(env.ACTIVITYPUB_PUBLISH_TOKEN
         ? { publishToken: env.ACTIVITYPUB_PUBLISH_TOKEN }
+        : {}),
+      ...(env.WEB_PUSH_KEY
+        ? {
+            webPush: {
+              privateKey: JSON.parse(env.WEB_PUSH_KEY) as JsonWebKey,
+              contact: me,
+            },
+          }
         : {}),
     },
     remotestorage: {

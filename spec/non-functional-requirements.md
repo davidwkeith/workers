@@ -51,6 +51,9 @@ Implications:
   `write`-scoped bearer; the other mitigations (opaque, hashed at rest,
   isolated audience, RFC 7009 revocable) are unchanged. See
   [packages/mastodon-api.md](packages/mastodon-api.md) § Write surface.
+  With Web Push on (`webPush`), the token of an app that subscribed is also kept
+  sealed, not only hashed, because the message to the app must hold it. The key
+  is not in the database; see § Web Push there.
   A second, **opt-in and off by default**: IndieWeb clients that predate DPoP.
   A deployment MAY set `@dwk/indieauth`'s `bearerTokens` policy, which issues
   an unbound RFC 6750 Bearer token (no `cnf`) to a token request that carries

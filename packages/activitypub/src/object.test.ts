@@ -4975,7 +4975,10 @@ describe("__client/notifications", () => {
         inboxRequest(
           username,
           JSON.stringify(
-            likeActivity("https://remote.example/activities/notif-like"),
+            likeActivity(
+              "https://remote.example/activities/notif-like",
+              `${iris.id}/posts/own-id`,
+            ),
           ),
         ),
       );
@@ -5077,7 +5080,7 @@ describe("__client/notifications", () => {
       "regardless of how many matches have been found so far, or a zero-" +
       "match first batch re-issues the same query forever",
     async () => {
-      const { username, stub } = freshUser();
+      const { username, iris, stub } = freshUser();
       await runInDurableObject(stub, async (instance) => {
         // Deliver the favourite (Like) row FIRST so it gets the lowest
         // seq/received_at — i.e. it's the *oldest* row. With limit=1, BATCH
@@ -5088,7 +5091,10 @@ describe("__client/notifications", () => {
         // batch.
         const likeId = "https://remote.example/activities/batch-miss-like";
         const likeRes = await instance.fetch(
-          inboxRequest(username, JSON.stringify(likeActivity(likeId))),
+          inboxRequest(
+            username,
+            JSON.stringify(likeActivity(likeId, `${iris.id}/posts/own-id`)),
+          ),
         );
         expect(likeRes.status).toBe(202);
 

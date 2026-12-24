@@ -70,6 +70,7 @@ export {
   DEFAULT_USER_AGENT,
   type ActivityPubConfig,
   type ActivityPubEnv,
+  type WebPushEnv,
   type ResolvedConfig,
   type InboxVerifier,
   type RelayVerificationMode,

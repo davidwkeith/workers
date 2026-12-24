@@ -1171,9 +1171,12 @@ describe("buildMastodonBackend", () => {
       await seedActivity(config, react);
 
       expect(await favouritesOf(config, post)).toBe(1);
+      // Only a reaction to the owner's own post is a notification.
+      const own = reaction(`${config.iris.id}/posts/1`, "EmojiReact");
+      await seedActivity(config, own);
       const backend = buildMastodonBackend({ config, actor: testEnv.ACTOR });
       const page = await backend.notifications({ limit: 10 });
-      expect(page.entries.map((e) => e.activity["id"])).toEqual([react.id]);
+      expect(page.entries.map((e) => e.activity["id"])).toEqual([own.id]);
     });
 
     it.each([

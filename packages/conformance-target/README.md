@@ -132,6 +132,12 @@ in CI; template: `.env.example`). All commands run from `packages/conformance-ta
    node -e "crypto.subtle.generateKey({name:'ECDSA',namedCurve:'P-256'},true,['sign']).then(async k=>console.log(JSON.stringify(await crypto.subtle.exportKey('jwk',k.privateKey))))" > vc.jwk
    wrangler secret put VC_SIGNING_KEY < vc.jwk
    rm vc.jwk
+
+   # Optional: Web Push to Mastodon apps. Another P-256 private JWK; do not use
+   # the VC key again. Without it, apps cannot subscribe.
+   node -e "crypto.subtle.generateKey({name:'ECDSA',namedCurve:'P-256'},true,['sign']).then(async k=>console.log(JSON.stringify(await crypto.subtle.exportKey('jwk',k.privateKey))))" > web-push.jwk
+   wrangler secret put WEB_PUSH_KEY < web-push.jwk
+   rm web-push.jwk
    ```
 
    If you already hit the interactive-paste problem and a secret looks

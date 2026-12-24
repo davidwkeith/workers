@@ -61,6 +61,13 @@ removed from `conformance/mastodon-client-api/calls.json`; else CI fails. Run
   `refuseUnlessOwner` or `refuseUnlessToken` (`authorize.ts`), with the scope from
   Mastodon's documentation, and needs a row in `authorize.test.ts` and in the
   spec's Scopes table. Without `allowWrites`, the write routes don't exist (404).
+- **Web Push (`webPush`).** `push.ts` has the routes, `web-push.ts` the
+  encryption, `push-send.ts` the message and its delivery; the backend decides
+  when. Put nothing readable in a request to a push service. The access token goes
+  to D1 only through `sealToken`. A field added to the message can break Ice
+  Cubes, which decodes all or nothing: see `pushMessage` before you change it.
+  Tests use the fake push service in `test/push-app.ts` at the root, never a real
+  one, and make a new key for each run: no key goes into the repository.
 - **D1 for auth state** (`AUTH_DB`, shared binding name, `mastodon_`-prefixed
   tables) — never KV. Codes are single-use via conditional UPDATE.
 - **No login UI.** Owner authentication/consent is the config-injected

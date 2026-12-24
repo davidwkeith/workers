@@ -58,8 +58,8 @@ object), `/api/v1/trends/{tags,statuses,links}` (public, as in Mastodon), and
 Trending and Explore views ask for: Ice Cubes shows an error in place of the
 Trending timeline on a `404`, and loads nothing in Explore when one of its four
 requests fails. Trends rank what many accounts on one server share, so for a
-single owner the empty answer is the true one, not a missing feature. Everything else under `/api/` (including `/api/v1/push/subscription`
-— Web Push is a non-goal) answers `404` with Mastodon's error shape
+single owner the empty answer is the true one, not a missing feature. Everything
+else under `/api/` answers `404` with Mastodon's error shape
 `{"error": "Record not found"}`.
 
 ## Auth model
@@ -119,6 +119,7 @@ routes are in the next section.
 | `bookmarks` | `read:bookmarks` |
 | `filters` (v1 and v2) | `read:filters` |
 | `lists` | `read:lists` |
+| `push/subscription` (all methods) | `push` |
 | `apps/verify_credentials`, `accounts/:id/featured_tags`, `announcements` | any valid token |
 | `instance` (v1 and v2), `custom_emojis`, `trends/*` | no token |
 
@@ -310,6 +311,82 @@ The pictures use the R2 keys `mastodon/<id>.<extension>` and the D1 table
 `mastodon_media`. `@dwk/micropub` serves no key with a `/`, so the row in that
 table is the only way to a file.
 
+## Web Push (opt-in; `config.webPush`)
+
+An app that is closed learns of a notification through
+[Web Push](https://docs.joinmastodon.org/methods/push/). `webPush` has the VAPID
+key (a private P-256 JWK, from a secret binding) and a `contact` address
+([RFC 8292](https://www.rfc-editor.org/rfc/rfc8292)). A wrong key or contact MUST
+fail at startup. Without `webPush`, the four routes answer `404` and no answer
+has a VAPID key.
+
+### Subscriptions
+
+- `POST`, `GET`, `PUT` and `DELETE /api/v1/push/subscription` need the owner's
+  token with the scope `push`. They are not behind `allowWrites`: they change
+  nothing that others can see.
+- A token has one subscription. A second `POST` replaces it, and it also replaces
+  the subscription of another token with the same endpoint, because an app that
+  signs in again keeps its address.
+- Parameters come from the query, a form or JSON. Ice Cubes puts them in the
+  query of its `POST`.
+- The endpoint MUST be a public `https:` address without credentials, and at most
+  2048 characters. The `p256dh` key MUST be a point on the curve and `auth` 16
+  bytes. Anything else is `422`.
+- `data[alerts][…]` and `policy` (`all`, `followed`, `follower` or `none`) work as
+  in Mastodon. An alert that the app does not name is off. The answer names every
+  alert type, because Ice Cubes refuses an answer without one of its own.
+- When a token is revoked, its subscription MUST be deleted in the same step. A
+  subscription that was made with an earlier VAPID key does not count: `GET`
+  answers `404`, and the app subscribes again.
+
+### Messages
+
+- The types that are sent are `mention`, `favourite`, `reblog` and `follow`: what
+  the notification routes have. An account that waits for the owner's approval is
+  sent as `follow_request` and not as `follow`; the list still has it as `follow`.
+  The other alerts are stored, and nothing is sent for them.
+- The whole message MUST be encrypted for the app, because the push service
+  belongs to someone else. The service can see the size, the time, and the site's
+  address and `contact`.
+- The encoding is `aesgcm` ([the draft before the
+  standard](https://datatracker.ietf.org/doc/html/draft-ietf-webpush-encryption-04)),
+  unless the app sends `subscription[standard]=true`; then it is `aes128gcm`
+  ([RFC 8291](https://www.rfc-editor.org/rfc/rfc8291)). This is Mastodon's own
+  rule, and `aesgcm` is the only one that Ice Cubes reads.
+- The fields are Mastodon's: `access_token`, `notification_id`,
+  `notification_type`, `title`, `body` and `preferred_locale` (always `en`). A
+  content warning stands in place of the post that it hides.
+- `notification_id` is a JSON number, as Mastodon sends it, with every digit of
+  the snowflake. JavaScript rounds such a number, so a web app MUST NOT rely on
+  its last digits.
+- `icon` is left out. With an icon, Ice Cubes first asks for
+  `GET /api/v1/notifications/:id` and shows nothing useful when there is no
+  answer. That route is
+  [#681](https://github.com/davidwkeith/workers/issues/681). Until then, an alert
+  has no avatar, and a tap on it opens the app but not the post.
+
+### Delivery
+
+The backend decides when to send, with `createPushSender`. `@dwk/activitypub`
+does it from the alarm of the actor's Durable Object (see
+[its spec](activitypub.md#web-push)). Each request goes through `@dwk/safe-fetch`:
+`https:` only, no private address, no redirect, 10 seconds at most.
+
+| Answer of the push service | Effect |
+| --- | --- |
+| `2xx` | sent |
+| `4xx`, except the next row | the subscription is deleted, as Mastodon does |
+| `413` | this message is dropped, and the subscription stays |
+| `408`, `429`, `5xx`, a redirect, or no answer | another try later |
+
+### Access tokens
+
+An app finds the account of a message by the `access_token` in it, so the site
+must be able to read the token again. The database MUST NOT hold it as text. It is
+sealed with AES-GCM, and the key for that comes from the VAPID private key, which
+is not in the database. A copy of the database alone is thus of no use to sign in.
+
 ## Bio text (`markdown.ts`)
 
 `source.note` is what a client puts in its edit box, so it MUST be text and not
@@ -326,7 +403,7 @@ because other servers show it.
 - **`Application`**: `id` (decimal string of `client_id_issued_at`), `name`,
   `website`, `redirect_uri` (newline-joined legacy string), `redirect_uris`,
   `scopes`; plus `client_id`/`client_secret` only in the registration
-  response. **No `vapid_key`.**
+  response, and `vapid_key` only with `webPush`.
 - **`CredentialAccount`**: `id` (constant `"1"` — single owner), `username`,
   `acct` (local), `display_name`, `locked:false`, `bot:false`,
   `discoverable:true`, `group:false`, `created_at`, `note`, `url`, `uri` (the
@@ -347,7 +424,8 @@ because other servers show it.
 - **`Instance` v2**: `domain`, `title`, `version`, `source_url`,
   `description`, `usage.users.active_month`, `thumbnail.url`
   (transparent-pixel data URI fallback), `languages`,
-  `configuration{accounts,statuses,media_attachments,polls,translation}`,
+  `configuration{accounts,statuses,media_attachments,polls,translation}` (and
+  `vapid{public_key}` with `webPush`),
   `registrations{enabled:false,approval_required,message}`,
   `contact{email,account}`, `rules:[]`. `media_attachments` has the limits for
   pictures, `0` for each video limit, and no types where nothing can be uploaded.
@@ -358,9 +436,11 @@ because other servers show it.
 
 `mastodon_apps` (`ClientRecord` rows: metadata JSON + secret hash),
 `mastodon_codes` (single-use via conditional UPDATE, expiry-indexed,
-opportunistically pruned), `mastodon_tokens` (hash-keyed), and
-`mastodon_markers` (≤2 rows), and `mastodon_media` (one row for each uploaded
-picture, for as long as it is there). Strongly consistent reads on every request —
+opportunistically pruned), `mastodon_tokens` (hash-keyed),
+`mastodon_markers` (≤2 rows), `mastodon_media` (one row for each uploaded
+picture, for as long as it is there), and `mastodon_push_subscriptions` (at most
+one row for each token, with the token [sealed](#access-tokens)). Strongly
+consistent reads on every request —
 **never KV**. No `requires` edge onto `indieauth`; the binding name is shared
 so composers deduplicate onto one auth database.
 

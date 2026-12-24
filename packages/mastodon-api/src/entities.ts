@@ -29,6 +29,7 @@ import type {
 } from "./backend.js";
 import { htmlToMarkdown } from "./markdown.js";
 import { sanitizeStatusHtml } from "./sanitize.js";
+import { vapidPublicKey, type WebPushConfig } from "./web-push.js";
 
 /**
  * 1×1 transparent PNG. `avatar`/`header` are required by clients (some crash
@@ -52,12 +53,15 @@ function metadataRedirectUris(record: ClientRecord): readonly string[] {
 
 /**
  * The Mastodon `Application` entity. Pass `clientSecret` only at registration
- * time — that is the one response that may carry credentials. Never emits
- * `vapid_key` (Web Push is an explicit non-goal).
+ * time — that is the one response that may carry credentials. `vapid_key` is
+ * there only when the site can send Web Push.
  */
 export function applicationEntity(
   record: ClientRecord,
-  opts?: { readonly clientSecret?: string },
+  opts?: {
+    readonly clientSecret?: string;
+    readonly webPush?: WebPushConfig;
+  },
 ): Record<string, unknown> {
   const redirectUris = metadataRedirectUris(record);
   const scope = metadataString(record, "scope") ?? "read";
@@ -73,6 +77,7 @@ export function applicationEntity(
     redirect_uri: redirectUris.join("\n"),
     redirect_uris: redirectUris,
     scopes: scope.split(" ").filter(Boolean),
+    ...(opts?.webPush ? { vapid_key: vapidPublicKey(opts.webPush) } : {}),
     ...(opts?.clientSecret
       ? { client_id: record.clientId, client_secret: opts.clientSecret }
       : {}),
@@ -222,6 +227,9 @@ export function instanceV2Entity(
     configuration: {
       ...instanceConfiguration(uploads),
       translation: { enabled: false },
+      ...(config.webPush
+        ? { vapid: { public_key: vapidPublicKey(config.webPush) } }
+        : {}),
     },
     registrations: { enabled: false, approval_required: true, message: null },
     contact: { email: config.instance.contactEmail ?? "", account: null },
@@ -301,6 +309,25 @@ function usernameFromIri(actorIri: string): string {
   }
 }
 
+/** What an app shows for a remote account: `Alice`, and `alice@host`. */
+export function remoteAccountName(
+  actorIri: string,
+  profile?: BackendActorProfile | null,
+): { username: string; acct: string; displayName: string } {
+  const username = profile?.preferredUsername ?? usernameFromIri(actorIri);
+  let host = actorIri;
+  try {
+    host = new URL(actorIri).hostname;
+  } catch {
+    /* fall through with the raw IRI as a last resort */
+  }
+  return {
+    username,
+    acct: `${username}@${host}`,
+    displayName: profile?.name ?? username,
+  };
+}
+
 /**
  * Best-effort remote `Account`, synthesized purely from the actor IRI — no
  * backend call, no outbound fetch (design doc: "no enumeration"). Embedded
@@ -310,18 +337,12 @@ export function remoteAccountEntity(
   actorIri: string,
   profile?: BackendActorProfile | null,
 ): Record<string, unknown> {
-  const username = profile?.preferredUsername ?? usernameFromIri(actorIri);
-  let host = actorIri;
-  try {
-    host = new URL(actorIri).hostname;
-  } catch {
-    /* fall through with the raw IRI as a last resort */
-  }
+  const { username, acct, displayName } = remoteAccountName(actorIri, profile);
   return {
     id: encodeRemoteAccountId(actorIri),
     username,
-    acct: `${username}@${host}`,
-    display_name: profile?.name ?? username,
+    acct,
+    display_name: displayName,
     locked: profile?.locked ?? false,
     bot: profile?.bot ?? false,
     discoverable: false,
