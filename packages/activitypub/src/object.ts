@@ -342,11 +342,13 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     // retries is not stored: the queues say so (`#queuedFollows`).
     // `tried_at`/`try_status` are the last try and its HTTP status (NULL when
     // no answer came).
+    // `follow_id` is the last `Follow` we sent, so that an unfollow can name
+    // it; NULL means the row predates the column.
     this.#sql.exec(
       `CREATE TABLE IF NOT EXISTS following (
          actor TEXT PRIMARY KEY, state TEXT NOT NULL, added_at INTEGER NOT NULL,
          actor_type TEXT, inbox TEXT, shared_inbox TEXT,
-         delivery TEXT, tried_at INTEGER, try_status INTEGER)`,
+         delivery TEXT, tried_at INTEGER, try_status INTEGER, follow_id TEXT)`,
     );
     // Follows of ours that the peer rejected (#646), kept for the owner to see
     // until `next_at`. A table of its own, not a `following` state: every other
@@ -359,11 +361,11 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     );
     // Follows of ours that went to another address, because the account moved
     // there (#645). The owner can still open the old profile, and an unfollow
-    // there must reach the address that is really followed. `follow_id` is the
-    // `Follow` we sent to `target`; NULL when it was already followed.
+    // there must reach the address that is really followed. A row goes when the
+    // old account no longer says that it moved (#forgetMove).
     this.#sql.exec(
       `CREATE TABLE IF NOT EXISTS moved_follow (
-         actor TEXT PRIMARY KEY, target TEXT NOT NULL, follow_id TEXT)`,
+         actor TEXT PRIMARY KEY, target TEXT NOT NULL)`,
     );
     this.#sql.exec(
       `CREATE TABLE IF NOT EXISTS seen (id TEXT PRIMARY KEY, seen_at INTEGER NOT NULL)`,
@@ -587,6 +589,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     this.#ensureColumn("following", "delivery", "TEXT");
     this.#ensureColumn("following", "tried_at", "INTEGER");
     this.#ensureColumn("following", "try_status", "INTEGER");
+    this.#ensureColumn("following", "follow_id", "TEXT");
     // Blind-addressed restricted publishes (#496): a non-zero value keeps the
     // row out of the public outbox collection and the NodeInfo counts. NULL
     // (every pre-existing row) reads as public.
@@ -1357,6 +1360,11 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     await this.#armAlarm();
   }
 
+  /** Forget that `actor` moved: it no longer says so, or is followed itself. */
+  #forgetMove(actor: string): void {
+    this.#sql.exec(`DELETE FROM moved_follow WHERE actor = ?`, actor);
+  }
+
   /** Forget a past rejection: the owner follows again, unfollows or blocks. */
   #forgetRejectedFollow(actor: string): void {
     this.#sql.exec(`DELETE FROM rejected_follow WHERE actor = ?`, actor);
@@ -2013,15 +2021,15 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     if (!followed) return null;
     const sent = this.#sql
       .exec<{ id: string | null }>(
-        `SELECT id FROM (
-           SELECT id, seq FROM outbox
-             WHERE json_extract(json, '$.type') = 'Follow'
-               AND COALESCE(json_extract(json, '$.object.id'),
-                            json_extract(json, '$.object')) = ?1
-           UNION ALL
-           SELECT follow_id, 0 FROM moved_follow
-             WHERE target = ?1 AND follow_id IS NOT NULL
-         ) ORDER BY seq DESC LIMIT 1`,
+        // The outbox is only for a row that predates `follow_id`.
+        `SELECT COALESCE(
+           (SELECT follow_id FROM following WHERE actor = ?1),
+           (SELECT id FROM outbox
+              WHERE json_extract(json, '$.type') = 'Follow'
+                AND COALESCE(json_extract(json, '$.object.id'),
+                             json_extract(json, '$.object')) = ?1
+              ORDER BY seq DESC LIMIT 1)
+         ) AS id`,
         followed,
       )
       .toArray()[0];
@@ -2265,33 +2273,30 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     } catch {
       return;
     }
-    const alreadyFollowing =
-      this.#sql
-        .exec<{ n: number }>(
-          `SELECT COUNT(*) AS n FROM following WHERE actor = ?`,
-          target,
-        )
-        .one().n > 0;
+    // A follow whose delivery was given up (#646) reached nobody: send it again.
+    const { following, requested } = this.#relationship(target);
+    const alreadyFollowing = following || requested;
     if (!alreadyFollowing) {
       this.#sql.exec(
-        `INSERT INTO following
-           (actor, state, added_at, actor_type, inbox, shared_inbox, delivery)
-           VALUES (?, 'pending', ?, ?, ?, ?, 'undelivered')`,
+        `INSERT OR REPLACE INTO following
+           (actor, state, added_at, actor_type, inbox, shared_inbox, delivery,
+            follow_id)
+           VALUES (?, 'pending', ?, ?, ?, ?, 'undelivered', ?)`,
         target,
         Date.now(),
         resolved.actorType ?? "Unknown",
         resolved.inbox,
         resolved.sharedInbox,
+        bodies.follow.id ?? null,
       );
       this.#forgetRejectedFollow(target);
+      this.#dropQueued((queued) => undoneFollowTarget(queued) === target);
       this.#enqueueDelivery(resolved.inbox, JSON.stringify(bodies.follow));
     }
     this.#sql.exec(
-      `INSERT OR REPLACE INTO moved_follow (actor, target, follow_id)
-         VALUES (?, ?, ?)`,
+      `INSERT OR REPLACE INTO moved_follow (actor, target) VALUES (?, ?)`,
       mover,
       target,
-      alreadyFollowing ? null : (bodies.follow.id ?? null),
     );
     const old = this.#sql
       .exec<{ inbox: string | null }>(
@@ -2325,13 +2330,18 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       const target = objectId(activity.object as JsonValue);
       if (!target || !isSafeTarget(target)) return true; // routed (dropped)
       this.#sql.exec(
-        `INSERT INTO following (actor, state, added_at, delivery)
-           VALUES (?, 'pending', ?, 'undelivered')
-           ON CONFLICT(actor) DO UPDATE SET delivery = 'undelivered'
-             WHERE state = 'pending' AND delivery IS NOT 'delivered'`,
+        `INSERT INTO following (actor, state, added_at, delivery, follow_id)
+           VALUES (?, 'pending', ?, 'undelivered', ?)
+           ON CONFLICT(actor) DO UPDATE SET follow_id = excluded.follow_id,
+             delivery = CASE
+               WHEN state = 'pending' AND delivery IS NOT 'delivered'
+               THEN 'undelivered' ELSE delivery END`,
         target,
         Date.now(),
+        activity.id as string,
       );
+      // If it did move, the alarm finds the new address again.
+      this.#forgetMove(target);
       this.#forgetRejectedFollow(target);
       this.#dropQueued((queued) => undoneFollowTarget(queued) === target);
       this.#enqueuePendingDelivery(target, body);
@@ -5110,6 +5120,10 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         JSON.stringify(doc),
         Date.now(),
       );
+      // The account cancelled its move: the owner can follow it again.
+      if (!objectId((doc as Record<string, JsonValue>).movedTo)) {
+        this.#forgetMove(row.actor);
+      }
       if (countsDue) {
         await this.#refreshActorCounts(
           row.actor,
@@ -5699,6 +5713,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     );
     const moved = objectId(record.movedTo as JsonValue | undefined);
     const movedTo = moved && moved !== actor ? moved : null;
+    if (!movedTo) this.#forgetMove(actor);
     return inbox === null
       ? null
       : {

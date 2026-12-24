@@ -254,7 +254,8 @@ week for Mastodon).
   The alarm resolves the target's actor document and requires its
   `alsoKnownAs` to contain the mover, as Mastodon does. If it does, this actor
   follows the target (a `pending` `following` row plus a `Follow`, skipped if
-  it already follows the target), deletes the mover's `following` row, and
+  it already follows the target; a `Follow` whose delivery was given up does not
+  count), deletes the mover's `following` row, and
   sends the mover an `Undo(Follow)`. If it doesn't, nothing changes
   (`activitypub.move.rejected`). An owner unfollow of the mover before the
   alarm runs cancels the queued move. At most one `move` row is queued per
@@ -275,7 +276,9 @@ week for Mastodon).
 - **Which address is followed** (`moved_follow`). When a follow goes to a new
   address, after a `Move` or as above, this actor remembers that for the old
   one. The Mastodon client API then shows the old profile as followed, and an
-  unfollow there sends the `Undo` to the new address.
+  unfollow there sends the `Undo` to the new address. The row is deleted when
+  the owner follows the old address itself, or when the old account's actor
+  document no longer has a `movedTo`, so that it can be followed again.
 - **A newer `Follow` or `Undo(Follow)` replaces the queued ones** for the same
   account. Each queued row has its own retries, so a `Follow` that failed once
   could otherwise arrive after the owner's `Undo`, and the peer would keep a
@@ -284,7 +287,8 @@ week for Mastodon).
   or the remote-interaction page: the Durable Object checks the state together
   with the insert, so two presses at the same time send one activity, and a
   press that changes nothing sends none. The `Undo` carries the id of the
-  `Follow` that was sent, because some servers find the follow only by that id.
+  last `Follow` that was sent (`following.follow_id`), because some servers find
+  the follow only by that id.
 - Outbound delivery: fan out activities to follower inboxes with retry/backoff
   via **DO alarms** (and a Queue where composed), signing each request. Every
   outbound fetch (key resolution, delivery, discovery) carries a configurable

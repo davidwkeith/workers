@@ -70,6 +70,13 @@ async function makeOwner() {
     unfollow: (actor = ALICE) => backend.setFollowing!(actor, false),
     relationship: async (actor = ALICE) =>
       (await backend.relationships!([actor]))[0],
+    /** Read the account from its server again, as an opened profile does. */
+    refreshProfile: (actor: string) =>
+      sql(
+        `INSERT INTO actor_profile_queue (actor, attempts, next_at)
+           VALUES (?, 0, 0)`,
+        actor,
+      ),
     accept: (actor = ALICE) =>
       sql(`UPDATE following SET state = 'accepted' WHERE actor = ?`, actor),
     /** The owner's activities in the outbox, oldest first. */
@@ -298,6 +305,84 @@ describe("an account that moved", () => {
         },
       },
     ]);
+  });
+
+  it("drops an Undo that still retries when the old profile is followed again", async () => {
+    const owner = await makeOwner();
+    await owner.follow();
+    await owner.deliver(202, docs);
+    await owner.deliver(202, docs);
+    await owner.unfollow();
+    await owner.deliver(503, docs);
+    await owner.follow();
+    const sent = [
+      ...(await owner.deliver(202, docs)),
+      ...(await owner.deliver(202, docs)),
+    ].filter(({ inbox }) => inbox === `${NEW_ALICE}/in`);
+    expect(sent).toMatchObject([{ activity: { type: "Follow" } }]);
+  });
+
+  it("names the last Follow, not an older one for the same address", async () => {
+    const owner = await makeOwner();
+    await owner.follow(NEW_ALICE);
+    await owner.deliver();
+    await owner.unfollow(NEW_ALICE);
+    await owner.deliver();
+    await owner.follow();
+    const sent = [
+      ...(await owner.deliver(202, docs)),
+      ...(await owner.deliver(202, docs)),
+    ];
+    const last = sent.find(({ activity }) => activity.type === "Follow")!;
+    await owner.unfollow();
+    expect((await owner.outbox()).at(-1)).toMatchObject({
+      type: "Undo",
+      object: { id: last.activity.id, object: NEW_ALICE },
+    });
+  });
+
+  it("sends the Follow again when the first one was given up", async () => {
+    const owner = await makeOwner();
+    await owner.follow();
+    // The new server refuses it for good.
+    await owner.deliver(410, docs);
+    await owner.deliver(410, docs);
+    expect(await owner.relationship()).toMatchObject({
+      following: false,
+      requested: false,
+    });
+    expect(await owner.follow()).toMatchObject({ requested: true });
+    const sent = [
+      ...(await owner.deliver(202, docs)),
+      ...(await owner.deliver(202, docs)),
+    ].filter(({ inbox }) => inbox === `${NEW_ALICE}/in`);
+    expect(sent).toMatchObject([{ activity: { type: "Follow" } }]);
+    expect(await owner.relationship()).toMatchObject({ requested: true });
+  });
+
+  it("lets the owner follow the old account when it cancelled its move", async () => {
+    const owner = await makeOwner();
+    await owner.follow();
+    await owner.deliver(202, docs);
+    await owner.deliver(202, docs);
+    await owner.accept(NEW_ALICE);
+
+    await owner.refreshProfile(ALICE);
+    await owner.deliver();
+    expect(await owner.relationship()).toMatchObject({
+      following: false,
+      requested: false,
+    });
+    expect(await owner.follow()).toMatchObject({ requested: true });
+    expect(await owner.deliver()).toMatchObject([
+      { inbox: `${ALICE}/in`, activity: { type: "Follow", object: ALICE } },
+    ]);
+    // The two accounts are followed, and unfollowed, each on its own.
+    expect(await owner.unfollow()).toMatchObject({ following: false });
+    expect(await owner.unfollow()).toMatchObject({ following: false });
+    expect(await owner.relationship(NEW_ALICE)).toMatchObject({
+      following: true,
+    });
   });
 
   it("stops at a loop of moved accounts", async () => {
