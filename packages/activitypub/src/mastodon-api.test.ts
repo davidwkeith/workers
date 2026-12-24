@@ -1893,7 +1893,12 @@ describe("buildMastodonBackend", () => {
       object: boostedNote,
     });
     const backend = buildMastodonBackend({ config, actor: testEnv.ACTOR });
-    const page = await backend.notifications({ limit: 10 });
+    // A boost of someone else's post is not a notification, so read it from the
+    // booster's profile.
+    const page = await backend.accountStatuses!(
+      "https://remote.example/users/booster",
+      { limit: 10 },
+    );
     const boost = page.entries.find(
       (e) =>
         e.activity["id"] === "https://remote.example/activities/boost-remote",

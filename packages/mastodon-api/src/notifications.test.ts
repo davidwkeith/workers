@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vitest";
 
 import { api, resetDb, obtainAccessToken, testConfig } from "./test-harness.js";
-import type { MastodonBackend } from "./backend.js";
+import type {
+  BackendEntry,
+  BackendPageQuery,
+  MastodonBackend,
+} from "./backend.js";
 import { encodeSnowflake } from "./snowflake.js";
 
 function fakeBackend(entries: unknown[]): MastodonBackend {
@@ -233,5 +237,277 @@ describe("GET /api/v1/notifications", () => {
     );
     expect(response.status).toBe(200);
     expect(capturedLimit).toBe(5);
+  });
+});
+
+describe("GET /api/v2/notifications", () => {
+  const OWNER = "https://owner.example/users/owner";
+  const T0 = 1_753_000_000_000;
+
+  /** Rows `count`..1, newest first; row `n` arrives `n` ms after T0. */
+  function rows(
+    count: number,
+    activity: (n: number) => Record<string, unknown>,
+  ): BackendEntry[] {
+    return Array.from({ length: count }, (_, i) => {
+      const n = count - i;
+      return {
+        id: encodeSnowflake(T0 + n, n),
+        receivedAt: T0 + n,
+        objectType: null,
+        relayedBy: null,
+        activity: activity(n),
+      };
+    });
+  }
+
+  const follow = (n: number) => ({
+    type: "Follow",
+    actor: `https://remote.example/users/u${n}`,
+    object: OWNER,
+  });
+  const like = (n: number) => ({ ...follow(n), type: "Like" });
+  const reply = (n: number) => ({
+    ...follow(n),
+    type: "Create",
+    object: {
+      id: `https://remote.example/objects/${n}`,
+      type: "Note",
+      content: "<p>nice</p>",
+      inReplyTo: `${OWNER}/posts/1`,
+    },
+  });
+
+  /** A backend that pages like the real one: newest first, one bound. */
+  function pagingBackend(all: readonly BackendEntry[]): {
+    backend: MastodonBackend;
+    queries: BackendPageQuery[];
+  } {
+    const queries: BackendPageQuery[] = [];
+    const backend: MastodonBackend = {
+      ...fakeBackend([]),
+      notifications: async (query) => {
+        queries.push(query);
+        const { limit, maxId, minId } = query;
+        if (minId !== undefined) {
+          const newer = all.filter((e) => BigInt(e.id) > BigInt(minId));
+          return { entries: newer.slice(-limit) };
+        }
+        const older = all.filter(
+          (e) => maxId === undefined || BigInt(e.id) < BigInt(maxId),
+        );
+        return { entries: older.slice(0, limit) };
+      },
+    };
+    return { backend, queries };
+  }
+
+  interface Group {
+    group_key: string;
+    notifications_count: number;
+    type: string;
+    page_min_id: string;
+    page_max_id: string;
+    latest_page_notification_at: string;
+    sample_account_ids: string[];
+    status_id?: string;
+  }
+  interface Grouped {
+    accounts: { id: string; acct: string }[];
+    statuses: { id: string }[];
+    notification_groups: Group[];
+  }
+
+  async function get(
+    query: string,
+    backend?: MastodonBackend,
+    pageSize?: { default: number; max: number },
+  ) {
+    await resetDb();
+    const token = await obtainAccessToken();
+    const response = await api({ ...testConfig, backend, pageSize })(
+      new Request(`https://owner.example/api/v2/notifications${query}`, {
+        headers: { authorization: `Bearer ${token}` },
+      }),
+    );
+    expect(response.status).toBe(200);
+    const text = await response.text();
+    const body = JSON.parse(text) as Grouped;
+    return {
+      response,
+      text,
+      body,
+      ids: body.notification_groups.map((g) => g.page_max_id),
+    };
+  }
+
+  it("401s without a token and 422s for an app-level one", async () => {
+    await resetDb();
+    const url = "https://owner.example/api/v2/notifications";
+    expect((await api()(new Request(url))).status).toBe(401);
+    const token = await obtainAccessToken("client_credentials");
+    const response = await api()(
+      new Request(url, { headers: { authorization: `Bearer ${token}` } }),
+    );
+    expect(response.status).toBe(422);
+  });
+
+  it("answers an empty result, not a bare array, without a backend", async () => {
+    const { body, response } = await get("");
+    expect(body).toEqual({
+      accounts: [],
+      statuses: [],
+      notification_groups: [],
+    });
+    expect(response.headers.get("content-type")).toBe("application/json");
+    expect(response.headers.get("link")).toBeNull();
+  });
+
+  it("gives each notification its own group, with accounts and statuses at the root", async () => {
+    const all = [...rows(3, reply).slice(0, 1), ...rows(2, follow)];
+    const { body } = await get("", pagingBackend(all).backend);
+    expect(body.notification_groups.map((g) => g.type)).toEqual([
+      "mention",
+      "follow",
+      "follow",
+    ]);
+    const [mention, second] = body.notification_groups;
+    expect(mention).toMatchObject({
+      group_key: `ungrouped-${all[0]!.id}`,
+      notifications_count: 1,
+      page_min_id: all[0]!.id,
+      page_max_id: all[0]!.id,
+      latest_page_notification_at: new Date(T0 + 3).toISOString(),
+      status_id: all[0]!.id,
+    });
+    expect(second).not.toHaveProperty("status_id");
+    expect(body.statuses.map((s) => s.id)).toEqual([all[0]!.id]);
+    expect(body.accounts.map((a) => a.acct)).toEqual([
+      "u3@remote.example",
+      "u2@remote.example",
+      "u1@remote.example",
+    ]);
+    expect(
+      body.notification_groups.flatMap((g) => g.sample_account_ids),
+    ).toEqual(body.accounts.map((a) => a.id));
+  });
+
+  it("lists an account once when it caused more than one notification", async () => {
+    const same = () => follow(1);
+    const { body } = await get("", pagingBackend(rows(3, same)).backend);
+    expect(body.notification_groups).toHaveLength(3);
+    expect(body.accounts).toHaveLength(1);
+  });
+
+  it("writes most_recent_notification_id as a number with every digit", async () => {
+    const all = rows(1, follow);
+    const { text } = await get("", pagingBackend(all).backend);
+    // Ice Cubes decodes an integer here, and sends it back as `since_id`.
+    // JSON.parse would round it, so look at the text.
+    expect(Number.isSafeInteger(Number(all[0]!.id))).toBe(false);
+    expect(text).toContain(`"most_recent_notification_id":${all[0]!.id},`);
+  });
+
+  it("applies types[] and exclude_types[], and reads on until the page is full", async () => {
+    // Only each tenth row is a favourite.
+    const all = rows(100, (n) => (n % 10 === 0 ? like(n) : follow(n)));
+    const { backend, queries } = pagingBackend(all);
+    const { body } = await get("?limit=5&types[]=favourite", backend);
+    expect(body.notification_groups.map((g) => g.type)).toEqual(
+      body.notification_groups.map(() => "favourite"),
+    );
+    // Five backend pages of five rows hold rows 100..76.
+    expect(queries).toHaveLength(5);
+    expect(body.notification_groups).toHaveLength(3);
+
+    const full = await get("?limit=40&types[]=favourite", backend);
+    expect(full.body.notification_groups).toHaveLength(10);
+
+    const excluded = await get("?limit=40&exclude_types[]=follow", backend);
+    expect(excluded.ids).toEqual(full.ids);
+  });
+
+  it("applies account_id", async () => {
+    const { backend } = pagingBackend(rows(3, follow));
+    const id = (await get("", backend)).body.accounts[1]!.id;
+    const { body } = await get(`?account_id=${id}`, backend);
+    expect(body.accounts.map((a) => a.id)).toEqual([id]);
+    expect(body.notification_groups).toHaveLength(1);
+  });
+
+  it("walks every notification once with max_id, as the Metrics view does", async () => {
+    const all = rows(95, follow);
+    const { backend } = pagingBackend(all);
+    const walked: string[] = [];
+    let page = await get("", backend);
+    while (page.ids.length > 0) {
+      walked.push(...page.ids);
+      page = await get(`?max_id=${page.ids[page.ids.length - 1]}`, backend);
+    }
+    expect(walked).toEqual(all.map((e) => e.id));
+  });
+
+  it("returns only what is newer for since_id, also over more than one page", async () => {
+    const all = rows(100, (n) => (n % 2 === 0 ? like(n) : follow(n)));
+    const { backend } = pagingBackend(all);
+    const since = all[29]!.id;
+    const { ids } = await get(`?since_id=${since}`, backend);
+    expect(ids).toEqual(all.slice(0, 29).map((e) => e.id));
+
+    const likes = await get(
+      `?limit=20&types[]=favourite&since_id=${since}`,
+      backend,
+    );
+    expect(likes.ids).toEqual(
+      all
+        .slice(0, 29)
+        .filter((e) => e.activity["type"] === "Like")
+        .map((e) => e.id),
+    );
+    expect((await get(`?since_id=${all[0]!.id}`, backend)).ids).toEqual([]);
+  });
+
+  it("pages forward from min_id and still answers newest first", async () => {
+    const all = rows(100, (n) => (n % 2 === 0 ? like(n) : follow(n)));
+    const { backend } = pagingBackend(all);
+    const min = all[99]!.id; // row 1
+    const { ids } = await get(
+      `?limit=5&types[]=favourite&min_id=${min}`,
+      backend,
+    );
+    // The five likes right above the bound: rows 10, 8, 6, 4, 2.
+    expect(ids).toEqual([90, 92, 94, 96, 98].map((i) => all[i]!.id));
+  });
+
+  it("applies the bound at both ends when the client sends two", async () => {
+    const all = rows(100, follow);
+    const { backend } = pagingBackend(all);
+    const between = all.slice(90, 99).map((e) => e.id); // rows 10..2
+    const min = all[99]!.id;
+    const max = all[89]!.id; // row 11
+    expect((await get(`?min_id=${min}&max_id=${max}`, backend)).ids).toEqual(
+      between,
+    );
+    expect((await get(`?since_id=${min}&max_id=${max}`, backend)).ids).toEqual(
+      between,
+    );
+  });
+
+  it("links to the next page after the last row it looked at", async () => {
+    const all = rows(100, follow);
+    const { response } = await get(
+      "?limit=5&types[]=favourite",
+      pagingBackend(all).backend,
+    );
+    // No favourite in the 25 rows read; the next page starts below them.
+    expect(response.headers.get("link")).toContain(`max_id=${all[24]!.id}`);
+  });
+
+  it("clamps limit to 80, or to the configured max", async () => {
+    const { backend, queries } = pagingBackend([]);
+    await get("?limit=1000", backend);
+    await get("?limit=1000", backend, { default: 15, max: 5 });
+    await get("", backend);
+    expect(queries.map((q) => q.limit)).toEqual([80, 5, 40]);
   });
 });

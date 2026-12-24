@@ -4982,7 +4982,7 @@ describe("__client/notifications", () => {
           JSON.stringify(
             announceActivity(
               "https://remote.example/activities/notif-announce",
-              "https://social.example/notes/own-id",
+              `${iris.id}/posts/own-id`,
             ),
           ),
         ),
@@ -5007,6 +5007,63 @@ describe("__client/notifications", () => {
             i.activity.id === "https://remote.example/activities/notif-follow",
         ),
       ).toBe(true);
+    });
+  });
+
+  it("lists a boost only when it is of the owner's own post", async () => {
+    const { username, iris, stub } = freshUser();
+    await runInDurableObject(stub, async (instance, state) => {
+      const site = "https://blog.example/posts/1";
+      state.storage.sql.exec(
+        `INSERT INTO outbox (id, json, published_at) VALUES (?, ?, ?)`,
+        `${iris.outbox}/site-post`,
+        JSON.stringify({
+          id: `${iris.outbox}/site-post`,
+          type: "Create",
+          actor: iris.id,
+          object: { id: site, type: "Article" },
+        }),
+        Date.now(),
+      );
+      const boosts: [string, unknown][] = [
+        ["own", `${iris.id}/posts/1`],
+        ["own-embedded", { id: `${iris.id}/posts/2`, type: "Note" }],
+        ["own-site-address", site],
+        ["strangers", "https://other.example/users/ann/statuses/1"],
+        ["look-alike", `${iris.id}2/posts/1`],
+      ];
+      for (const [name, object] of boosts) {
+        const res = await instance.fetch(
+          inboxRequest(
+            username,
+            JSON.stringify({
+              ...announceActivity(
+                `https://remote.example/activities/boost-${name}`,
+                "",
+              ),
+              object,
+            }),
+          ),
+        );
+        expect(res.status).toBe(202);
+      }
+      const list = async (kind: string) => {
+        const res = await instance.fetch(
+          clientRequest(username, `/__client/${kind}?limit=10`),
+        );
+        const body = (await res.json()) as {
+          items: { activity: { id: string } }[];
+        };
+        return body.items
+          .map((i) => i.activity.id.split("/boost-")[1])
+          .filter((name) => name !== undefined);
+      };
+      expect(await list("notifications")).toEqual([
+        "own-site-address",
+        "own-embedded",
+        "own",
+      ]);
+      expect(await list("timeline")).toEqual([]);
     });
   });
 
