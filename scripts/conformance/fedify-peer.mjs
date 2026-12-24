@@ -685,21 +685,28 @@ async function caseRsvp({ ctx, event, received, timeoutMs, log }) {
     throw new Error(`could not resolve an inbox for ${organizerId.href}`);
   }
 
-  for (const round of [1, 2]) {
-    // Run-scoped ids, same reasoning as caseFollow/caseActivities.
-    const runId = crypto.randomUUID();
-    const reply = {
+  // A new id per activity, same reasoning as caseFollow/caseActivities.
+  const send = async (name, Activity) => {
+    const activity = new Activity({
+      id: new URL(
+        `${ctx.getActorUri(IDENTIFIER).href}#${name.toLowerCase()}-${crypto.randomUUID()}`,
+      ),
       actor: ctx.getActorUri(IDENTIFIER),
       object: eventObject.id,
-    };
-    const join = new Join({
-      id: new URL(`${ctx.getActorUri(IDENTIFIER).href}#join-${runId}`),
-      ...reply,
     });
-    await ctx.sendActivity({ identifier: IDENTIFIER }, organizer, join, {
+    await ctx.sendActivity({ identifier: IDENTIFIER }, organizer, activity, {
       immediate: true,
     });
-    log(`sent Join ${join.id.href}`);
+    log(`sent ${name} ${activity.id.href}`);
+    return activity;
+  };
+
+  // Remove a reply that an earlier, stopped run left with the same --peer-url:
+  // the target sends no `Accept` to a participant it already accepted.
+  await send("Leave", Leave);
+
+  for (const round of [1, 2]) {
+    const join = await send("Join", Join);
 
     // Match the Accept to this Join: the Accept of the `follow` case is in
     // `received` too.
@@ -716,14 +723,7 @@ async function caseRsvp({ ctx, event, received, timeoutMs, log }) {
     }
     log(`received signed Accept ${activityId(accept.activity) ?? "(no id)"}`);
 
-    const leave = new Leave({
-      id: new URL(`${ctx.getActorUri(IDENTIFIER).href}#leave-${runId}`),
-      ...reply,
-    });
-    await ctx.sendActivity({ identifier: IDENTIFIER }, organizer, leave, {
-      immediate: true,
-    });
-    log(`sent Leave ${leave.id.href}`);
+    await send("Leave", Leave);
   }
 }
 
