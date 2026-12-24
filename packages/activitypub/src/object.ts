@@ -630,6 +630,24 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     // row out of the public outbox collection and the NodeInfo counts. NULL
     // (every pre-existing row) reads as public.
     this.#ensureColumn("outbox", "restricted", "INTEGER");
+    // Posts for named readers that an older version stored as public. Once.
+    if (this.#kvGet("namedReadersRestricted") === null) {
+      for (const { seq, json } of this.#sql
+        .exec<{ seq: number; json: string }>(
+          `SELECT seq, json FROM outbox WHERE COALESCE(restricted, 0) = 0`,
+        )
+        .toArray()) {
+        let activity: Record<string, JsonValue>;
+        try {
+          activity = JSON.parse(json) as Record<string, JsonValue>;
+        } catch {
+          continue;
+        }
+        if (!isForNamedReaders(activity)) continue;
+        this.#sql.exec(`UPDATE outbox SET restricted = 1 WHERE seq = ?`, seq);
+      }
+      this.#kvPut("namedReadersRestricted", "1");
+    }
     // Dereferencing an object by IRI (`#serveOutboxItem`) finds its `Create`,
     // `Update`s and `Delete` by the embedded object's id.
     this.#sql.exec(
@@ -1923,6 +1941,13 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     }
 
     const activity = this.#asOutboxActivity(input, config.iris);
+    if (CONTENT_TYPES.has(activity.type)) {
+      // Guessing the readers of a post could show it to everyone.
+      if (hasUnreadableAddressing(activity)) {
+        return text(400, "`to`, `cc`, `bto` and `bcc` must name actors by id");
+      }
+      this.#keepReaders(activity);
+    }
     const id = activity.id as string;
     const skipDelivery =
       request.headers.get(INTERNAL_HEADERS.skipDelivery) === "1";
@@ -2007,14 +2032,9 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     // individually; an activity addressed ONLY blindly is restricted — stored
     // out of the public outbox collection and never fanned out to followers.
     const blind = blindRecipients(activity, config.iris);
-    // A post that names its readers, but not the public, is for them alone.
-    const named = addressees(activity);
-    const isPrivatePost =
-      (activity.type === "Create" || activity.type === "Update") &&
-      named.size > 0 &&
-      !named.has(PUBLIC_AUDIENCE);
+    const isPrivate = isForNamedReaders(activity);
     const restricted =
-      isPrivatePost ||
+      isPrivate ||
       (blind.length > 0 && !isPubliclyAddressed(activity, config.iris));
     this.#sql.exec(
       `INSERT OR IGNORE INTO outbox (id, json, published_at, restricted) VALUES (?, ?, ?, ?)`,
@@ -2042,7 +2062,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       return json(201, activity as JsonValue, { location: id });
     }
 
-    if (isPrivatePost) {
+    if (isPrivate) {
       this.#deliverAddressed(activity);
       await this.#armAlarm();
       return json(201, activity as JsonValue, { location: id });
@@ -2905,7 +2925,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       activityId,
       JSON.stringify(activity),
       Date.parse(published),
-      addressees(activity).has(PUBLIC_AUDIENCE) ? 0 : 1,
+      isForEveryone(activity) ? 0 : 1,
     );
 
     // Quiet-insert mode (#451, backfill): store the row and stop — no
@@ -2919,15 +2939,42 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
   }
 
   /**
+   * An `Update` or `Delete` that names nobody goes to those who got the post,
+   * when that is private. Otherwise it would tell everyone about it.
+   */
+  #keepReaders(activity: Record<string, JsonValue>): void {
+    if (activity.type !== "Update" && activity.type !== "Delete") return;
+    const isAddressed = addressingSources(activity).some((source) =>
+      ADDRESSING.some((field) => audienceValues(source[field]).length > 0),
+    );
+    if (isAddressed) return;
+    const [row] = this.#sql
+      .exec<{ json: string }>(
+        `SELECT json FROM outbox
+           WHERE json_extract(json, '$.object.id') = ?
+             AND json_extract(json, '$.type') = 'Create' AND restricted = 1`,
+        objectId(activity.object) ?? "",
+      )
+      .toArray();
+    if (!row) return;
+    const post = JSON.parse(row.json) as Record<string, JsonValue>;
+    for (const field of ADDRESSING) {
+      if (post[field] !== undefined) activity[field] = post[field];
+    }
+  }
+
+  /**
    * Deliver an owner's activity to everyone it is addressed to: the followers
    * when it names them or the public, each account in `to`/`cc`, the blind
-   * recipients (#496), and a community `audience`.
+   * recipients (#496), and for a public one the community `audience`, which
+   * announces what it gets to all its members.
    */
   #deliverAddressed(
     activity: Record<string, JsonValue>,
-    audience?: string,
+    community?: string,
   ): void {
     const { iris } = this.#config!;
+    const audience = isForEveryone(activity) ? community : undefined;
     const toFollowers = isPubliclyAddressed(activity, iris);
     this.#deliverOwnerActivity(
       activity,
@@ -3073,7 +3120,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       id,
       JSON.stringify(activity),
       Date.parse(published),
-      addressees(post).has(PUBLIC_AUDIENCE) ? 0 : 1,
+      isForEveryone(post) ? 0 : 1,
     );
     this.#deliverAddressed(
       activity,
@@ -3162,12 +3209,15 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       };
     }
     // A bare object: wrap it in a Create addressed to the public + followers
-    // — unless it carries blind addressing and no visible addressing of its
-    // own, in which case defaulting to public would silently publish a
-    // restricted post (#496): the blind fields are hoisted onto the wrapper
-    // and the public defaults are withheld.
-    const blind = input.bto !== undefined || input.bcc !== undefined;
-    const addressing: Record<string, JsonValue> = blind
+    // — unless it has addressing of its own, visible or blind, in which case
+    // defaulting to public would silently publish a restricted post (#496):
+    // its fields are hoisted onto the wrapper and the public defaults are
+    // withheld.
+    const addressed = ADDRESSING.some((field) => {
+      const value = input[field];
+      return Array.isArray(value) ? value.length > 0 : value !== undefined;
+    });
+    const addressing: Record<string, JsonValue> = addressed
       ? {
           to: (input.to ?? []) as JsonValue,
           cc: (input.cc ?? []) as JsonValue,
@@ -6489,13 +6539,38 @@ function asArray(value: JsonValue | undefined): readonly JsonValue[] {
   return Array.isArray(value) ? value : [value];
 }
 
-/** Flatten an addressing field (`to`/`cc`/…) to the set of IRI strings it names. */
+/** The fields that say who gets an activity. `audience` names a community. */
+const ADDRESSING = ["to", "cc", "bto", "bcc"] as const;
+
+/** The activities that show a post, or tell about it. */
+const CONTENT_TYPES: ReadonlySet<unknown> = new Set([
+  "Create",
+  "Update",
+  "Delete",
+  "Announce",
+]);
+
+/**
+ * Flatten an addressing field (`to`/`cc`/…) to the IRIs it names, each a string
+ * or an object with an `id`. The short names that AP §5.6 allows for the Public
+ * collection become its IRI.
+ */
 function audienceValues(value: JsonValue | undefined): string[] {
-  if (typeof value === "string") return [value];
-  if (Array.isArray(value)) {
-    return value.filter((v): v is string => typeof v === "string");
-  }
-  return [];
+  return asArray(value).flatMap((entry) => {
+    const iri = objectId(entry);
+    if (!iri) return [];
+    return iri === "as:Public" || iri === "Public" ? [PUBLIC_AUDIENCE] : [iri];
+  });
+}
+
+/** Whether an addressing field has an entry that names nobody we can read. */
+function hasUnreadableAddressing(activity: Record<string, JsonValue>): boolean {
+  return addressingSources(activity).some((source) =>
+    ADDRESSING.some(
+      (field) =>
+        audienceValues(source[field]).length < asArray(source[field]).length,
+    ),
+  );
 }
 
 /**
@@ -6521,15 +6596,28 @@ function addressingSources(
 /** Everyone the visible addressing (`to`/`cc`) names, collections included. */
 function addressees(activity: Record<string, JsonValue>): Set<string> {
   return new Set(
-    addressingSources(activity)
-      .flatMap((source) => [
-        ...audienceValues(source.to),
-        ...audienceValues(source.cc),
-      ])
-      // The short names that AP §5.6 allows for the Public collection.
-      .map((iri) =>
-        iri === "as:Public" || iri === "Public" ? PUBLIC_AUDIENCE : iri,
-      ),
+    addressingSources(activity).flatMap((source) => [
+      ...audienceValues(source.to),
+      ...audienceValues(source.cc),
+    ]),
+  );
+}
+
+/** Whether the visible addressing names the Public collection. */
+function isForEveryone(activity: Record<string, JsonValue>): boolean {
+  return addressingSources(activity).some((source) =>
+    (["to", "cc", "audience"] as const).some((field) =>
+      audienceValues(source[field]).includes(PUBLIC_AUDIENCE),
+    ),
+  );
+}
+
+/** Whether a post, or news about one, names its readers but not the public. */
+function isForNamedReaders(activity: Record<string, JsonValue>): boolean {
+  return (
+    CONTENT_TYPES.has(activity.type) &&
+    addressees(activity).size > 0 &&
+    !isForEveryone(activity)
   );
 }
 

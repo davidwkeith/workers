@@ -6,6 +6,7 @@ import {
   createActivityPub,
   resolveConfig,
   type ActivityPubConfig,
+  type ActivityPubObject,
   type ActivityPubEnv,
 } from "../src/index.js";
 import { buildMastodonBackend } from "../src/mastodon-api.js";
@@ -79,6 +80,11 @@ export async function makeOwner(overrides: Partial<ActivityPubConfig> = {}) {
     backend,
     stub,
     actors: testEnv.ACTOR,
+    /** Run the constructor again, as after an upgrade. */
+    restart: () =>
+      runInDurableObject(stub, async (instance, state) => {
+        new (instance.constructor as typeof ActivityPubObject)(state, testEnv);
+      }),
     sql,
     follow: (actor = ALICE) => backend.setFollowing!(actor, true),
     unfollow: (actor = ALICE) => backend.setFollowing!(actor, false),
