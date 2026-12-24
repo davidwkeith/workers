@@ -398,6 +398,7 @@ export function createActivityPub(
   const reportsPath = `${actorPath}/reports`;
   const followersPath = pathOf(iris.followers);
   const followingPath = pathOf(iris.following);
+  const pendingFollowingPath = `${followingPath}/pending`;
   const sharedInboxPath = resolved.sharedInbox
     ? pathOf(resolved.sharedInbox)
     : undefined;
@@ -685,6 +686,29 @@ export function createActivityPub(
     // already applies to the owner's blocklist, including the 404-not-405
     // asymmetry on the wrong verb.
     if (path === followRequestsPath && method === "GET") {
+      if (!resolved.publishToken) {
+        emit(resolved, "warn", ActivityPubLogEvent.PublishRejected, {
+          reason: "disabled",
+        });
+        return text(404, "Not Found");
+      }
+      if (!(await authorizedPublish(request, resolved.publishToken))) {
+        emit(resolved, "warn", ActivityPubLogEvent.PublishRejected, {
+          reason: "unauthorized",
+        });
+        return text(401, "Unauthorized");
+      }
+      return forwardToDo(resolved, env, request.url, {
+        method,
+        extra: { [INTERNAL_HEADERS.publish]: "1" },
+      });
+    }
+
+    // --- Owner read of the follows that are not accepted (#646) -------------
+    // Which of the owner's follows wait, were not delivered or were rejected.
+    // Private, unlike `/following`: same gate and same 404-not-405 asymmetry
+    // as the owner reads above.
+    if (path === pendingFollowingPath && method === "GET") {
       if (!resolved.publishToken) {
         emit(resolved, "warn", ActivityPubLogEvent.PublishRejected, {
           reason: "disabled",
