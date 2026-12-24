@@ -268,6 +268,11 @@ owner change the display name, the bio and the profile fields from a client app
   tombstone is kept: a redelivery of the same `Like` id within the 7-day
   `seen` dedup window is dropped as a duplicate, but a reaction that arrives
   after its own `Undo`, or is redelivered after that window, is stored again.
+- Inbound **boosts**. An `Announce` is a `reblog` notification only when its
+  object is the owner's own post: an IRI under the actor's, or one that an
+  outbox row embeds. A followed account also delivers its boosts of other
+  people's posts. Those stay stored, and show on that account's profile when
+  the post is held, but they are not notifications.
 - Inbound **`Move`** (Mastodon account migration, the follower side). A
   `Move` is acted on only when its `actor` (already bound to the HTTP signer)
   equals its `object`, its `target` is a different, SSRF-safe IRI, and this
@@ -656,6 +661,34 @@ the composer, so a composer that only reads the catalog cannot mount it.
   [`@dwk/rdf`](rdf.md) — confirm the AS2 context is covered by its v1 JSON-LD
   subset ([open-questions.md](../open-questions.md) §4). See
   [conformance-and-testing.md](../conformance-and-testing.md).
+
+## Client search
+
+The search behind [`@dwk/mastodon-api`](./mastodon-api.md#search) has two parts.
+
+- **`__client/search`** (internal, SQL only, no fetch). Accounts come from
+  `following`, `followers` and `actor_cache`, ranked: named exactly, whole
+  username or name, start, any part; then followed first. Matching ignores case
+  and accents. Posts come from the newest 10,000 rows of the inbox and of the
+  outbox (of the author, with `account_id`), and at most the newest 500 that can
+  match are tested. The text a reader sees decides, not the markup; a word that
+  markup cuts in two is found only when it is also whole somewhere in the stored
+  post, as in the `href` of a shortened link. Only the last version of a post
+  shows, by the author that owns its id, and not one that the owner deleted. An
+  account's or a post's `url` counts as its address only on the origin of its
+  id, because the sender can write any. It returns followers-only and direct posts, so it is for the owner
+  alone.
+- **The lookup** runs in the front door, so a slow server does not hold the
+  Durable Object. It uses the resolver of [Remote
+  interactions](#remote-interactions-createremoteinteraction): `safeFetch`, `https:` only, and a
+  document counts only from the origin that owns its id. The document found goes
+  to `actor_cache` (`POST __client/actor`, internal), so the account opens with
+  its profile, and the alarm then reads its counts.
+
+A lookup happens only for a full handle or an `https:` address, and only when
+accounts are wanted. Ice Cubes searches `type=statuses` by itself for each link
+to a post that it shows, and the author of a post must not make this site send
+requests in that way.
 
 ## Mastodon-compatible client API (design)
 

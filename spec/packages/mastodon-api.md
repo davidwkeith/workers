@@ -48,7 +48,12 @@ spec records the implemented surface.
 `/api/v2/filters`, `/api/v1/lists`, `/api/v1/custom_emojis` (public),
 `/api/v1/announcements`, `/api/v1/follow_requests`, `/api/v1/conversations`,
 `/api/v1/favourites`, `/api/v1/bookmarks`, `/api/v1/preferences` (defaults
-object). Everything else under `/api/` (including `/api/v1/push/subscription`
+object), `/api/v1/trends/{tags,statuses,links}` (public, as in Mastodon), and
+`/api/v1/suggestions` and `/api/v2/suggestions`. The last five are what the
+Trending and Explore views ask for: Ice Cubes shows an error in place of the
+Trending timeline on a `404`, and loads nothing in Explore when one of its four
+requests fails. Trends rank what many accounts on one server share, so for a
+single owner the empty answer is the true one, not a missing feature. Everything else under `/api/` (including `/api/v1/push/subscription`
 — Web Push is a non-goal) answers `404` with Mastodon's error shape
 `{"error": "Record not found"}`.
 
@@ -213,12 +218,15 @@ two entry endpoints) rather than erroring.
 | --- | --- | --- |
 | `GET /api/v1/timelines/home` | account token | `MastodonBackend.timeline()` |
 | `GET /api/v1/notifications` | account token | `MastodonBackend.notifications()` |
+| `GET /api/v2/notifications` | account token | `MastodonBackend.notifications()`, as `GroupedNotificationsResults` (see below) |
 | `GET /api/v1/statuses/:id` | account token | `MastodonBackend.entry(id)` |
 | `GET /api/v1/statuses/:id/context` | account token | `MastodonBackend.context(id)`: the held posts above (at most 40) and below (at most 60) in the thread; what is not held is left out |
 | `GET /api/v1/accounts/:id` | bearer | owner (config) or reversibly-decoded remote id + `MastodonBackend.actorProfile()` (cached profile and counts) |
 | `GET /api/v1/accounts/:id/statuses` | account token | owner id → `MastodonBackend.ownStatuses()` (own outbox posts); remote ids → `MastodonBackend.accountStatuses()` (only the posts already held; nothing is fetched); undecodable ids → `404` |
 | `GET /api/v1/accounts/:id/{followers,following,featured_tags}` | bearer | valid-but-empty `[]` (follower/following IRIs are not exposed through the client API) |
-| `GET /api/v1/accounts/relationships` | account token | `MastodonBackend.relationships()` for each decodable `id[]` (at most 80); an **exact** route so the id is never misread by the dynamic `accounts/:id` pattern |
+| `GET /api/v2/search` | account token | `MastodonBackend.search()`; `404` without it (see [Search](#search)) |
+| `GET /api/v1/accounts/search` | account token | `MastodonBackend.search()`, accounts alone; `404` without it |
+| `GET /api/v1/accounts/relationships` | account token | `MastodonBackend.relationships()` for each decodable `id[]` (at most 80), and a row of `false` for the owner's own id, as in Mastodon; an **exact** route so the id is never misread by the dynamic `accounts/:id` pattern |
 
 The `accounts/:id*` additions come from the 2026-07-23 Ice Cubes client-QA
 run (`conformance/mastodon-client-qa.md`): the profile view hard-errors on
@@ -239,11 +247,50 @@ account's page leaves out a boost whose post is not held, and a group-relayed
 post until its origin confirmed it. On the group's own page, such a post is a
 boost by the group.
 
+`GET /api/v2/notifications` is there for the Metrics view of Ice Cubes, which
+asks for it whatever the server's version, and shows zeros on a `404`. Each
+notification is a group of one, with the `ungrouped-{id}` key that Mastodon uses
+for a notification it does not group. A larger group would have to count its
+members on every page, which the backend seam cannot do. `types[]`,
+`exclude_types[]` and `account_id` are applied; the route reads on through at
+most five backend pages to fill a filtered one. `limit` is 40 by default and 80
+at most. `most_recent_notification_id` is a JSON number, as Mastodon sends it
+(its documentation says string), with every digit of the snowflake. The other
+v2 notification routes (`policy`, `unread_count`, `:group_key`) are not there,
+so the `version` string MUST stay below `4.3`: from that version clients use
+them and the grouped list in place of the v1 one.
+
 List endpoints (`timelines/home`, `notifications`,
 `accounts/:id/statuses`) accept `limit`, `max_id`, `since_id`, `min_id`
 (opaque decimal snowflake strings) and
 answer an RFC 8288 `Link: rel="next"/"prev"` header built from the
 returned page's first/last ids, Mastodon's own pagination convention.
+
+### Search
+
+`GET /api/v2/search` answers `{accounts, statuses, hashtags}` from what this
+deployment knows. It is not a search of the network: a single-owner server has
+no index of it.
+
+- **Accounts:** the owner (first in the list), and what the backend finds among
+  the followed accounts, the followers and the cached profiles.
+- **One lookup:** with `resolve=true`, on the first page and without
+  `following`, a full handle (`@name@host`) or an `https:` address that names no
+  known account is looked up on its own server.
+- **Statuses:** the held posts, newest first, that contain every word, or the
+  one at an address. A post that is not held is not fetched.
+- **Hashtags:** always `[]`, because tags are not indexed. A `#tag` query finds
+  the held posts that contain it.
+- `type`, `limit` (20, at most 40), `offset` (only with `type`), `following` and
+  `account_id` apply. `min_id`, `max_id` and `exclude_unreviewed` do not.
+
+Both search routes MUST refuse an app-level token (`422`), which any app gets
+with no owner approval. A held post can be followers-only or direct, and a
+lookup sends a request to a server that the query names. Mastodon's own
+`/api/v2/search` is partly public; this one is not.
+
+Without `MastodonBackend.search` the routes answer `404`, not an empty result,
+which would say that nothing was found.
 
 ## The `MastodonBackend` seam, in practice
 
@@ -309,7 +356,8 @@ for the full cursor contract (`max_received_at`/`since_received_at`/
   post's own fallback link (usually `RE: <url>` in `content`) still shows.
 - **`Notification`**: `Like` → `favourite` (as is a Pleroma/Akkoma
   `EmojiReact`: Mastodon has no reaction notification type, so the emoji is
-  not shown), `Announce` → `reblog`, a
+  not shown), `Announce` of the owner's own post → `reblog` (the backend leaves
+  out a followed account's boost of someone else's post), a
   `Create` whose `inReplyTo` targets this instance → `mention` (with the
   full mapped `Status` attached); `Follow` (or its FEP-1b12 `Group`
   membership synonym `Join`) → `follow` — `@dwk/activitypub`'s `#onFollow`

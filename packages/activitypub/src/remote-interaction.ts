@@ -22,17 +22,20 @@
 
 import { hostFromUrl, type LogFields } from "@dwk/log";
 import type { BackendRelationship } from "@dwk/mastodon-api";
-import { readBodyCapped, safeFetch } from "@dwk/safe-fetch";
 
 import { objectId, type JsonValue } from "./as2.js";
 import { readRequestBodyCapped } from "./body.js";
 import { INTERNAL_HEADERS, type ResolvedConfig } from "./config.js";
-import { isHandleShaped, resolveHandleGuarded } from "./discovery.js";
 import { forwardedConfig } from "./handler.js";
 import { ActivityPubLogEvent } from "./log.js";
 import { buildMastodonBackend } from "./mastodon-api.js";
 import type { ActivityPubObject } from "./object.js";
-import { signGetRequest } from "./signature.js";
+import {
+  fetchObject,
+  isActorDocument,
+  resolveObject,
+  type ObjectDocument,
+} from "./remote-object.js";
 
 /** Options for {@link createRemoteInteraction}. */
 export interface RemoteInteractionOptions {
@@ -85,17 +88,7 @@ export function remoteInteractionLinks(
 
 /** Long enough to read the page and decide; short enough to bound a leak. */
 const FORM_TTL_SECONDS = 900;
-const FETCH_TIMEOUT_MS = 10_000;
-const MAX_DOCUMENT_BYTES = 1024 * 1024;
 const MAX_NAME_LENGTH = 100;
-
-const ACTOR_TYPES: ReadonlySet<unknown> = new Set([
-  "Person",
-  "Group",
-  "Service",
-  "Organization",
-  "Application",
-]);
 
 /** An account the owner can follow, as its own server describes it. */
 interface RemoteAccount {
@@ -338,37 +331,13 @@ export function createRemoteInteraction(
 
 // -- resolving `uri` ---------------------------------------------------------
 
-/**
- * Find out what `uri` is. It is a stranger's choice, so every request goes
- * through `safeFetch`, and an account counts only when the server that owns its
- * id is the one that described it.
- */
+/** Find out what `uri` is, as the server that owns it describes it. */
 async function resolveTarget(
   uri: string,
   config: ResolvedConfig,
 ): Promise<Target> {
-  // A Worker cannot fetch its own hostname, and there is nothing to ask.
-  const myHost = new URL(config.baseUrl).host;
-  let address: string | null = uri;
-  if (isHandleShaped(uri)) {
-    if (uri.toLowerCase().endsWith(`@${myHost}`)) return { kind: "self" };
-    address = await resolveHandleGuarded(
-      uri,
-      async (input, init) =>
-        (
-          await safeFetch(config.fetch, String(input), init ?? {}, {
-            allowedSchemes: ["https:"],
-            timeoutMs: FETCH_TIMEOUT_MS,
-          })
-        ).response,
-      config.userAgent,
-    );
-  }
-  if (address === null || !URL.canParse(address)) {
-    return { kind: "unreachable" };
-  }
-  if (new URL(address).host === myHost) return { kind: "self" };
-  const doc = await fetchObject(address, config);
+  const doc = await resolveObject(uri, config);
+  if (doc === "self") return { kind: "self" };
   if (!doc) return { kind: "unreachable" };
   const account = toAccount(doc);
   if (!account) return { kind: "object", id: doc.id };
@@ -384,91 +353,9 @@ async function resolveTarget(
   return { kind: "account", account };
 }
 
-type ObjectDocument = Record<string, unknown> & { readonly id: string };
-
-/**
- * Read the AS2 object at `url`. A web address (`https://host/@name`) answers
- * with an object whose `id` is another address, so that one is read too: only
- * the document at the id itself may say what the id is.
- *
- * The answer must also come from the id's own origin. Otherwise a redirect that
- * leads off that server (an open redirect) could make another server's document
- * count as its own.
- */
-async function fetchObject(
-  url: string,
-  config: ResolvedConfig,
-): Promise<ObjectDocument | null> {
-  const first = await fetchDocument(url, config);
-  if (!first) return null;
-  const { id } = first.doc;
-  if ((id === url || id === first.url) && isSameOrigin(id, first.url)) {
-    return first.doc;
-  }
-  const second = await fetchDocument(id, config);
-  return second && second.doc.id === id && isSameOrigin(id, second.url)
-    ? second.doc
-    : null;
-}
-
-function isSameOrigin(a: string, b: string): boolean {
-  return (
-    URL.canParse(a) &&
-    URL.canParse(b) &&
-    new URL(a).origin === new URL(b).origin
-  );
-}
-
-async function fetchDocument(
-  url: string,
-  config: ResolvedConfig,
-): Promise<{ doc: ObjectDocument; url: string } | null> {
-  try {
-    const { response, url: finalUrl } = await safeFetch(
-      config.fetch,
-      url,
-      {
-        headers: {
-          // Servers in Mastodon's authorized-fetch mode refuse an unsigned GET.
-          ...(config.privateKeyPem
-            ? await signGetRequest(url, {
-                keyId: config.iris.keyId,
-                privateKeyPem: config.privateKeyPem,
-              })
-            : {}),
-          accept: "application/activity+json",
-          "user-agent": config.userAgent,
-        },
-      },
-      { allowedSchemes: ["https:"], timeoutMs: FETCH_TIMEOUT_MS },
-    );
-    // Not `application/json`: a file that someone uploaded to the server must
-    // not pass for a document of the server's own.
-    const type = response.headers.get("content-type") ?? "";
-    if (
-      !response.ok ||
-      !/^application\/(?:activity|ld)\+json\s*(?:;|$)/i.test(type)
-    ) {
-      await response.body?.cancel();
-      return null;
-    }
-    const body = await readBodyCapped(response, MAX_DOCUMENT_BYTES);
-    const doc: unknown = body === null ? null : JSON.parse(body);
-    if (!doc || typeof doc !== "object" || Array.isArray(doc)) return null;
-    return typeof (doc as Record<string, unknown>).id === "string"
-      ? { doc: doc as ObjectDocument, url: finalUrl }
-      : null;
-  } catch {
-    return null;
-  }
-}
-
 /** The account in `doc`, or `null` when it is something else. */
 function toAccount(doc: ObjectDocument): RemoteAccount | null {
-  const types = Array.isArray(doc.type) ? doc.type : [doc.type];
-  if (!types.some((type) => ACTOR_TYPES.has(type))) return null;
-  // Without an inbox there is nowhere to send a follow.
-  if (typeof doc.inbox !== "string") return null;
+  if (!isActorDocument(doc)) return null;
   const { host, pathname } = new URL(doc.id);
   // The handle is built from the id's own host. A name that the document only
   // claims (`webfinger`, a full handle in `name`) could be someone else's.

@@ -172,6 +172,37 @@ export interface BackendStatusFilter {
   readonly onlyMedia?: boolean;
 }
 
+/** One search over what the backend knows. A list that is absent is not wanted. */
+export interface BackendSearchQuery {
+  /** As typed: words, a handle or a web address. Trimmed, never empty. */
+  readonly q: string;
+  readonly accounts?: {
+    /** Can be `0`: then only {@link statuses} matter. */
+    readonly limit: number;
+    readonly offset: number;
+    /** Only accounts that the owner follows. */
+    readonly following: boolean;
+    /**
+     * The backend may look an account up on its own server, when `q` is a full
+     * handle or a web address and names no account that is already known.
+     */
+    readonly resolve: boolean;
+  };
+  readonly statuses?: {
+    readonly limit: number;
+    readonly offset: number;
+    /** Only posts by this actor IRI, or by the `owner`. */
+    readonly author?: string;
+  };
+}
+
+export interface BackendSearchResults {
+  /** Best match first; only `actor` for one whose profile is not cached. */
+  readonly accounts: readonly BackendActorProfile[];
+  /** Newest first. */
+  readonly statuses: readonly BackendEntry[];
+}
+
 export interface BackendPage<T> {
   readonly entries: readonly T[];
 }
@@ -242,6 +273,11 @@ export interface MastodonBackend {
   relationships?(
     actors: readonly string[],
   ): Promise<readonly BackendRelationship[]>;
+  /**
+   * Known accounts and held posts that match. The route calls this for the
+   * owner alone. Optional: without it the search routes answer `404`.
+   */
+  search?(query: BackendSearchQuery): Promise<BackendSearchResults>;
   /** Newest-first page of notification entries. */
   notifications(query: BackendPageQuery): Promise<BackendPage<BackendEntry>>;
   /** Single stored entry by snowflake id. */

@@ -93,7 +93,8 @@ export async function handleGetAccount(
  * `GET /api/v1/accounts/relationships?id[]=…` — whether the owner follows each
  * account, and the reverse. Ice Cubes shows an endless spinner in place of the
  * follow button when an account it asked for is not in the answer. An id that
- * does not decode is left out, as Mastodon does.
+ * does not decode is left out, as Mastodon does. The owner's own id gets a row
+ * of `false`, also as in Mastodon: Ice Cubes shows no search result without one.
  */
 export async function handleRelationships(
   ctx: RouteContext,
@@ -120,9 +121,12 @@ export async function handleRelationships(
     actors.length > 0
       ? await relationships.call(ctx.config.backend, actors)
       : [];
-  return Response.json(
-    rows.map(({ actor, ...state }) => relationshipEntity(actor, state)),
-  );
+  return Response.json([
+    ...(ids.has(OWNER_ACCOUNT_ID)
+      ? [{ ...relationshipEntity("", {}), id: OWNER_ACCOUNT_ID }]
+      : []),
+    ...rows.map(({ actor, ...state }) => relationshipEntity(actor, state)),
+  ]);
 }
 
 /** Whether a boolean query param is set (`true` or `1`). */
