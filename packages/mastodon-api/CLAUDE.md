@@ -12,7 +12,7 @@ OAuth flow, instance documents, `verify_credentials`, markers, and a
 data-driven stub roster. Phase 2 (#349) adds timelines/notifications through
 the `MastodonBackend` seam, implemented by `@dwk/activitypub`'s
 `createActivitypubMastodonApi` adapter. With `config.allowWrites` enabled, the
-owner can also post statuses, follow and unfollow accounts, and manage pending
+owner can also post, reply and delete, follow and unfollow accounts, and manage pending
 follow requests (authorize/reject) — see "Key constraints" below.
 
 ## Spec
@@ -25,10 +25,10 @@ follow requests (authorize/reject) — see "Key constraints" below.
 - **Read-only by default; opt-in owner-scoped write surface.** With
   `config.allowWrites` absent/`false`, every write route answers `404` and
   the bearer-token exception stays strictly read-only. When enabled, a
-  `write`-scoped, owner-bound bearer may post statuses
-  (`POST /api/v1/statuses`), follow and unfollow
-  (`POST /api/v1/accounts/:id/follow`/`unfollow`) and manage pending follow requests
-  (`POST /api/v1/follow_requests/:id/authorize`/`reject`). See
+  `write`-scoped, owner-bound bearer may post, reply and delete
+  (`POST /api/v1/statuses`, `DELETE /api/v1/statuses/:id`), follow and
+  unfollow (`POST /api/v1/accounts/:id/follow`/`unfollow`) and manage pending
+  follow requests (`POST /api/v1/follow_requests/:id/authorize`/`reject`). See
   `spec/packages/mastodon-api.md` § Write surface.
 - **Opaque hashed bearer tokens.** 256-bit random, SHA-256-hashed at rest in
   D1, plain `Bearer` — the repo's documented exception to DPoP-everywhere.

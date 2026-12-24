@@ -1,0 +1,112 @@
+/**
+ * Turn the plain text that a Mastodon app sends into the HTML of an AS2 `Note`,
+ * and find the accounts and hashtags it names. Mastodon apps submit plain text
+ * and expect the server to do this.
+ *
+ * Pure: the caller resolves the handles ({@link mentionedHandles}) to actors.
+ */
+
+/** An account that a handle in the text stands for. */
+export interface Mention {
+  /** The actor IRI: who the post is addressed to. */
+  readonly actor: string;
+  /** Where a reader of the post goes: the profile page, or the actor IRI. */
+  readonly url: string;
+}
+
+/** Resolved mentions, keyed by the handle as {@link mentionedHandles} gives it. */
+export type Mentions = ReadonlyMap<string, Mention>;
+
+/**
+ * A web address, `@user@host`, or `#tag`. The address comes first, so that an
+ * `@` or `#` inside one is never read as a mention or a hashtag.
+ */
+const TOKEN =
+  /(?<url>https?:\/\/[^\s<>"]+)|(?<![\p{L}\p{N}_/=@])@(?<user>[a-z0-9_](?:[a-z0-9_.-]*[a-z0-9_])?)@(?<host>[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+)|(?<![\p{L}\p{N}_/&#])#(?<tag>[\p{N}_]*[\p{L}_][\p{L}\p{N}_]*)/giu;
+
+/** Escape the HTML metacharacters, also for a quoted attribute. */
+export function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+/** The handles in `text`, as `user@host` in lower case, each one once. */
+export function mentionedHandles(text: string): string[] {
+  const handles = [...text.matchAll(TOKEN)].flatMap(({ groups }) =>
+    groups?.user ? [`${groups.user}@${groups.host}`.toLowerCase()] : [],
+  );
+  return [...new Set(handles)];
+}
+
+/** The hashtags in `text`, without `#`, each one once. */
+export function hashtags(text: string): string[] {
+  const tags = new Map<string, string>();
+  for (const { groups } of text.matchAll(TOKEN)) {
+    const tag = groups?.tag;
+    if (tag && !tags.has(tag.toLowerCase())) tags.set(tag.toLowerCase(), tag);
+  }
+  return [...tags.values()];
+}
+
+/**
+ * The end of a web address in running text: without the punctuation that
+ * belongs to the sentence. A `)` stays when the address has its `(`.
+ */
+function trimUrl(raw: string): string {
+  let url = raw;
+  for (;;) {
+    const last = url.at(-1) ?? "";
+    const unmatched =
+      last === ")" && url.split("(").length < url.split(")").length;
+    if (!unmatched && !/[.,;:!?'*\]}]/.test(last)) return url;
+    url = url.slice(0, -1);
+  }
+}
+
+function lineToHtml(line: string, mentions: Mentions): string {
+  let html = "";
+  let end = 0;
+  for (const match of line.matchAll(TOKEN)) {
+    const { url, user, host } = match.groups ?? {};
+    let text = match[0];
+    let link: string | undefined;
+    if (url) {
+      text = trimUrl(url);
+      if (URL.canParse(text)) {
+        const address = escapeHtml(text);
+        link = `<a href="${address}" rel="nofollow noopener">${address}</a>`;
+      }
+    } else if (user) {
+      const mention = mentions.get(`${user}@${host}`.toLowerCase());
+      // The markup that Mastodon sends, which other servers look for.
+      link =
+        mention &&
+        `<span class="h-card"><a href="${escapeHtml(mention.url)}" class="u-url mention">@<span>${escapeHtml(user)}</span></a></span>`;
+    }
+    if (!link) continue;
+    html += escapeHtml(line.slice(end, match.index)) + link;
+    end = match.index + text.length;
+  }
+  return html + escapeHtml(line.slice(end));
+}
+
+/**
+ * The HTML for `text`: a blank line splits paragraphs, a single line break is a
+ * `<br>`, and web addresses and resolved mentions are links. A hashtag stays
+ * text, because this site has no page for it to link to.
+ */
+export function textToHtml(text: string, mentions: Mentions): string {
+  return text
+    .replace(/\r\n?/g, "\n")
+    .split(/\n{2,}/)
+    .map((paragraph) => {
+      const lines = paragraph
+        .split("\n")
+        .map((line) => lineToHtml(line, mentions));
+      return `<p>${lines.join("<br>")}</p>`;
+    })
+    .join("");
+}

@@ -172,6 +172,88 @@ describe("POST /api/v1/statuses", () => {
     expect(status.account.id).toBe("1");
   });
 
+  it("passes on the visibility, the reply target and the Idempotency-Key", async () => {
+    await resetDb();
+    const token = await tokenWithScopes("read write");
+    const backend = writeBackend();
+    const cfg = { ...testConfig, allowWrites: true, backend };
+    // The body that Ice Cubes sends, with nothing extra chosen.
+    const response = await api(cfg)(
+      new Request("https://owner.example/api/v1/statuses", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${token}`,
+          "content-type": "application/json",
+          "idempotency-key": "k1",
+        },
+        body: JSON.stringify({
+          status: "hi",
+          visibility: "private",
+          in_reply_to_id: 42,
+          spoiler_text: null,
+          media_ids: [],
+          poll: null,
+          language: "en",
+          quoted_status_id: null,
+        }),
+      }),
+    );
+    expect(response.status).toBe(200);
+    expect(backend.published).toEqual([
+      {
+        status: "hi",
+        visibility: "private",
+        inReplyToId: "42",
+        idempotencyKey: "k1",
+      },
+    ]);
+  });
+
+  it.each([
+    ["media_ids[]=1", "Media"],
+    ["poll[options][]=a&poll[options][]=b", "Polls"],
+    ["quoted_status_id=1", "Quote"],
+    ["scheduled_at=2027-01-01T00:00:00Z", "Scheduled"],
+    ["visibility=friends", "Visibility"],
+  ])("422s %s, and publishes nothing", async (field, message) => {
+    await resetDb();
+    const token = await tokenWithScopes("read write");
+    const backend = writeBackend();
+    const cfg = { ...testConfig, allowWrites: true, backend };
+    const response = await api(cfg)(post(token, `status=hi&${field}`));
+    expect(response.status).toBe(422);
+    expect(((await response.json()) as { error: string }).error).toContain(
+      message,
+    );
+    expect(backend.published).toEqual([]);
+  });
+
+  it("answers the backend's refusal", async () => {
+    await resetDb();
+    const token = await tokenWithScopes("read write");
+    const backend: MastodonBackend = {
+      ...writeBackend(),
+      publishStatus: async () => ({ refused: 404, message: "no such post" }),
+    };
+    const cfg = { ...testConfig, allowWrites: true, backend };
+    const response = await api(cfg)(post(token, "status=hi&in_reply_to_id=1"));
+    expect(response.status).toBe(404);
+    expect(await response.json()).toEqual({ error: "no such post" });
+  });
+
+  it("counts a web address as 23 characters and a mention without its server", async () => {
+    await resetDb();
+    const token = await tokenWithScopes("read write");
+    const cfg = { ...testConfig, allowWrites: true, backend: writeBackend() };
+    const send = async (status: string) =>
+      (await api(cfg)(post(token, `status=${encodeURIComponent(status)}`)))
+        .status;
+    const address = `https://a.example/${"y".repeat(400)}`;
+    const mention = "@bob@a-long-server-name.example";
+    expect(await send(`${address} ${mention} ${"x".repeat(471)}`)).toBe(200);
+    expect(await send(`${address} ${mention} ${"x".repeat(472)}`)).toBe(422);
+  });
+
   it("accepts a client_credentials (app-level) token only up to the account gate", async () => {
     await resetDb();
     // An app-level token has no account, so writes are 422 (account required)
@@ -193,5 +275,55 @@ describe("POST /api/v1/statuses", () => {
     const cfg = { ...testConfig, allowWrites: true, backend: writeBackend() };
     const response = await api(cfg)(post(token, "status=hi"));
     expect(response.status).toBe(422);
+  });
+});
+
+describe("DELETE /api/v1/statuses/:id", () => {
+  const remove = (token: string, id: string) =>
+    new Request(`https://owner.example/api/v1/statuses/${id}`, {
+      method: "DELETE",
+      headers: { authorization: `Bearer ${token}` },
+    });
+
+  /** A backend whose only post is `1`. */
+  function deleteBackend() {
+    const deleted: string[] = [];
+    const backend = writeBackend();
+    return {
+      ...backend,
+      deleted,
+      deleteStatus: async (id: string) => {
+        deleted.push(id);
+        const entry = await backend.publishStatus!({ status: "old" });
+        return id === "1" && !("refused" in entry) ? entry : null;
+      },
+    } satisfies MastodonBackend & { deleted: string[] };
+  }
+
+  it("deletes the owner's post and answers it", async () => {
+    await resetDb();
+    const token = await tokenWithScopes("read write:statuses");
+    const backend = deleteBackend();
+    const cfg = { ...testConfig, allowWrites: true, backend };
+    const response = await api(cfg)(remove(token, "1"));
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      content: "<p>old</p>",
+      account: { id: "1" },
+    });
+    expect((await api(cfg)(remove(token, "2"))).status).toBe(404);
+  });
+
+  it("refuses without writes enabled, a token or the write scope", async () => {
+    await resetDb();
+    const write = await tokenWithScopes("read write");
+    const read = await tokenWithScopes("read write:follows");
+    const backend = deleteBackend();
+    const on = { ...testConfig, allowWrites: true, backend };
+    const off = { ...testConfig, backend };
+    expect((await api(off)(remove(write, "1"))).status).toBe(404);
+    expect((await api(on)(remove("wrong", "1"))).status).toBe(401);
+    expect((await api(on)(remove(read, "1"))).status).toBe(403);
+    expect(backend.deleted).toEqual([]);
   });
 });

@@ -28,7 +28,7 @@ import {
 } from "./notifications.js";
 import { handleAuthorize, handleRevoke, handleToken } from "./oauth-flow.js";
 import { handleGetStatus, handleGetStatusContext } from "./statuses.js";
-import { handleCreateStatus } from "./statuses-write.js";
+import { handleCreateStatus, handleDeleteStatus } from "./statuses-write.js";
 import { stubRouteEntries } from "./stubs.js";
 import { handleHomeTimeline } from "./timelines.js";
 
@@ -75,6 +75,11 @@ const DYNAMIC_ROUTES: readonly [string, RegExp, DynamicRouteHandler][] = [
     "GET",
     /^\/api\/v1\/statuses\/([^/]+)$/,
     (ctx, id) => handleGetStatus(ctx, id),
+  ],
+  [
+    "DELETE",
+    /^\/api\/v1\/statuses\/([^/]+)$/,
+    (ctx, id) => handleDeleteStatus(ctx, id),
   ],
   [
     "GET",

@@ -16,6 +16,7 @@ import type {
   BackendActorProfile,
   BackendEntry,
   BackendRelationship,
+  Visibility,
 } from "./backend.js";
 import { sanitizeStatusHtml } from "./sanitize.js";
 
@@ -469,6 +470,75 @@ function createdAt(published: unknown, fallback: number): string {
   return new Date(Number.isNaN(time) ? fallback : time).toISOString();
 }
 
+const PUBLIC: ReadonlySet<string> = new Set([
+  "https://www.w3.org/ns/activitystreams#Public",
+  "as:Public",
+  "Public",
+]);
+
+/** The IRIs in an AS2 addressing field. */
+function iris(value: unknown): string[] {
+  return (Array.isArray(value) ? value : [value]).flatMap((item: unknown) => {
+    const iri =
+      item && typeof item === "object"
+        ? (item as Record<string, unknown>).id
+        : item;
+    return typeof iri === "string" ? [iri] : [];
+  });
+}
+
+/**
+ * Who can see a post, from its addressing. An app proposes the same audience
+ * for a reply, so a post that names no public must never read as `"public"`:
+ * the reply to a direct post would then go to everyone.
+ */
+function visibility(
+  activity: Record<string, unknown>,
+  object: Record<string, unknown>,
+): Visibility {
+  const to = [...iris(activity.to), ...iris(object.to)];
+  const cc = [...iris(activity.cc), ...iris(object.cc)];
+  if (to.some((iri) => PUBLIC.has(iri))) return "public";
+  if (cc.some((iri) => PUBLIC.has(iri))) return "unlisted";
+  // The name that most servers give the collection; the author's document is
+  // not at hand here.
+  return [...to, ...cc].some((iri) => /\/followers\/?$/.test(iri))
+    ? "private"
+    : "direct";
+}
+
+/**
+ * The accounts that a post mentions. An app puts them at the start of a reply,
+ * so that everyone in the thread gets it.
+ */
+function mentions(tag: unknown, baseUrl: string): Record<string, unknown>[] {
+  const seen = new Set<string>();
+  return (Array.isArray(tag) ? tag : [tag]).flatMap((item: unknown) => {
+    if (!item || typeof item !== "object") return [];
+    const { type, href, name } = item as Record<string, unknown>;
+    const url = type === "Mention" ? mediaUrl(href) : null;
+    if (typeof href !== "string" || !url || seen.has(href)) return [];
+    seen.add(href);
+    const { host } = new URL(url);
+    // `@user@host`, or only `@user` for an account on the post's own server.
+    const [, user = usernameFromIri(href), server = host] =
+      typeof name === "string"
+        ? (/^@?([^@\s]+)(?:@([^@\s]+))?$/.exec(name.trim()) ?? [])
+        : [];
+    // This deployment has one account, so an address here is the owner's.
+    return host === new URL(baseUrl).host
+      ? [{ id: OWNER_ACCOUNT_ID, username: user, acct: user, url }]
+      : [
+          {
+            id: encodeRemoteAccountId(href),
+            username: user,
+            acct: `${user}@${server}`,
+            url,
+          },
+        ];
+  });
+}
+
 /**
  * `Create`/`Announce` row → `Status`. A `relayed_by` row is wrapped as a
  * reblog attributed to the relaying group's account (FEP-1b12 provenance —
@@ -499,6 +569,7 @@ export function statusEntity(
       readonly inReplyTo?: unknown;
       readonly attachment?: unknown;
       readonly published?: unknown;
+      readonly tag?: unknown;
     };
   };
   const actorIri = typeof activity.actor === "string" ? activity.actor : "";
@@ -532,7 +603,10 @@ export function statusEntity(
     in_reply_to_account_id: inReplyToAccountId,
     sensitive,
     spoiler_text: summary,
-    visibility: "public",
+    visibility: visibility(
+      entry.activity,
+      object as Readonly<Record<string, unknown>>,
+    ),
     language: null,
     uri,
     url: uri,
@@ -548,7 +622,7 @@ export function statusEntity(
           ? remoteAccountEntity(actorIri, entry.actorProfiles?.[actorIri])
           : remoteAccountEntity(opts.baseUrl),
     media_attachments: mediaAttachments(object.attachment),
-    mentions: [],
+    mentions: mentions(object.tag, opts.baseUrl),
     tags: [],
     emojis: [],
     card: null,

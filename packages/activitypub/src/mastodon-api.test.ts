@@ -1503,6 +1503,7 @@ describe("buildMastodonBackend", () => {
       spoilerText: "cw <x> & y",
       sensitive: true,
     });
+    if ("refused" in entry) throw new Error(entry.message);
     const object = (entry.activity as { object: Record<string, unknown> })
       .object;
     // The federated Note carries escaped HTML in content and summary alike, so

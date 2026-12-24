@@ -60,6 +60,22 @@ large media; bodies **MUST** stream and **MUST NOT** be buffered in the DO.
   original human-facing page — e.g. the POSSE permalink a Micropub entry was
   syndicated from — emitted as the object's AS2 `url` so fediverse clients'
   "open original" links back to it.
+- A shaped `PostInput` may carry **`visibility`** and **`mentions`** (at most
+  32 `{ actor, name }`, each emitted as a `Mention` tag and addressed).
+  `visibility` alone decides whether the post names the Public collection and
+  `followers`: `public`, `unlisted` (Public in `cc`), `private` (`followers`
+  only) or `direct` (the mentioned accounts only). So a post for a few accounts
+  can never fall back to the public default.
+- **A shaped post goes to everyone it is addressed to**: the followers when it
+  names them or the public, and each account in `to`/`cc`. One that does not
+  name the Public collection is never served in public, not at its own address
+  and not in the outbox collection; it reaches its readers by delivery alone.
+- **The Mastodon client API posts and deletes** over the internal
+  `__client/publish` and `__client/delete` routes. `client_post` keeps the key
+  of each request for a short time, checked together with the insert, so that a
+  repeat answers the first post. A delete publishes a `Delete` with a
+  `Tombstone` to the addressees of the post, drops the deliveries of the post
+  that still wait, and hides the post from every client read.
 - When the owner sets them, the actor document federates the Mastodon 4.6
   **profile-preference flags** `showFeatured` / `showMedia` /
   `showRepliesInMedia` (toot namespace), advertising which profile tabs are

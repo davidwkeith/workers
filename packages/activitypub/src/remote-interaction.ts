@@ -27,7 +27,7 @@ import { readBodyCapped, safeFetch } from "@dwk/safe-fetch";
 import { objectId, type JsonValue } from "./as2.js";
 import { readRequestBodyCapped } from "./body.js";
 import type { ResolvedConfig } from "./config.js";
-import { isHandleShaped, resolveHandleGuarded } from "./discovery.js";
+import { isHandleShaped, lookupHandle } from "./discovery.js";
 import { ActivityPubLogEvent } from "./log.js";
 import { buildMastodonBackend, publishOnce } from "./mastodon-api.js";
 import type { ActivityPubObject } from "./object.js";
@@ -344,17 +344,7 @@ async function resolveTarget(
   let address: string | null = uri;
   if (isHandleShaped(uri)) {
     if (uri.toLowerCase().endsWith(`@${myHost}`)) return { kind: "self" };
-    address = await resolveHandleGuarded(
-      uri,
-      async (input, init) =>
-        (
-          await safeFetch(config.fetch, String(input), init ?? {}, {
-            allowedSchemes: ["https:"],
-            timeoutMs: FETCH_TIMEOUT_MS,
-          })
-        ).response,
-      config.userAgent,
-    );
+    address = await lookupHandle(uri, config);
   }
   if (address === null || !URL.canParse(address)) {
     return { kind: "unreachable" };

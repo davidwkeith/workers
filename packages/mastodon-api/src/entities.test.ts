@@ -670,6 +670,82 @@ describe("remote account id round trip", () => {
   });
 });
 
+describe("statusEntity visibility and mentions", () => {
+  const PUBLIC = "https://www.w3.org/ns/activitystreams#Public";
+  const followers = "https://remote.example/users/alice/followers";
+  const status = (object: Record<string, unknown>) =>
+    statusEntity(
+      {
+        id: encodeSnowflake(1_753_000_000_020, 1),
+        receivedAt: 1_753_000_000_020,
+        objectType: "Note",
+        relayedBy: null,
+        activity: {
+          id: "https://remote.example/activities/v1",
+          type: "Create",
+          actor: "https://remote.example/users/alice",
+          object: { id: "https://remote.example/o/1", type: "Note", ...object },
+        },
+      },
+      { baseUrl: "https://owner.example" },
+    );
+
+  it.each([
+    ["public", { to: [PUBLIC], cc: [followers] }],
+    ["public", { to: "as:Public" }],
+    ["unlisted", { to: [followers], cc: [PUBLIC] }],
+    ["private", { to: followers }],
+    ["direct", { to: ["https://owner.example/users/owner"] }],
+    ["direct", {}],
+    ["direct", { to: 5, cc: { id: null } }],
+  ])("answers %s for %j", (visibility, addressing) => {
+    expect(status(addressing).visibility).toBe(visibility);
+  });
+
+  it("lists the accounts that a post mentions, each one once", () => {
+    const { mentions } = status({
+      tag: [
+        { type: "Hashtag", href: "https://remote.example/t/x", name: "#x" },
+        {
+          type: "Mention",
+          href: "https://a.example/users/bob",
+          name: "@bob@a.example",
+        },
+        { type: "Mention", href: "https://a.example/users/bob" },
+        { type: "Mention", href: "https://a.example/users/eve", name: "@eve" },
+        {
+          type: "Mention",
+          href: "https://owner.example/users/owner",
+          name: "@owner@owner.example",
+        },
+        { type: "Mention", href: "javascript:alert(1)", name: "@x@y.example" },
+        { type: "Mention", href: 5 },
+        null,
+      ],
+    });
+    expect(mentions).toEqual([
+      {
+        id: encodeRemoteAccountId("https://a.example/users/bob"),
+        username: "bob",
+        acct: "bob@a.example",
+        url: "https://a.example/users/bob",
+      },
+      {
+        id: encodeRemoteAccountId("https://a.example/users/eve"),
+        username: "eve",
+        acct: "eve@a.example",
+        url: "https://a.example/users/eve",
+      },
+      {
+        id: "1",
+        username: "owner",
+        acct: "owner",
+        url: "https://owner.example/users/owner",
+      },
+    ]);
+  });
+});
+
 describe("statusEntity quotes", () => {
   const baseUrl = "https://owner.example";
   const base: BackendEntry = {

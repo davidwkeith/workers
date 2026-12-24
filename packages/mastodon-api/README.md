@@ -65,7 +65,9 @@ accepted by no other package, and RFC 7009 revocation is the lifecycle. See
 With `allowWrites: true` in the config, an app that the owner approved with the
 `write` scope can also:
 
-- post a status: `POST /api/v1/statuses`
+- post, and reply to a post: `POST /api/v1/statuses` (text only; a request with
+  media, a poll or a quote is refused)
+- delete a post: `DELETE /api/v1/statuses/:id`
 - follow and unfollow: `POST /api/v1/accounts/:id/follow` and `/unfollow`
 - answer follow requests: `POST /api/v1/follow_requests/:id/authorize` and
   `/reject`

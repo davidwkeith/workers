@@ -146,6 +146,21 @@ export interface BackendPublishInput {
   readonly spoilerText?: string;
   /** Mark the status sensitive (`as:sensitive`). */
   readonly sensitive?: boolean;
+  /** Who can see the status. Defaults to `"public"`. */
+  readonly visibility?: Visibility;
+  /** The snowflake id of the status this one replies to. */
+  readonly inReplyToId?: string;
+  /** The app's `Idempotency-Key`: a repeat of it MUST NOT post again. */
+  readonly idempotencyKey?: string;
+}
+
+/** Mastodon's `Status.visibility`. */
+export type Visibility = "public" | "unlisted" | "private" | "direct";
+
+/** Why the backend did not do what the app asked, for the app to show. */
+export interface BackendRefusal {
+  readonly refused: 404 | 422;
+  readonly message: string;
 }
 
 /** A pending follow request (#473) — a `followers` row awaiting the owner's `Accept`. */
@@ -214,12 +229,21 @@ export interface MastodonBackend {
   /** Cached remote actor profile, or null when it has not resolved yet. */
   actorProfile?(actor: string): Promise<BackendActorProfile | null>;
   /**
-   * Publish an owner status and return the stored entry (source-1). Optional:
+   * Publish an owner status and return the stored entry (source-1). The same
+   * status sent twice at the same time MUST be published once. Optional:
    * a backend without it leaves the write route unsupported even where the
    * deployment opted into writes. The owner bearer + `write` scope are
    * enforced by the route before this is called.
    */
-  publishStatus?(input: BackendPublishInput): Promise<BackendEntry>;
+  publishStatus?(
+    input: BackendPublishInput,
+  ): Promise<BackendEntry | BackendRefusal>;
+  /**
+   * Delete one of the owner's own statuses, here and on the servers that got
+   * it, and return it as it was. `null` for any other id. Optional and
+   * `allowWrites`-gated like {@link publishStatus}.
+   */
+  deleteStatus?(id: string): Promise<BackendEntry | null>;
   /**
    * Pending follow requests, oldest first (#473). Optional: absent backend ⇒
    * `GET /api/v1/follow_requests` answers `200 []`, matching every other

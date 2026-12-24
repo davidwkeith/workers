@@ -40,6 +40,8 @@ export type {
   BackendRelationship,
   BackendStatusFilter,
   BackendPublishInput,
+  BackendRefusal,
+  Visibility,
 } from "./backend.js";
 export { mastodonError } from "./errors.js";
 export {
