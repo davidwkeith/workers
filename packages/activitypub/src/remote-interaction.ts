@@ -505,6 +505,11 @@ async function verifyFollow(
  * Runs on the page that waits for an answer. Most servers answer in a second or
  * two, but a person can take days, so each wait is longer than the one before.
  * A page that nobody looks at does not ask.
+ *
+ * It changes the text and does not reload: a reload reads the account from the
+ * other server again, and that can fail. "No longer waits" is all that the
+ * state says when the follow is gone: refused, given up, or sent to the new
+ * address of an account that moved.
  */
 const WAIT_FOR_ANSWER = `
 const answer = document.getElementById("answer");
@@ -524,17 +529,15 @@ for (let wait = 1000; ; wait = Math.min(wait * 1.5, 3600000)) {
   } catch {
     continue;
   }
-  if (state.following) {
-    location.reload();
-    break;
-  }
-  if (state.requested === false) {
-    document.title = "The follow was not accepted";
-    document.querySelector("h1").textContent = document.title;
-    answer.textContent = answer.dataset.host +
-      " probably refused it, or did not answer. Reload this page to try again.";
-    break;
-  }
+  if (state.following !== true && state.requested !== false) continue;
+  document.title = state.following
+    ? "You follow this account"
+    : "The follow no longer waits";
+  document.querySelector("h1").textContent = document.title;
+  answer.textContent = answer.dataset.host + (state.following
+    ? " accepted your follow."
+    : " may have refused it, or did not answer. Reload this page to see the state now.");
+  break;
 }
 `;
 

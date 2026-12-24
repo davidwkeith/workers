@@ -238,6 +238,107 @@ describe("following an account from another site", () => {
     expect(requests).toEqual([]);
   });
 
+  describe("the script of the page that waits", () => {
+    const waiting = { following: false, requested: true };
+
+    /** Run it on a stand-in for the page, with these answers to its checks. */
+    const run = async (
+      replies: (object | "offline" | "error" | "sign-in page")[],
+      hidden = false,
+    ) => {
+      const page = makePage();
+      await page.post(await page.form());
+      const { html } = await page.get(WEB);
+      const script = /<script[^>]*>([^]*)<\/script>/.exec(html)![1]!;
+      const heading = { textContent: "Follow request sent" };
+      const answer = {
+        textContent: "It now waits",
+        dataset: { account: BOB, host: "friend.example" },
+      };
+      const document = {
+        title: "Follow request sent",
+        hidden,
+        getElementById: () => answer,
+        querySelector: () => heading,
+        addEventListener: vi.fn((_type: string, shown: () => void) => {
+          expect(asked).toEqual([]);
+          document.hidden = false;
+          shown();
+        }),
+      };
+      const waits: number[] = [];
+      const asked: string[] = [];
+      await (new Function(
+        "document",
+        "location",
+        "setTimeout",
+        "fetch",
+        `return (async () => {${script}})();`,
+      )(
+        document,
+        { href: `${PAGE}?uri=${encodeURIComponent(WEB)}` },
+        (done: () => void, ms: number) => {
+          waits.push(ms);
+          // Not in `fetch`: the script goes on after an error there.
+          if (waits.length > 10) throw new Error("the script does not end");
+          done();
+        },
+        async (url: URL) => {
+          asked.push(url.href);
+          const reply = replies.shift() ?? "offline";
+          if (reply === "offline") throw new TypeError("offline");
+          if (reply === "error") return new Response("", { status: 500 });
+          if (reply === "sign-in page") return new Response("<!doctype html>");
+          return Response.json(reply);
+        },
+      ) as Promise<void>);
+      expect(replies).toEqual([]);
+      return { document, heading, answer, waits, asked };
+    };
+
+    it("shows that the follow was accepted", async () => {
+      const { document, heading, answer, waits, asked } = await run([
+        waiting,
+        waiting,
+        { following: true, requested: false },
+      ]);
+      expect(document.title).toBe("You follow this account");
+      expect(heading.textContent).toBe(document.title);
+      expect(answer.textContent).toBe("friend.example accepted your follow.");
+      expect(waits).toEqual([1000, 1500, 2250]);
+      expect(new URL(asked[0]!).searchParams.get("check")).toBe(BOB);
+      expect(new URL(asked[0]!).searchParams.get("uri")).toBe(WEB);
+    });
+
+    it("shows that the follow is gone, and does not claim why", async () => {
+      const { document, heading, answer } = await run([
+        { following: false, requested: false },
+      ]);
+      expect(document.title).toBe("The follow no longer waits");
+      expect(heading.textContent).toBe(document.title);
+      expect(answer.textContent).toContain("may have refused it");
+    });
+
+    it("goes on after a check that failed", async () => {
+      const { document } = await run([
+        "offline",
+        "error",
+        "sign-in page",
+        { following: true, requested: false },
+      ]);
+      expect(document.title).toBe("You follow this account");
+    });
+
+    it("does not ask while the page is hidden", async () => {
+      const { document } = await run(
+        [{ following: true, requested: false }],
+        true,
+      );
+      expect(document.addEventListener).toHaveBeenCalledOnce();
+      expect(document.title).toBe("You follow this account");
+    });
+  });
+
   it("runs no script on a page that waits for nothing", async () => {
     const { html, response } = await makePage().get(WEB);
     expect(html).not.toContain("<script");
