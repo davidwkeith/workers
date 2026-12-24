@@ -205,6 +205,58 @@ describe("following an account from another site", () => {
     expect(after.html).not.toContain("<form");
   });
 
+  it("lets the page that waits see the answer, without the other server", async () => {
+    const page = makePage();
+    const check = async () => {
+      const response = await page.handler(
+        new Request(
+          `${PAGE}?uri=${encodeURIComponent(WEB)}&check=${encodeURIComponent(BOB)}`,
+        ),
+      );
+      expect(response.headers.get("cache-control")).toBe("no-store");
+      return response.json();
+    };
+    await page.post(await page.form());
+    const { html, response } = await page.get(WEB);
+    expect(html).toContain(`data-account="${BOB}"`);
+    const nonce = /<script type="module" nonce="([^"]+)">/.exec(html)?.[1];
+    expect(nonce).toBeTruthy();
+    expect(response.headers.get("content-security-policy")).toContain(
+      `script-src 'nonce-${nonce}'; connect-src 'self'`,
+    );
+
+    requests = [];
+    expect(await check()).toEqual({ following: false, requested: true });
+    await page.sql((db) =>
+      db.exec(`UPDATE following SET state = 'accepted' WHERE actor = ?`, BOB),
+    );
+    expect(await check()).toEqual({ following: true, requested: false });
+    await page.sql((db) =>
+      db.exec(`DELETE FROM following WHERE actor = ?`, BOB),
+    );
+    expect(await check()).toEqual({ following: false, requested: false });
+    expect(requests).toEqual([]);
+  });
+
+  it("runs no script on a page that waits for nothing", async () => {
+    const { html, response } = await makePage().get(WEB);
+    expect(html).not.toContain("<script");
+    expect(response.headers.get("content-security-policy")).not.toContain(
+      "script-src",
+    );
+  });
+
+  it("tells only the owner the state of a follow", async () => {
+    const page = makePage({
+      authenticateOwner: async () => new Response("sign in", { status: 401 }),
+    });
+    const response = await page.handler(
+      new Request(`${PAGE}?check=${encodeURIComponent(BOB)}`),
+    );
+    expect(response.status).toBe(401);
+    expect(await response.text()).toBe("sign in");
+  });
+
   it("sends one Follow when the form is sent twice", async () => {
     const page = makePage();
     const form = await page.form();

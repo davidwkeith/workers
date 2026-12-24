@@ -16,6 +16,9 @@
  * - **A `GET` never follows.** It shows who would be followed; the follow needs
  *   the owner's press, whose form carries a token bound to that one account.
  *
+ * While a follow waits for its answer, the page asks this site (never the other
+ * server) for the state, and shows the answer when it comes.
+ *
  * @see spec/packages/activitypub.md § Remote interactions
  * @see https://w3id.org/fep/3b86
  */
@@ -248,9 +251,11 @@ export function createRemoteInteraction(
       return page(
         200,
         "Follow request sent",
-        `${about}\n<p>It now waits for an answer from ${escapeHtml(new URL(account.id).host)}.${
+        `${about}\n<p id="answer" role="status" data-account="${escapeHtml(account.id)}" data-host="${escapeHtml(new URL(account.id).host)}">It now waits for an answer from ${escapeHtml(new URL(account.id).host)}.${
           account.approvesFollowers ? " A person must approve it." : ""
-        }</p>`,
+        }</p>
+<noscript><p>Reload this page to see the answer.</p></noscript>`,
+        WAIT_FOR_ANSWER,
       );
     }
     const token = await signFollow(signingKey, me, account.id);
@@ -267,6 +272,27 @@ export function createRemoteInteraction(
 <input type="hidden" name="token" value="${escapeHtml(token)}">
 <button>Follow</button> as ${escapeHtml(myHandle)}
 </form>`,
+    );
+  };
+
+  /**
+   * `?check=<account id>`: the state of one follow, for the script of the page
+   * that waits for the answer. Read from this site only, so a page that stays
+   * open sends nothing to the other server.
+   */
+  const check = async (id: string): Promise<Response> => {
+    const state = (await relationships([id]))?.[0];
+    return Response.json(
+      state
+        ? { following: state.following, requested: state.requested }
+        : { error: "unavailable" },
+      {
+        status: state ? 200 : 500,
+        headers: {
+          "cache-control": "no-store",
+          "x-content-type-options": "nosniff",
+        },
+      },
     );
   };
 
@@ -325,7 +351,9 @@ export function createRemoteInteraction(
         : page(403, "Not authorized", "<p>Only the owner can use this.</p>");
     }
     const url = new URL(request.url);
-    return method === "GET" ? show(url) : submit(request, url);
+    if (method === "POST") return submit(request, url);
+    const checked = url.searchParams.get("check");
+    return checked ? check(checked) : show(url);
   };
 }
 
@@ -473,6 +501,43 @@ async function verifyFollow(
 
 // -- HTML --------------------------------------------------------------------
 
+/**
+ * Runs on the page that waits for an answer. Most servers answer in a second or
+ * two, but a person can take days, so each wait is longer than the one before.
+ * A page that nobody looks at does not ask.
+ */
+const WAIT_FOR_ANSWER = `
+const answer = document.getElementById("answer");
+const url = new URL(location.href);
+url.searchParams.set("check", answer.dataset.account);
+for (let wait = 1000; ; wait = Math.min(wait * 1.5, 3600000)) {
+  await new Promise((done) => setTimeout(done, wait));
+  while (document.hidden) {
+    await new Promise((done) =>
+      document.addEventListener("visibilitychange", done, { once: true }));
+  }
+  let state;
+  try {
+    const response = await fetch(url);
+    if (!response.ok) continue;
+    state = await response.json();
+  } catch {
+    continue;
+  }
+  if (state.following) {
+    location.reload();
+    break;
+  }
+  if (state.requested === false) {
+    document.title = "The follow was not accepted";
+    document.querySelector("h1").textContent = document.title;
+    answer.textContent = answer.dataset.host +
+      " probably refused it, or did not answer. Reload this page to try again.";
+    break;
+  }
+}
+`;
+
 function escapeHtml(value: string): string {
   return value
     .replaceAll("&", "&amp;")
@@ -492,14 +557,21 @@ function link(address: string): string {
   return `<a href="${href}">${href}</a>`;
 }
 
-function page(status: number, title: string, body: string): Response {
+function page(
+  status: number,
+  title: string,
+  body: string,
+  /** A fixed script of ours. Without one, the page runs no script at all. */
+  script?: string,
+): Response {
+  const nonce = crypto.randomUUID();
   return new Response(
     `<!doctype html>
 <html lang="en">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="light dark"><title>${title}</title></head>
 <body>
 <h1>${title}</h1>
-${body}
+${body}${script ? `\n<script type="module" nonce="${nonce}">${script}</script>` : ""}
 </body>
 </html>
 `,
@@ -508,8 +580,9 @@ ${body}
       headers: {
         "content-type": "text/html; charset=utf-8",
         "cache-control": "no-store",
-        "content-security-policy":
-          "default-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+        "content-security-policy": `default-src 'none'; ${
+          script ? `script-src 'nonce-${nonce}'; connect-src 'self'; ` : ""
+        }form-action 'self'; frame-ancestors 'none'; base-uri 'none'`,
         "x-content-type-options": "nosniff",
         // Not `no-referrer`: browsers then send `Origin: null` with the form,
         // which `isCrossSite` refuses.

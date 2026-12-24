@@ -169,6 +169,8 @@ remoteInteractionLinks("https://example.com/authorize_interaction");
 `authenticateOwner` runs on every request, before anything is fetched. The
 address in `uri` comes from a stranger, so never answer `true` for a visitor.
 
+After a follow, the page updates itself when the other server answers.
+
 The page can only follow accounts. For a post, it says that reply, like and
 boost are not possible there yet.
 
