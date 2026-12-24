@@ -60,16 +60,16 @@ export async function authenticateBearer(
   return record && !record.revoked ? record : null;
 }
 
+/** A scope that a route can require. `profile` opens only `verify_credentials`. */
+export type Scope = "profile" | `${"read" | "write"}${"" | `:${string}`}`;
+
 /**
  * Whether a granted token scope string satisfies a required Mastodon scope.
  * A granted broad scope (`write`) covers its granular children
  * (`write:statuses`), matching Mastodon's hierarchy — but not the reverse
  * (`write:statuses` does not grant `write`, nor does `read` grant `write`).
  */
-export function tokenHasScope(
-  granted: string,
-  required: `${"read" | "write"}${"" | `:${string}`}`,
-): boolean {
+export function tokenHasScope(granted: string, required: Scope): boolean {
   const [requiredTop, resource] = required.split(":");
   return granted
     .split(/\s+/)

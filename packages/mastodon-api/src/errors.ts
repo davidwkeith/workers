@@ -25,9 +25,9 @@ export function accountRequired(): Response {
   return mastodonError(422, "This method requires an authenticated user.");
 }
 
-/** `403` — the token's granted scopes do not cover this write. */
+/** `403` — the token's granted scopes do not cover this route (Mastodon's wording). */
 export function insufficientScope(): Response {
-  return mastodonError(403, "This action is outside the authorized scopes.");
+  return mastodonError(403, "This action is outside the authorized scopes");
 }
 
 /** `422` — a syntactically valid request that fails validation. */

@@ -8,19 +8,14 @@
  * @see spec/packages/mastodon-api.md § Write surface
  */
 
-import { authenticateBearer } from "./auth.js";
+import { refuseUnlessOwner } from "./authorize.js";
 import type { BackendInteraction } from "./backend.js";
 import {
   credentialAccountEntity,
   entryNeedsOwnerAccount,
   statusEntity,
 } from "./entities.js";
-import {
-  accountRequired,
-  invalidToken,
-  recordNotFound,
-  unprocessable,
-} from "./errors.js";
+import { recordNotFound, unprocessable } from "./errors.js";
 import type { RouteContext } from "./handler.js";
 import { buildLinkHeader, pageQuery } from "./pagination.js";
 import {
@@ -29,7 +24,6 @@ import {
   refuseWrite,
   VISIBILITIES,
 } from "./statuses-write.js";
-import { createMastodonStore } from "./store.js";
 
 const SCOPES = {
   favourite: "write:favourites",
@@ -72,14 +66,10 @@ export async function handleSetInteraction(
 /** `GET /api/v1/favourites` and `/bookmarks`. */
 export async function handleInteractedWith(
   ctx: RouteContext,
-  kind: BackendInteraction,
+  kind: Exclude<BackendInteraction, "reblog">,
 ): Promise<Response> {
-  const token = await authenticateBearer(
-    ctx.request,
-    createMastodonStore(ctx.env),
-  );
-  if (!token) return invalidToken();
-  if (token.accountId === null) return accountRequired();
+  const refusal = await refuseUnlessOwner(ctx, `read:${kind}s`);
+  if (refusal) return refusal;
   const { backend } = ctx.config;
   if (!backend?.interactedWith) return Response.json([]);
 

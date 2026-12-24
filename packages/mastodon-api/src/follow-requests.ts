@@ -11,6 +11,7 @@
  */
 
 import { authenticateBearer, tokenHasScope } from "./auth.js";
+import { refuseUnlessOwner } from "./authorize.js";
 import {
   decodeRemoteAccountId,
   relationshipEntity,
@@ -29,12 +30,8 @@ import { createMastodonStore } from "./store.js";
 export async function handleFollowRequests(
   ctx: RouteContext,
 ): Promise<Response> {
-  const token = await authenticateBearer(
-    ctx.request,
-    createMastodonStore(ctx.env),
-  );
-  if (!token) return invalidToken();
-  if (token.accountId === null) return accountRequired();
+  const refusal = await refuseUnlessOwner(ctx, "read:follows");
+  if (refusal) return refusal;
   if (!ctx.config.backend?.followRequests) return Response.json([]);
 
   const rows = await ctx.config.backend.followRequests();

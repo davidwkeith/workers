@@ -8,7 +8,7 @@
  * query names, so an app-level token, which any app can get, reaches neither.
  */
 
-import { authenticateBearer } from "./auth.js";
+import { refuseUnlessOwner } from "./authorize.js";
 import type { BackendSearchQuery } from "./backend.js";
 import { OWNER_ACCOUNT_ID, type MastodonApiConfig } from "./config.js";
 import {
@@ -18,9 +18,8 @@ import {
   remoteAccountEntity,
   statusEntity,
 } from "./entities.js";
-import { accountRequired, invalidToken, recordNotFound } from "./errors.js";
+import { recordNotFound } from "./errors.js";
 import type { RouteContext } from "./handler.js";
-import { createMastodonStore } from "./store.js";
 
 /** Longer than any handle or address; the rest is not a search. */
 const MAX_QUERY_LENGTH = 1000;
@@ -69,15 +68,12 @@ function matchesOwner(
  */
 async function search(
   ctx: RouteContext,
+  scope: "read:search" | "read:accounts",
   kinds: { readonly accounts: boolean; readonly statuses: boolean },
   page: { readonly limit: number; readonly offset: number },
 ): Promise<SearchResults | Response> {
-  const token = await authenticateBearer(
-    ctx.request,
-    createMastodonStore(ctx.env),
-  );
-  if (!token) return invalidToken();
-  if (token.accountId === null) return accountRequired();
+  const refusal = await refuseUnlessOwner(ctx, scope);
+  if (refusal) return refusal;
   const { backend } = ctx.config;
   // No empty answer here: that would say that nothing was found.
   if (!backend?.search) return recordNotFound();
@@ -145,6 +141,7 @@ export async function handleSearch(ctx: RouteContext): Promise<Response> {
   const type = ctx.url.searchParams.get("type");
   const results = await search(
     ctx,
+    "read:search",
     {
       accounts: type === null || type === "accounts",
       statuses: type === null || type === "statuses",
@@ -165,6 +162,7 @@ export async function handleAccountSearch(
 ): Promise<Response> {
   const results = await search(
     ctx,
+    "read:accounts",
     { accounts: true, statuses: false },
     {
       limit: Math.min(integer(ctx.url, "limit", 40), 80),

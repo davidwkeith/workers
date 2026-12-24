@@ -1,25 +1,20 @@
 /** `GET /api/v1/statuses/:id` and `GET /api/v1/statuses/:id/context`. */
 
-import { authenticateBearer } from "./auth.js";
+import { refuseUnlessOwner } from "./authorize.js";
 import {
   credentialAccountEntity,
   statusEntity,
   entryNeedsOwnerAccount,
 } from "./entities.js";
-import { accountRequired, invalidToken, recordNotFound } from "./errors.js";
+import { recordNotFound } from "./errors.js";
 import type { RouteContext } from "./handler.js";
-import { createMastodonStore } from "./store.js";
 
 export async function handleGetStatus(
   ctx: RouteContext,
   id: string,
 ): Promise<Response> {
-  const token = await authenticateBearer(
-    ctx.request,
-    createMastodonStore(ctx.env),
-  );
-  if (!token) return invalidToken();
-  if (token.accountId === null) return accountRequired();
+  const refusal = await refuseUnlessOwner(ctx, "read:statuses");
+  if (refusal) return refusal;
   if (!ctx.config.backend) return recordNotFound();
 
   const entry = await ctx.config.backend.entry(id);
@@ -43,12 +38,8 @@ export async function handleGetStatusContext(
   ctx: RouteContext,
   id: string,
 ): Promise<Response> {
-  const token = await authenticateBearer(
-    ctx.request,
-    createMastodonStore(ctx.env),
-  );
-  if (!token) return invalidToken();
-  if (token.accountId === null) return accountRequired();
+  const refusal = await refuseUnlessOwner(ctx, "read:statuses");
+  if (refusal) return refusal;
   const { backend } = ctx.config;
   if (!backend) return recordNotFound();
 

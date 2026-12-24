@@ -244,8 +244,10 @@ clients register with `read write follow push` by default and several treat
 a narrower grant as an error, so silently narrowing breaks login. Enforcement
 happens at the endpoint layer instead: v1 mounts only read endpoints, so a
 `write`-scoped token still cannot do anything write-shaped (the unmounted
-endpoints 404 with a Mastodon-style error body). The approval hook shows the
-requested scopes to the owner at consent time.
+endpoints 404 with a Mastodon-style error body). Each read endpoint checks its
+scope as well, so a `push`-only token cannot read a timeline; the scope for each
+call is in [packages/mastodon-api.md](packages/mastodon-api.md#scopes). The
+approval hook shows the requested scopes to the owner at consent time.
 
 ### Storage
 

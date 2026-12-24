@@ -62,6 +62,11 @@ the owner's writes, the tokens are accepted by no other package, and RFC 7009
 revocation is the lifecycle. See
 `spec/mastodon-client-api.md`.
 
+An app reads only what you approved: each route checks
+[Mastodon's scope](https://docs.joinmastodon.org/api/oauth-scopes/) for it, and
+answers `403` without it. For example, an app with only `push` cannot read your
+home timeline.
+
 ## Writes (opt-in)
 
 With `allowWrites: true` in the config, an app that the owner approved with the
