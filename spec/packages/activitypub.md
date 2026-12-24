@@ -244,6 +244,11 @@ week for Mastodon).
   tombstone is kept: a redelivery of the same `Like` id within the 7-day
   `seen` dedup window is dropped as a duplicate, but a reaction that arrives
   after its own `Undo`, or is redelivered after that window, is stored again.
+- Inbound **boosts**. An `Announce` is a `reblog` notification only when its
+  object is the owner's own post: an IRI under the actor's, or one that an
+  outbox row embeds. A followed account also delivers its boosts of other
+  people's posts. Those stay stored, and show on that account's profile when
+  the post is held, but they are not notifications.
 - Inbound **`Move`** (Mastodon account migration, the follower side). A
   `Move` is acted on only when its `actor` (already bound to the HTTP signer)
   equals its `object`, its `target` is a different, SSRF-safe IRI, and this

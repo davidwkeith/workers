@@ -22,7 +22,10 @@ import {
 } from "./follow-requests.js";
 import { handleInstanceV1, handleInstanceV2 } from "./instance.js";
 import { handleGetMarkers, handleSaveMarkers } from "./markers.js";
-import { handleNotifications } from "./notifications.js";
+import {
+  handleGroupedNotifications,
+  handleNotifications,
+} from "./notifications.js";
 import { handleAuthorize, handleRevoke, handleToken } from "./oauth-flow.js";
 import { handleGetStatus, handleGetStatusContext } from "./statuses.js";
 import { handleCreateStatus } from "./statuses-write.js";
@@ -55,6 +58,7 @@ const ROUTES: ReadonlyMap<string, RouteHandler> = new Map<string, RouteHandler>(
     ["GET /api/v1/timelines/home", handleHomeTimeline],
     ["POST /api/v1/statuses", handleCreateStatus],
     ["GET /api/v1/notifications", handleNotifications],
+    ["GET /api/v2/notifications", handleGroupedNotifications],
     ["GET /api/v1/follow_requests", handleFollowRequests],
     ["GET /oauth/authorize", handleAuthorize],
     ["POST /oauth/token", handleToken],
