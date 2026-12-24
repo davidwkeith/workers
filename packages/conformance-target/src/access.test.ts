@@ -109,4 +109,29 @@ describe("isOwner", () => {
     );
     expect(access.stats.fetches).toBe(before + 1);
   });
+
+  it("refuses and logs when the keys cannot be read, then tries again later", async () => {
+    const start = Date.now() + 7_200_000;
+    vi.useFakeTimers({ toFake: ["Date"], now: start });
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    let fetches = 0;
+    vi.stubGlobal("fetch", async () => {
+      fetches += 1;
+      return new Response("busy", { status: 503 });
+    });
+    const headers = await access.headers();
+    expect(await check(headers)).toBe(false);
+    expect(await check(headers)).toBe(false);
+    expect(fetches).toBe(1);
+    expect(log).toHaveBeenCalledTimes(1);
+    expect(String(log.mock.calls[0])).toContain("HTTP 503");
+    expect(String(log.mock.calls[0])).not.toContain(
+      headers["cf-access-jwt-assertion"],
+    );
+    log.mockRestore();
+
+    vi.stubGlobal("fetch", access.fetch);
+    vi.useFakeTimers({ toFake: ["Date"], now: start + 61_000 });
+    expect(await check(headers)).toBe(true);
+  });
 });

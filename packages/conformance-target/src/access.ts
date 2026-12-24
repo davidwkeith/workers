@@ -28,9 +28,13 @@ interface AccessKey {
 
 /** Access rotates its keys every few weeks, and serves the new one beforehand. */
 const KEYS_MAX_AGE_MS = 3_600_000;
-/** Shortest time between two fetches, so that made-up key ids cannot cause one each. */
+/**
+ * Shortest time between two fetches, failed ones included, so that made-up
+ * requests cannot cause one each.
+ */
 const KEYS_MIN_AGE_MS = 60_000;
 
+/** The keys of the last fetch, and when it ended. A failed one has no keys. */
 let cached:
   | { readonly team: string; readonly at: number; readonly keys: AccessKey[] }
   | undefined;
@@ -42,13 +46,30 @@ async function accessKey(
   const find = () => cached?.keys.find((key) => key.kid === kid);
   const age = cached?.team === team ? Date.now() - cached.at : Infinity;
   if (age > KEYS_MAX_AGE_MS || (age > KEYS_MIN_AGE_MS && !find())) {
-    // The deployment's own configured host, never one that the token names.
-    const response = await fetch(`https://${team}/cdn-cgi/access/certs`);
-    if (!response.ok) return undefined;
-    const { keys } = await response.json<{ keys: AccessKey[] }>();
+    const keys = await fetchKeys(team);
     cached = { team, at: Date.now(), keys };
   }
   return find();
+}
+
+/**
+ * The team's public keys, or none when they cannot be read. That refuses the
+ * owner too, so it is logged: the page alone would say "not the owner".
+ */
+async function fetchKeys(team: string): Promise<AccessKey[]> {
+  // The deployment's own configured host, never one that the token names.
+  const url = `https://${team}/cdn-cgi/access/certs`;
+  try {
+    const response = await fetch(url);
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    return (await response.json<{ keys: AccessKey[] }>()).keys;
+  } catch (error) {
+    console.error(
+      `@dwk/conformance-target: cannot read the Access keys at ${url}`,
+      error,
+    );
+    return [];
+  }
 }
 
 function fromBase64url(text: string): Uint8Array {
@@ -111,7 +132,7 @@ export async function isOwner(
       new TextEncoder().encode(`${header}.${payload}`),
     );
   } catch {
-    // Not a JWT, or the keys could not be read.
+    // Not a JWT, or not a usable key.
     return false;
   }
 }

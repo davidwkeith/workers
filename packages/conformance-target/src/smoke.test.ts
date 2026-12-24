@@ -276,6 +276,8 @@ describe("@dwk/indieauth", () => {
     await startSignIn(changed("scope", "create delete"));
     await startSignIn(changed("state", "s2"));
     await startSignIn(changed("redirect_uri", "https://app.example/other"));
+    await startSignIn(changed("code_challenge", "A".repeat(43)));
+    await startSignIn(changed("resource", `${BASE}/micropub`));
     await startSignIn(changed("consent", "9999999999999.x"));
 
     vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 301_000 });

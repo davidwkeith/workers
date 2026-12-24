@@ -153,10 +153,13 @@ follow-up issue referencing this run.
   deployment; run `POST /admin/init` with `CONFORMANCE_ADMIN_TOKEN` first
   (see `packages/conformance-target/README.md`).
 - **`/auth/login` says "Not authorized"** — the Worker did not accept the
-  Access sign-in. Confirm that `ACCESS_AUD` in `wrangler.jsonc` is the audience
-  tag of the Access application on `conformance.dwk.io/auth/login`, and that
-  `OWNER_EMAIL` is the address you signed in with. A missing value refuses
-  everybody by design (see `packages/conformance-target/src/access.ts`).
+  Access sign-in. In `wrangler.jsonc`, confirm that `ACCESS_TEAM_DOMAIN` is the
+  Zero Trust team domain, that `ACCESS_AUD` is the audience tag of the Access
+  application on `conformance.dwk.io/auth/login`, and that `OWNER_EMAIL` is the
+  address you signed in with. A missing value refuses everybody by design (see
+  `packages/conformance-target/src/access.ts`). If all three are correct, look
+  in the Worker's logs for `cannot read the Access keys`: the Worker then could
+  not get the team's public keys, and tries again after one minute.
 - **`/auth/login` shows no Access sign-in at all, only "Not authorized"** — the
   Access application is missing, or covers another path.
 - **Token exchange succeeds but every Micropub request 401s** — the token's
