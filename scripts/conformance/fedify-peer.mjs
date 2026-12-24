@@ -244,7 +244,12 @@ function serve(federation, port, peerUrl) {
   });
 }
 
-const TUNNEL_WARMUP_TIMEOUT_MS = 10_000;
+/**
+ * Usually the tunnel answers within 6 s. With a limit of 10 s, a run went on
+ * too early and failed each callback case (run 51651553600): the target could
+ * not get this peer's key yet, but it could about 30 s later.
+ */
+const TUNNEL_WARMUP_TIMEOUT_MS = 60_000;
 const TUNNEL_WARMUP_POLL_MS = 500;
 
 /**
@@ -260,10 +265,9 @@ const TUNNEL_WARMUP_POLL_MS = 500;
  * airtight — the target's own fetch happens from Cloudflare's Worker network,
  * a different vantage point than this runner — but Quick Tunnel hostnames
  * register centrally rather than per-PoP, so a success here is strong
- * evidence the target's fetch will also succeed. Best-effort: logs and
- * proceeds either way rather than failing the run, so a stubborn tunnel
- * degrades to today's (still occasionally flaky) behavior instead of a new
- * hard failure mode.
+ * evidence the target's fetch will also succeed. The reverse is not true: in
+ * run 51644799392 this check failed and each case then passed, so a timeout
+ * here logs a warning and the cases run anyway.
  */
 async function waitForTunnelReady(peerUrl, log) {
   const deadline = Date.now() + TUNNEL_WARMUP_TIMEOUT_MS;
