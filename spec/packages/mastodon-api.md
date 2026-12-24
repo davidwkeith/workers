@@ -171,7 +171,7 @@ so composers deduplicate onto one auth database.
 Implemented in [#349](https://github.com/davidwkeith/workers/issues/349),
 the DO-backed read surface. Every route below requires an account-bound
 token (`422` for an app-level `client_credentials` token, same as phase
-1's account endpoints; the `accounts/:id*` rows accept any valid bearer)
+1's account endpoints; the rows marked "bearer" accept any valid token)
 and, absent a configured `backend`, degrades to an
 empty-but-valid response (`[]` for the list endpoints, `404` for the
 two entry endpoints) rather than erroring.
@@ -182,8 +182,8 @@ two entry endpoints) rather than erroring.
 | `GET /api/v1/notifications` | account token | `MastodonBackend.notifications()` |
 | `GET /api/v1/statuses/:id` | account token | `MastodonBackend.entry(id)` |
 | `GET /api/v1/statuses/:id/context` | account token | `MastodonBackend.context(id)`: the held posts above (at most 40) and below (at most 60) in the thread; what is not held is left out |
-| `GET /api/v1/accounts/:id` | account token | owner (config) or reversibly-decoded remote id + `MastodonBackend.actorProfile()` (cached profile and counts) |
-| `GET /api/v1/accounts/:id/statuses` | bearer; account token for a remote id | owner id → `MastodonBackend.ownStatuses()` (own outbox posts); remote ids → `MastodonBackend.accountStatuses()` (only the posts already held; nothing is fetched); undecodable ids → `404` |
+| `GET /api/v1/accounts/:id` | bearer | owner (config) or reversibly-decoded remote id + `MastodonBackend.actorProfile()` (cached profile and counts) |
+| `GET /api/v1/accounts/:id/statuses` | account token | owner id → `MastodonBackend.ownStatuses()` (own outbox posts); remote ids → `MastodonBackend.accountStatuses()` (only the posts already held; nothing is fetched); undecodable ids → `404` |
 | `GET /api/v1/accounts/:id/{followers,following,featured_tags}` | bearer | valid-but-empty `[]` (follower/following IRIs are not exposed through the client API) |
 | `GET /api/v1/accounts/relationships` | account token | `MastodonBackend.relationships()` for each decodable `id[]` (at most 80); an **exact** route so the id is never misread by the dynamic `accounts/:id` pattern |
 
@@ -192,8 +192,8 @@ run (`conformance/mastodon-client-qa.md`): the profile view hard-errors on
 a `404` from `accounts/:id/statuses`, and `accounts/relationships` was
 being swallowed by the dynamic route. They require a valid bearer but accept
 an app-level token, except for what only the owner may see: `relationships`
-and a remote account's held posts (which can be followers-only or direct)
-answer `422` to it.
+and `accounts/:id/statuses` (the owner's own posts and a remote account's held
+posts can both be followers-only or direct) answer `422` to it.
 
 `accounts/relationships` was `[]` until the 2026-12-23 Ice Cubes run on a
 live site: Ice Cubes shows an endless spinner in place of the follow button
