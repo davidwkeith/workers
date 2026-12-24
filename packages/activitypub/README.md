@@ -65,6 +65,7 @@ const activitypub = createActivityPub({
 // In your Worker's fetch handler:
 //   GET  /users/alice                      → actor document
 //   GET  /users/alice/{outbox,followers,following}[?page=N]
+//   GET  /users/alice/following/pending    → owner only (publish token)
 //   POST /users/alice/inbox                → signed S2S delivery
 //   GET  /.well-known/nodeinfo, /nodeinfo/2.1
 return activitypub(request, env, ctx);
@@ -98,6 +99,42 @@ under a path prefix by including it in `baseUrl` (e.g.
 No KV is used for any authoritative state, per
 [`spec/non-functional-requirements.md`](../../spec/non-functional-requirements.md):
 follower lists, dedup, and the delivery queue all live in the DO's SQLite.
+
+## Follows that are not accepted
+
+`GET <actor>/following` lists only the follows that the other server accepted.
+To see the rest, read `GET <actor>/following/pending` with the publish token:
+
+```json
+{
+  "items": [
+    {
+      "actor": "https://remote.example/users/bob",
+      "state": "undelivered",
+      "addedAt": "2026-12-22T18:04:11.000Z",
+      "lastTriedAt": "2026-12-22T19:07:32.000Z",
+      "lastStatus": 503,
+      "retrying": true,
+      "rejectedAt": null
+    }
+  ],
+  "total": 1
+}
+```
+
+- `pending`: the server took the follow and has not answered. Often a person
+  must approve it.
+- `undelivered`: the server did not take the follow. `lastStatus` is its HTTP
+  status, or `null` when it did not answer or its actor document could not be
+  read. When `retrying` is `false`, the package has stopped: follow again to
+  try again.
+- `rejected`: the server rejected the follow, or ended one that it had accepted.
+  The entry is removed after 30 days, or when you follow, unfollow or block the
+  account.
+- `unknown`: the follow was sent by a version that did not keep the result.
+  Follow again to find out.
+
+The list is never public.
 
 ## Profile changes
 

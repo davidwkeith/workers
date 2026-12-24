@@ -747,10 +747,21 @@ describe("buildMastodonBackend", () => {
       await runInDurableObject(stubFor(config), async (_instance, state) => {
         const { sql } = state.storage;
         sql.exec(
-          `INSERT INTO following (actor, state, added_at)
-             VALUES (?, 'accepted', 0), (?, 'pending', 0)`,
+          `INSERT INTO following (actor, state, added_at, delivery)
+             VALUES (?, 'accepted', 0, NULL), (?, 'pending', 0, 'delivered'),
+                    (?, 'pending', 0, 'undelivered'),
+                    (?, 'pending', 0, 'undelivered')`,
           user("friend"),
           user("asked"),
+          user("retrying"),
+          user("unreached"),
+        );
+        sql.exec(
+          `INSERT INTO delivery (inbox, json, attempts, next_at)
+             VALUES (?, ?, 1, ?)`,
+          `${user("retrying")}/inbox`,
+          JSON.stringify({ type: "Follow", object: user("retrying") }),
+          Date.now() + 60_000,
         );
         sql.exec(
           `INSERT INTO followers (actor, added_at, accepted_at)
@@ -772,11 +783,22 @@ describe("buildMastodonBackend", () => {
       };
       expect(
         await backend.relationships?.(
-          ["friend", "asked", "asking", "blocked", "stranger"].map(user),
+          [
+            "friend",
+            "asked",
+            "retrying",
+            "unreached",
+            "asking",
+            "blocked",
+            "stranger",
+          ].map(user),
         ),
       ).toEqual([
         { ...none, actor: user("friend"), following: true, followedBy: true },
         { ...none, actor: user("asked"), requested: true },
+        { ...none, actor: user("retrying"), requested: true },
+        // The delivery was given up, so no one was asked.
+        { ...none, actor: user("unreached") },
         { ...none, actor: user("asking"), requestedBy: true },
         { ...none, actor: user("blocked"), blocking: true },
         { ...none, actor: user("stranger") },

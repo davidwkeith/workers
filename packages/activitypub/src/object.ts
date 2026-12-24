@@ -82,8 +82,11 @@ export const ALARM_QUEUES = [
   "actor_profile_queue",
   "report_prune",
   "profile_update",
+  "rejected_follow",
 ] as const;
 
+/** How long the owner can see that a follow was rejected (30 days, #646). */
+const REJECTED_FOLLOW_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 /** How long a seen activity `id` is remembered for dedup (7 days). */
 const SEEN_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 /**
@@ -311,10 +314,25 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     // what qualifies its Announces for FEP-1b12 unwrapping (§2.2). NULL means
     // "not yet resolved" (lazily backfilled); 'Unknown' means resolution
     // permanently failed (never re-tried, never a Group).
+    // `delivery` is what happened to our `Follow` (#646): 'delivered' or
+    // 'undelivered'; NULL means the row predates the column. Whether it still
+    // retries is not stored: the queues say so (`#queuedFollows`).
+    // `tried_at`/`try_status` are the last try and its HTTP status (NULL when
+    // no answer came).
     this.#sql.exec(
       `CREATE TABLE IF NOT EXISTS following (
          actor TEXT PRIMARY KEY, state TEXT NOT NULL, added_at INTEGER NOT NULL,
-         actor_type TEXT, inbox TEXT, shared_inbox TEXT)`,
+         actor_type TEXT, inbox TEXT, shared_inbox TEXT,
+         delivery TEXT, tried_at INTEGER, try_status INTEGER)`,
+    );
+    // Follows of ours that the peer rejected (#646), kept for the owner to see
+    // until `next_at`. A table of its own, not a `following` state: every other
+    // reader of `following` takes a row to mean that the follow still stands.
+    this.#sql.exec(
+      `CREATE TABLE IF NOT EXISTS rejected_follow (
+         actor TEXT PRIMARY KEY, added_at INTEGER NOT NULL, tried_at INTEGER,
+         try_status INTEGER, rejected_at INTEGER NOT NULL,
+         next_at INTEGER NOT NULL)`,
     );
     this.#sql.exec(
       `CREATE TABLE IF NOT EXISTS seen (id TEXT PRIMARY KEY, seen_at INTEGER NOT NULL)`,
@@ -533,6 +551,11 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     this.#ensureColumn("following", "actor_type", "TEXT");
     this.#ensureColumn("following", "inbox", "TEXT");
     this.#ensureColumn("following", "shared_inbox", "TEXT");
+    // What happened to our `Follow` (#646). No backfill: the result of an
+    // older delivery was only logged, so NULL reads as not known.
+    this.#ensureColumn("following", "delivery", "TEXT");
+    this.#ensureColumn("following", "tried_at", "INTEGER");
+    this.#ensureColumn("following", "try_status", "INTEGER");
     // Blind-addressed restricted publishes (#496): a non-zero value keeps the
     // row out of the public outbox collection and the NodeInfo counts. NULL
     // (every pre-existing row) reads as public.
@@ -832,6 +855,17 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       }
       return this.#listPendingFollowers();
     }
+    // Owner read of the follows that are not accepted (#646): bearer-gated,
+    // like `/blocked` and `/follow_requests` above. Same 404-not-405 rule.
+    if (path === `${pathOf(iris.following)}/pending`) {
+      if (
+        method !== "GET" ||
+        request.headers.get(INTERNAL_HEADERS.publish) !== "1"
+      ) {
+        return text(404, "Not Found");
+      }
+      return this.#listUnacceptedFollows();
+    }
     // Owner report read (#489): bearer-gated, like `/blocked` and
     // `/follow_requests` above. Same 404-not-405 rule.
     if (path === `${pathOf(iris.id)}/reports`) {
@@ -958,7 +992,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         this.#onAccept(activity);
         break;
       case "Reject":
-        this.#onReject(activity);
+        await this.#onReject(activity);
         break;
       case "Delete":
         this.#onDelete(activity);
@@ -1252,18 +1286,96 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
   }
 
   /**
-   * Handle a remote `Reject` of our `Follow`: drop the pending `following` row
-   * for the rejecting actor. A `Reject` of a `Follow` we sent leaves the row
-   * stuck `pending` forever otherwise, so the request never retries or clears.
+   * Handle a remote `Reject` of our `Follow`: drop the `following` row for the
+   * rejecting actor. A `Reject` of a `Follow` we sent leaves the row stuck
+   * `pending` forever otherwise, so the request never retries or clears. The
+   * rejection itself is kept for a while in `rejected_follow`, so the owner can
+   * tell it from a follow that was never sent (#646). That happens only for a
+   * row we had, so a peer cannot fill the table with rejections of nothing.
    */
-  #onReject(activity: ActivityObject): void {
+  async #onReject(activity: ActivityObject): Promise<void> {
     // Only a `Reject` whose object is the `Follow` we sent concerns us; any
     // other rejected object is for an activity we never tracked here.
     if (objectType(activity.object) !== "Follow") return;
     const remote = actorIri(activity.actor);
-    if (remote) {
-      this.#sql.exec(`DELETE FROM following WHERE actor = ?`, remote);
+    if (!remote) return;
+    const row = this.#sql
+      .exec<{
+        added_at: number;
+        tried_at: number | null;
+        try_status: number | null;
+      }>(
+        `DELETE FROM following WHERE actor = ?
+           RETURNING added_at, tried_at, try_status`,
+        remote,
+      )
+      .toArray()[0];
+    if (!row) return;
+    const now = Date.now();
+    this.#sql.exec(
+      `INSERT OR REPLACE INTO rejected_follow
+         (actor, added_at, tried_at, try_status, rejected_at, next_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      remote,
+      row.added_at,
+      row.tried_at,
+      row.try_status,
+      now,
+      now + REJECTED_FOLLOW_TTL_MS,
+    );
+    await this.#armAlarm();
+  }
+
+  /** Forget a past rejection: the owner follows again, unfollows or blocks. */
+  #forgetRejectedFollow(actor: string): void {
+    this.#sql.exec(`DELETE FROM rejected_follow WHERE actor = ?`, actor);
+  }
+
+  /**
+   * Record the result of one try to deliver a `Follow` of ours (#646), for
+   * `GET <actor>/following/pending`. `body` is the queued activity; any other
+   * type is ignored. `status` is the peer's HTTP status, 0 when no answer came.
+   *
+   * A `Follow` that was delivered once stays delivered when the owner sends it
+   * again and the second one fails: the peer still has the first. The peer can
+   * answer while the delivery is in flight, so an accepted row is left alone
+   * and a rejection gets the date of the try that caused it.
+   */
+  #recordFollowTry(body: string, status: number): void {
+    const target = followTarget(body);
+    if (!target) return;
+    this.#sql.exec(
+      `UPDATE following SET delivery = ?
+         WHERE actor = ? AND state = 'pending' AND delivery IS NOT 'delivered'`,
+      status >= 200 && status < 300 ? "delivered" : "undelivered",
+      target,
+    );
+    for (const table of ["following", "rejected_follow"]) {
+      this.#sql.exec(
+        `UPDATE ${table} SET tried_at = ?, try_status = ? WHERE actor = ?`,
+        Date.now(),
+        status || null,
+        target,
+      );
     }
+  }
+
+  /**
+   * The actors that a `Follow` of ours is still queued for (#646). Read from
+   * the queues, not stored on the row: two `Follow`s to one actor can be queued
+   * at once, and one queued before an upgrade counts too.
+   */
+  #queuedFollows(): Set<string> {
+    const targets = this.#sql
+      .exec<{ json: string }>(
+        `SELECT json FROM delivery WHERE instr(json, '"Follow"')
+         UNION ALL
+         SELECT json FROM pending_accept
+           WHERE kind = 'deliver' AND instr(json, '"Follow"')`,
+      )
+      .toArray()
+      .map((row) => followTarget(row.json));
+    return new Set(targets.filter((target) => target !== undefined));
   }
 
   /** Handle `Delete` of an actor: drop it from followers if present. */
@@ -2010,14 +2122,16 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         .one().n > 0;
     if (!alreadyFollowing) {
       this.#sql.exec(
-        `INSERT INTO following (actor, state, added_at, actor_type, inbox, shared_inbox)
-           VALUES (?, 'pending', ?, ?, ?, ?)`,
+        `INSERT INTO following
+           (actor, state, added_at, actor_type, inbox, shared_inbox, delivery)
+           VALUES (?, 'pending', ?, ?, ?, ?, 'undelivered')`,
         target,
         Date.now(),
         resolved.actorType ?? "Unknown",
         resolved.inbox,
         resolved.sharedInbox,
       );
+      this.#forgetRejectedFollow(target);
       this.#enqueueDelivery(resolved.inbox, JSON.stringify(bodies.follow));
     }
     const old = this.#sql
@@ -2052,11 +2166,14 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       const target = objectId(activity.object as JsonValue);
       if (!target || !isSafeTarget(target)) return true; // routed (dropped)
       this.#sql.exec(
-        `INSERT INTO following (actor, state, added_at) VALUES (?, 'pending', ?)
-           ON CONFLICT(actor) DO NOTHING`,
+        `INSERT INTO following (actor, state, added_at, delivery)
+           VALUES (?, 'pending', ?, 'undelivered')
+           ON CONFLICT(actor) DO UPDATE SET delivery = 'undelivered'
+             WHERE state = 'pending' AND delivery IS NOT 'delivered'`,
         target,
         Date.now(),
       );
+      this.#forgetRejectedFollow(target);
       this.#enqueuePendingDelivery(target, body);
       return true;
     }
@@ -2068,6 +2185,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       const target = objectId(followed.object);
       if (!target) return true;
       this.#sql.exec(`DELETE FROM following WHERE actor = ?`, target);
+      this.#forgetRejectedFollow(target);
       if (isSafeTarget(target)) this.#enqueuePendingDelivery(target, body);
       return true;
     }
@@ -2186,6 +2304,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       // actor dies with the `followers` row (see `#pendingAcceptStillActive`).
       this.#sql.exec(`DELETE FROM followers WHERE actor = ?`, target);
       this.#sql.exec(`DELETE FROM following WHERE actor = ?`, target);
+      this.#forgetRejectedFollow(target);
       this.#sql.exec(
         `INSERT INTO blocked (actor, blocked_at) VALUES (?, ?)
            ON CONFLICT(actor) DO UPDATE SET blocked_at = excluded.blocked_at`,
@@ -2830,6 +2949,59 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
           addedAt: new Date(row.added_at).toISOString(),
         }) as JsonValue,
     );
+    return json(200, { items, total: items.length });
+  }
+
+  /**
+   * The owner's follows that are not accepted (#646), newest first, for the
+   * bearer-gated `GET <actor>/following/pending`. Flat unpaged JSON like
+   * `#listBlocked`: only a follow that the owner sent can put a row here.
+   *
+   * - `pending`: delivered, and the peer has not answered.
+   * - `undelivered`: not delivered. `retrying` tells whether one is queued.
+   * - `rejected`: the peer sent a `Reject`, kept for REJECTED_FOLLOW_TTL_MS.
+   * - `unknown`: sent before the result was stored. A row that is still queued
+   *   or never got an inbox was not delivered, so that one reads `undelivered`.
+   */
+  #listUnacceptedFollows(): Response {
+    const iso = (at: number | null) =>
+      at === null ? null : new Date(at).toISOString();
+    const queued = this.#queuedFollows();
+    const items = this.#sql
+      .exec<{
+        actor: string;
+        state: string;
+        added_at: number;
+        tried_at: number | null;
+        try_status: number | null;
+        rejected_at: number | null;
+      }>(
+        `SELECT actor,
+                CASE WHEN delivery = 'delivered' THEN 'pending'
+                     WHEN delivery IS NULL AND inbox IS NOT NULL THEN 'unknown'
+                     ELSE 'undelivered' END AS state,
+                added_at, tried_at, try_status, NULL AS rejected_at
+           FROM following WHERE state = 'pending'
+         UNION ALL
+         SELECT actor, 'rejected', added_at, tried_at, try_status, rejected_at
+           FROM rejected_follow
+         ORDER BY added_at DESC, actor`,
+      )
+      .toArray()
+      .map((row) => {
+        const retrying =
+          (row.state === "undelivered" || row.state === "unknown") &&
+          queued.has(row.actor);
+        return {
+          actor: row.actor,
+          state: retrying ? "undelivered" : row.state,
+          addedAt: iso(row.added_at),
+          lastTriedAt: iso(row.tried_at),
+          lastStatus: row.try_status,
+          retrying,
+          rejectedAt: iso(row.rejected_at),
+        } as JsonValue;
+      });
     return json(200, { items, total: items.length });
   }
 
@@ -4084,16 +4256,19 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
    * state for each actor, for `GET /api/v1/accounts/relationships`.
    */
   #clientRelationships(request: Request): Response {
+    let queued: Set<string> | undefined;
     const items = new URL(request.url).searchParams
       .getAll("actor")
       .map((actor) => {
         const row = this.#sql
           .exec<{
             follow_state: string | null;
+            delivery: string | null;
             follower: number;
             accepted_at: number | null;
           }>(
             `SELECT (SELECT state FROM following WHERE actor = ?1) AS follow_state,
+                    (SELECT delivery FROM following WHERE actor = ?1) AS delivery,
                     (SELECT COUNT(*) FROM followers WHERE actor = ?1) AS follower,
                     (SELECT accepted_at FROM followers WHERE actor = ?1) AS accepted_at`,
             actor,
@@ -4102,7 +4277,11 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         return {
           actor,
           following: row.follow_state === "accepted",
-          requested: row.follow_state === "pending",
+          // A follow whose delivery was given up (#646) waits for nobody.
+          requested:
+            row.follow_state === "pending" &&
+            (row.delivery !== "undelivered" ||
+              (queued ??= this.#queuedFollows()).has(actor)),
           followedBy: row.follower > 0 && row.accepted_at !== null,
           requestedBy: row.follower > 0 && row.accepted_at === null,
           blocking: this.#isBlocked(actor),
@@ -4464,6 +4643,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         else this.#recordCircuitFailure(targetHost);
         if (result.ok) {
           this.#sql.exec(`DELETE FROM delivery WHERE seq = ?`, row.seq);
+          this.#recordFollowTry(row.json, result.status);
           if (result.profile === "cavage" && preference !== "cavage") {
             this.#sql.exec(
               `INSERT INTO sig_pref (host, profile, at) VALUES (?, 'cavage', ?)
@@ -4478,6 +4658,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
           });
         } else if (!result.retryable) {
           this.#sql.exec(`DELETE FROM delivery WHERE seq = ?`, row.seq);
+          this.#recordFollowTry(row.json, result.status);
           this.#logDelivery(ActivityPubLogEvent.DeliveryFailed, {
             targetHost,
             status: result.status,
@@ -4490,6 +4671,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
             row.seq,
             row.attempts,
           );
+          this.#recordFollowTry(row.json, result.status);
           this.#logDelivery(ActivityPubLogEvent.DeliveryFailed, {
             targetHost,
             status: result.status,
@@ -4511,6 +4693,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
             row.seq,
             row.attempts,
           );
+          this.#recordFollowTry(row.json, 0);
           this.#logDelivery(ActivityPubLogEvent.DeliveryFailed, {
             targetHost,
             status: 0,
@@ -5019,6 +5202,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
           row.seq,
           row.attempts,
         );
+        this.#recordFollowTry(row.json, 0);
         this.#logDelivery(ActivityPubLogEvent.DeliveryFailed, {
           targetHost: hostFromUrl(row.actor) ?? "unknown",
           status: 0,
@@ -5213,6 +5397,10 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
   }
 
   override async alarm(): Promise<void> {
+    this.#sql.exec(
+      `DELETE FROM rejected_follow WHERE next_at <= ?`,
+      Date.now(),
+    );
     // Resolve any due auto-Accepts first so a newly-resolved inbox is attempted
     // in this same pass, not deferred to the next wake.
     await this.#processPendingAccepts();
@@ -5694,6 +5882,14 @@ function referenceIris(value: JsonValue | undefined): string[] {
   }
   const id = objectId(value);
   return id ? [id] : [];
+}
+
+/** The actor a queued activity asks to follow, or `undefined` for any other. */
+function followTarget(body: string): string | undefined {
+  // Most queued rows are posts for a whole follower set: don't parse those.
+  if (!body.includes('"Follow"')) return undefined;
+  const activity = JSON.parse(body) as Record<string, JsonValue>;
+  return activity.type === "Follow" ? objectId(activity.object) : undefined;
 }
 
 /** Whether two IRIs share an origin (scheme, host and port); false if either is malformed. */
