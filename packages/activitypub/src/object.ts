@@ -278,9 +278,11 @@ const MAX_SEARCH_CANDIDATES = 500;
 /** Most posts above and below one post in its thread (Mastodon: 40 and 60). */
 const MAX_CONTEXT_ANCESTORS = 40;
 const MAX_CONTEXT_DESCENDANTS = 60;
+/** SQL for the inbox rows that are not removed or refuted. */
+const STANDING_ROW = "removed_at IS NULL AND verify_state IS NOT 'failed'";
 /**
- * SQL for the inbox rows that are no longer in doubt: not removed, and not
- * relayed by a group while their origin has yet to confirm them.
+ * SQL for those of them that are not in doubt: a row that a group relayed is,
+ * until its origin confirmed it.
  */
 const CONFIRMED_ROW = `removed_at IS NULL
   AND (verify_state IS NULL OR verify_state = 'verified')`;
@@ -3999,7 +4001,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
            SELECT 0 AS source, seq, json, received_at, relayed_by FROM inbox
              WHERE seq IN (SELECT seq FROM post_tag
                              WHERE tag = ?1 AND source = 0 AND at >= ?2)
-               AND ${CONFIRMED_ROW}
+               AND ${this.#trustedRow()}
            UNION ALL
            SELECT 1 AS source, seq, json, published_at AS received_at,
                   NULL AS relayed_by FROM outbox
@@ -4053,8 +4055,17 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       return isListedPublicly(post) ? post : null;
     }
     if (!isListedPublicly(activity as Record<string, JsonValue>)) return null;
-    const held = this.#resolveLocalObject(id);
+    // An edit that a group relayed must not hide the post while it is in doubt.
+    const held = this.#resolveLocalObject(id, this.#trustedRow());
     return held?.source === 0 && held.seq === seq ? activity : null;
+  }
+
+  /**
+   * SQL for the inbox rows that a public list can show. When the owner turned the
+   * check of relayed posts off, they stay `pending`, and the owner trusts them.
+   */
+  #trustedRow(): string {
+    return this.#verifyMode() === "off" ? STANDING_ROW : CONFIRMED_ROW;
   }
 
   /**
@@ -5113,7 +5124,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     ) {
       inboxBatches++;
       const listed = isPublicList
-        ? publicListRows(url.searchParams, 0)
+        ? publicListRows(url.searchParams, 0, this.#trustedRow())
         : { sql: "", params: [] };
       let batchWhere = where + listed.sql;
       const batchParams = [...params, ...listed.params];
@@ -5432,8 +5443,12 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
    * (source 1) first, then the inbox (source 0) — returning the row's
    * snowflake coordinates, its author IRI, and the embedded object JSON.
    * `null` when we hold no copy. Pure SQL; the caller never fetches the IRI.
+   * `inboxRow` is SQL for the inbox rows that count.
    */
-  #resolveLocalObject(iri: string): {
+  #resolveLocalObject(
+    iri: string,
+    inboxRow = STANDING_ROW,
+  ): {
     receivedAt: number;
     seq: number;
     source: 0 | 1;
@@ -5480,7 +5495,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         `SELECT seq, received_at, json FROM inbox
            WHERE json_extract(json, '$.object.id') = ?
              AND COALESCE(type, json_extract(json, '$.type')) IN ('Create', 'Update')
-             AND removed_at IS NULL AND verify_state IS NOT 'failed'
+             AND ${inboxRow}
            ORDER BY seq DESC LIMIT 5`,
         iri,
       )
@@ -8021,10 +8036,12 @@ function isListedPublicly(activity: Record<string, JsonValue>): boolean {
  * the rows that can be in a public or hashtag timeline, so that the others do
  * not use up the scan. `#publicPost` decides. `tag` are hashtags of which a post
  * has one, `all` those that it has too, and `none` those that it does not have.
+ * `trustedRow` is `#trustedRow`, for `inbox`.
  */
 function publicListRows(
   query: URLSearchParams,
   source: 0 | 1,
+  trustedRow = "",
 ): { sql: string; params: string[] } {
   const keys = (name: string) => query.getAll(name).map(hashtagKey);
   const tagged = (tags: readonly string[]) =>
@@ -8035,7 +8052,7 @@ function publicListRows(
     sql: [
       "",
       `json_extract(json, '$.type') IN ('Create', 'Update')`,
-      ...(source === 0 ? [CONFIRMED_ROW] : []),
+      ...(trustedRow ? [trustedRow] : []),
       ...(any.length > 0 ? [tagged(any)] : []),
       ...all.map((tag) => tagged([tag])),
       ...(none.length > 0 ? [`NOT ${tagged(none)}`] : []),

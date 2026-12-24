@@ -18,8 +18,8 @@ import { forwardedConfig } from "./handler.js";
 const PUBLIC = "https://www.w3.org/ns/activitystreams#Public";
 const hashtag = (name: string) => ({ type: "Hashtag", name: `#${name}` });
 
-async function makeReader() {
-  const owner = await makeOwner();
+async function makeReader(config: Parameters<typeof makeOwner>[0] = {}) {
+  const owner = await makeOwner(config);
   const { backend } = owner;
   const texts = async (
     filter: BackendPublicFilter = {},
@@ -252,6 +252,54 @@ describe("the hashtag timeline", () => {
     expect(entries).toMatchObject([
       { relayedBy: null, activity: { actor: ALICE } },
     ]);
+  });
+
+  it("keeps a confirmed post while a relayed edit of it is in doubt", async () => {
+    const group = "https://group.example/c/web";
+    const relay = async (verifyRelayedObjects: "tiered" | "off") => {
+      const owner = await makeReader({ verifyRelayedObjects });
+      await owner.sql(
+        `INSERT INTO following (actor, state, added_at, actor_type)
+           VALUES (?, 'accepted', 1, 'Group')`,
+        group,
+      );
+      await owner.send(ALICE, "first", { id: "1" });
+      const response = await owner.receive({
+        id: `${group}/announce`,
+        type: "Announce",
+        actor: group,
+        to: [PUBLIC],
+        object: {
+          id: `${ALICE}/1/update`,
+          type: "Update",
+          actor: ALICE,
+          to: [PUBLIC],
+          object: {
+            id: `${ALICE}/1`,
+            type: "Note",
+            attributedTo: ALICE,
+            to: [PUBLIC],
+            content: "edited",
+            tag: [hashtag("web")],
+          },
+        },
+      });
+      expect(response.status).toBeLessThan(300);
+      return owner;
+    };
+    const owner = await relay("tiered");
+    expect(await owner.tagged("web")).toEqual(["first"]);
+    expect(await owner.texts()).toEqual(["first"]);
+    expect((await owner.backend.hashtag!("web")).history[0]?.uses).toBe(1);
+    await owner.sql(
+      `UPDATE inbox SET verify_state = 'verified' WHERE relayed_by = ?`,
+      group,
+    );
+    expect(await owner.tagged("web")).toEqual(["edited"]);
+    // Without the check, the owner trusts the group, and the row stays pending.
+    const trusting = await relay("off");
+    expect(await trusting.tagged("web")).toEqual(["edited"]);
+    expect((await trusting.backend.hashtag!("web")).history[0]?.uses).toBe(1);
   });
 
   it("pages through posts of the owner and of others", async () => {

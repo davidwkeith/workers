@@ -12,19 +12,35 @@ const MAX_INDEXED_TAGS = 100;
 /** The longest name in the index, in UTF-16 units. */
 const MAX_TAG_LENGTH = 200;
 
+/** The letters that Mastodon also folds, and that Unicode does not decompose. */
+const PLAIN_LETTERS: Readonly<Record<string, string>> = {
+  ð: "d",
+  đ: "d",
+  ħ: "h",
+  ı: "i",
+  ĸ: "k",
+  ł: "l",
+  ŋ: "n",
+  ø: "o",
+  ŧ: "t",
+};
+
 /**
- * One form for all spellings of a hashtag, as in Mastodon: without `#`, in lower
- * case, and `Café` is `cafe`. Accents on other scripts stay, because there they
- * can make another letter (`が`, `й`).
+ * One form for all spellings of a hashtag, without `#`: in lower case, and
+ * `Café` is `cafe`. These are the rules of Mastodon's `HashtagNormalizer`, which
+ * folds the letters up to U+017F and no others (not `ế` or `й`). To change them
+ * is to make `post_tag` and `followed_tag` again.
  */
 export function hashtagKey(name: string): string {
   return name
     .trim()
     .replace(/^#/, "")
-    .normalize("NFKD")
-    .replace(/(?<=\p{Script=Latin})[\u0300-\u036f]+/gu, "")
     .normalize("NFKC")
-    .toLowerCase();
+    .toLowerCase()
+    .replace(
+      /[\u00e0-\u017f]/g,
+      (letter) => PLAIN_LETTERS[letter] ?? letter.normalize("NFD").charAt(0),
+    );
 }
 
 /** The {@link hashtagKey} of each `Hashtag` in the `tag` of an AS2 object. */

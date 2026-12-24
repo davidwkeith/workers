@@ -857,14 +857,16 @@ the owner follows. All of it is SQL in the DO, with no fetch.
   `source` (0 `inbox`, 1 `outbox`), the `seq` there, the `tag` and the time. It is
   written with the post, and deleted with an `inbox` row. The first start after the
   upgrade fills it once from the stored posts.
-- `tag` is the `hashtagKey` of the name: no `#`, lower case, and no accents on
-  Latin letters, as in Mastodon. At most 100 hashtags of one post are kept.
+- `tag` is the `hashtagKey` of the name: no `#`, lower case, and `Malmø` is `malmo`.
+  These are the rules of Mastodon's `HashtagNormalizer`. At most 100 hashtags of one post are kept.
 - **The index does not say who may see a post.** It has private posts too.
   `__client/timeline?public=1` MUST pass each row through `#publicPost`. That
   refuses a post that does not name the Public collection in `to`, a post whose
   activity and object do not agree that it is public, a version that an edit
   replaced, a deleted post of the owner, and a copy that claims an id of another
-  origin. A relayed post waits until its origin confirmed it. An edit by the owner
+  origin. A relayed post, or a relayed edit, waits until its origin confirmed it, and
+  the confirmed version shows until then. When `verifyRelayedObjects` is `off`,
+  nothing confirms it, so it shows at once. An edit by the owner
   that leaves out the readers has those of the version before it.
 - `tag`, `all` and `none` select by hashtag. `source=1` gives only the owner's posts,
   and `source=0` only those of others. Blocked and muted accounts are left out.
