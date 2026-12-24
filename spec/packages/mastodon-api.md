@@ -343,8 +343,9 @@ has a VAPID key.
 ### Messages
 
 - The types that are sent are `mention`, `favourite`, `reblog` and `follow`: what
-  the notification routes have. The other alerts are stored, and nothing is sent
-  for them.
+  the notification routes have. An account that waits for the owner's approval is
+  sent as `follow_request` and not as `follow`; the list still has it as `follow`.
+  The other alerts are stored, and nothing is sent for them.
 - The whole message MUST be encrypted for the app, because the push service
   belongs to someone else. The service can see the size, the time, and the site's
   address and `contact`.

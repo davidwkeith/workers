@@ -315,6 +315,10 @@ describe("pushMessage", () => {
     expect(read({ ...like, type: "follow", profile })).toMatchObject({
       body: "I like cats",
     });
+    expect(read({ ...like, type: "follow_request", profile })).toMatchObject({
+      notification_type: "follow_request",
+      body: "I like cats",
+    });
   });
 });
 

@@ -214,35 +214,62 @@ const INBOX_ACTOR =
   "COALESCE(json_extract(json, '$.actor.id'), json_extract(json, '$.actor'))";
 /** An inbox row's activity type, also for a row older than the column. */
 const INBOX_TYPE = "COALESCE(type, json_extract(json, '$.type'))";
+/** A type in the list of notifications. A request to follow is a `follow` there. */
+type ListedNotification = Exclude<PushNotification["type"], "follow_request">;
 /** The activity types behind each Mastodon notification type. */
 const NOTIFICATION_ACTIVITIES: Readonly<
-  Record<PushNotification["type"], readonly string[]>
+  Record<ListedNotification, readonly string[]>
 > = {
   mention: ["Create"],
   favourite: ["Like", "EmojiReact"],
   reblog: ["Announce"],
   follow: ["Follow", "Join"],
 };
-/** What an inbox `Announce` boosts, for a query that also reads `outbox`. */
-const BOOSTED = `COALESCE(inbox.target,
+/** SQL for the types of an `Announce`d object that is an activity, not a post. */
+const ANNOUNCED_ACTIVITY_TYPES = [
+  ...RELAYED_ACTIVITY_TYPES,
+  "Undo",
+  "Announce",
+  "Add",
+  "Remove",
+  "Block",
+  "Lock",
+  "Flag",
+]
+  .map((type) => `'${type}'`)
+  .join(", ");
+/** What an inbox row likes or boosts, for a query that also reads `outbox`. */
+const REACTED_TO = `COALESCE(inbox.target,
   json_extract(inbox.json, '$.object.id'), json_extract(inbox.json, '$.object'))`;
 /**
- * SQL for the inbox rows that can be a notification. The parameters are the
- * activity types (`count` of them), and three times the actor's IRI.
+ * SQL for the inbox rows that can be a notification, with the parameters of
+ * `notificationParams`.
  *
  * All of this is in SQL because the scan stops at `MAX_SCAN_BATCHES`: rows that
  * are no notification must not use it up and hide the older ones. Those are the
- * posts of the followed accounts that do not name the owner, and their boosts
- * of other people's posts. A post of the owner is under the actor's IRI, or in
- * the outbox with an address of its own, such as a page on the site.
+ * posts of the followed accounts that do not name the owner, their boosts of
+ * other people's posts, the likes of other people's posts that a group relays,
+ * and what the owner did, when a group sends it back: as it is, or as an
+ * `Announce` of the whole activity (FEP-1b12), which is no boost. A post of the owner is
+ * under the actor's IRI, or in the outbox with an address of its own, such as a
+ * page on the site.
  */
-const notificationRows = (count: number): string =>
-  `${INBOX_TYPE} IN (${Array(count).fill("?").join(", ")})
+const notificationRows = (types: readonly string[]): string =>
+  `${INBOX_TYPE} IN (${types.map(() => "?").join(", ")})
+   AND ${INBOX_ACTOR} IS NOT ?
    AND (${INBOX_TYPE} <> 'Create' OR instr(json, ?) > 0)
    AND (${INBOX_TYPE} <> 'Announce'
-     OR substr(${BOOSTED}, 1, length(?) + 1) = ? || '/'
+     OR COALESCE(json_extract(json, '$.object.type'), '')
+          NOT IN (${ANNOUNCED_ACTIVITY_TYPES}))
+   AND (${INBOX_TYPE} NOT IN ('Announce', 'Like', 'EmojiReact')
+     OR substr(${REACTED_TO}, 1, length(?) + 1) = ? || '/'
      OR EXISTS (SELECT 1 FROM outbox
-          WHERE json_extract(outbox.json, '$.object.id') = ${BOOSTED}))`;
+          WHERE json_extract(outbox.json, '$.object.id') = ${REACTED_TO}))`;
+/** The parameters of `notificationRows`: the activity types, and the actor. */
+const notificationParams = (
+  types: readonly string[],
+  ownId: string,
+): string[] => [...types, ownId, ownId, ownId, ownId];
 /** Most stored rows one post search reads in each table, newest first. */
 const MAX_SEARCHED_ROWS = 10_000;
 /** Most posts one search parses to test their text. */
@@ -4542,8 +4569,8 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       return null;
     }
     if (type === "Like" || type === "EmojiReact") return "favourite";
-    // `notificationRows` checks whose post it is: a followed account also
-    // delivers its boosts of other people's posts here.
+    // `notificationRows` checks whose post a boost or a like is for: those of
+    // other people's posts arrive here too.
     if (type === "Announce") return "reblog";
     if (type === "Follow" || type === "Join") return "follow";
     return null;
@@ -4556,21 +4583,17 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
   #notificationType(
     seq: number,
     activity: ActivityObject,
-  ): PushNotification["type"] | null {
+  ): ListedNotification | null {
     const classification = this.#classifyClientEntry(activity);
     if (classification === null || classification === "timeline") return null;
     const type = classification === "tagged" ? "mention" : classification;
     const activityTypes = NOTIFICATION_ACTIVITIES[type];
-    const ownId = this.#config!.iris.id;
     const { n } = this.#sql
       .exec<{ n: number }>(
         `SELECT COUNT(*) AS n FROM inbox
-           WHERE seq = ? AND ${notificationRows(activityTypes.length)}`,
+           WHERE seq = ? AND ${notificationRows(activityTypes)}`,
         seq,
-        ...activityTypes,
-        ownId,
-        ownId,
-        ownId,
+        ...notificationParams(activityTypes, this.#config!.iris.id),
       )
       .one();
     return n > 0 ? type : null;
@@ -4630,7 +4653,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       url.searchParams.get("types")?.split(",") ??
       Object.keys(NOTIFICATION_ACTIVITIES)
     ).flatMap(
-      (type) => NOTIFICATION_ACTIVITIES[type as PushNotification["type"]] ?? [],
+      (type) => NOTIFICATION_ACTIVITIES[type as ListedNotification] ?? [],
     );
     const ownId = this.#config!.iris.id;
     const passesFilter = clientStatusFilter(
@@ -4708,14 +4731,14 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
              SELECT actor FROM muted WHERE (until IS NULL OR until > ?)
                ${kind === "notifications" ? "AND notifications = 1" : ""}
            ) hidden WHERE hidden.actor IN (${INBOX_ACTOR}, relayed_by))
-         ${kind === "notifications" ? `AND ${notificationRows(activityTypes.length)}` : ""}`;
+         ${kind === "notifications" ? `AND ${notificationRows(activityTypes)}` : ""}`;
     const params = author
       ? [...boundParams, author, author]
       : [
           ...boundParams,
           Date.now(),
           ...(kind === "notifications"
-            ? [...activityTypes, ownId, ownId, ownId]
+            ? notificationParams(activityTypes, ownId)
             : []),
         ];
 
@@ -6510,8 +6533,13 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
    */
   #queuePush(seq: number, activity: ActivityObject): void {
     if (!this.#config?.webPush) return;
-    const type = this.#notificationType(seq, activity);
-    if (!type) return;
+    const listed = this.#notificationType(seq, activity);
+    if (!listed) return;
+    const actor = actorIri(activity.actor);
+    const type: PushNotification["type"] =
+      listed === "follow" && actor && this.#relationship(actor).requestedBy
+        ? "follow_request"
+        : listed;
     this.#sql.exec(
       `INSERT INTO push_queue (inbox_seq, type, next_at) VALUES (?, ?, ?)`,
       seq,
@@ -6692,6 +6720,11 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     if (isHidden(actor) || (stored.relayed_by && isHidden(stored.relayed_by))) {
       return null;
     }
+    // The activity of a follow stays in the inbox when the follow ends, and when
+    // the owner answers the request.
+    const { followedBy, requestedBy } = this.#relationship(actor);
+    if (row.type === "follow" && !followedBy) return null;
+    if (row.type === "follow_request" && !requestedBy) return null;
     if (stored.verify_state === "pending" && this.#verifyMode() !== "off") {
       return "unverified";
     }
@@ -6703,7 +6736,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       post:
         row.type === "mention"
           ? activity.object
-          : row.type === "follow"
+          : row.type === "follow" || row.type === "follow_request"
             ? undefined
             : this.#ownPost(interactionTarget(activity)),
     };

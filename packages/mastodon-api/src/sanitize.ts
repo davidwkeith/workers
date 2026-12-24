@@ -94,11 +94,20 @@ const TAG_NAME_RE = /<(\/?)([a-zA-Z][a-zA-Z0-9]*)/y;
 // failing `scanTagBody` call costs at most O(distance to the next `<`) —
 // see the complexity note on `sanitizeStatusHtml`'s main loop for how that
 // bounds the whole scan to O(n).
-const ATTR_TOKEN_RE = /[\s/]+[a-zA-Z-]+(?:=(?:"[^"<]*"|'[^'<]*'|[^\s<>]*))?/y;
-// The optional trailing whitespace / self-closing slash immediately before
-// `>`, matched sticky at whatever cursor `scanTagBody`'s attribute loop
-// stopped at.
-const TAG_CLOSE_RE = /\s*\/?>/y;
+//
+// The separators `[\s/]+` before the name are skipped by `skipWhile`, one
+// character at a time, and are not part of the pattern.
+const ATTR_TOKEN_RE = /[a-zA-Z-]+(?:=(?:"[^"<]*"|'[^'<]*'|[^\s<>]*))?/y;
+// The optional self-closing slash and the `>`, matched sticky after the
+// whitespace at whatever cursor `scanTagBody`'s attribute loop stopped at.
+const TAG_CLOSE_RE = /\/?>/y;
+
+/** The index of the first character from `at` on that is not one of `chars`. */
+function skipWhile(html: string, at: number, chars: RegExp): number {
+  let cursor = at;
+  while (cursor < html.length && chars.test(html.charAt(cursor))) cursor += 1;
+  return cursor;
+}
 
 // Re-tokenizes one tag's already-bounded attribute text (see `scanTagBody`)
 // to pull out name/value pairs for allowlist filtering. This has the same
@@ -135,12 +144,14 @@ function scanTagBody(
 ): { tagEnd: number; rawAttrs: string } | null {
   let cursor = nameEnd;
   for (;;) {
-    ATTR_TOKEN_RE.lastIndex = cursor;
+    const name = skipWhile(html, cursor, /[\s/]/);
+    if (name === cursor) break;
+    ATTR_TOKEN_RE.lastIndex = name;
     if (!ATTR_TOKEN_RE.exec(html)) break;
     cursor = ATTR_TOKEN_RE.lastIndex;
   }
   const rawAttrs = html.slice(nameEnd, cursor);
-  TAG_CLOSE_RE.lastIndex = cursor;
+  TAG_CLOSE_RE.lastIndex = skipWhile(html, cursor, /\s/);
   if (!TAG_CLOSE_RE.exec(html)) return null;
   return { tagEnd: TAG_CLOSE_RE.lastIndex, rawAttrs };
 }

@@ -825,8 +825,9 @@ has the subscriptions, the message and the encryption. This package decides what
 sent, and when.
 
 - An inbox row is queued (`push_queue`) when it is stored, and only when the list
-  of notifications would show it: the same SQL decides both. Nothing is sent while
-  a peer's request waits.
+  of notifications would show it: the same SQL decides both. It leaves out a like
+  or a boost of someone else's post, and what the owner did, which a group can
+  send back, also as an `Announce` of the whole activity (FEP-1b12). Nothing is sent while a peer's request waits.
 - The alarm sends, after it read the profile of an actor that is new here, so that
   the message can name the account. Each subscription has its own row and its own
   retries, with the backoff and the attempts ceiling of deliveries. A notification
@@ -835,8 +836,9 @@ sent, and when.
   send it again. A push service that took a message while the object stopped can
   still get it twice.
 - The alarm reads the row again before each try. It MUST NOT send for an activity
-  that was undone or removed, or for an account that the owner blocked, or muted
-  with its notifications.
+  that was undone or removed, for a follow that ended, for a request that the
+  owner answered, or for an account that the owner blocked, or muted with its
+  notifications.
 - A relayed activity MUST wait until its origin confirmed it, unless
   `verifyRelayedObjects` is `off`: a push cannot be taken back.
 - The key is persisted in the Durable Object, like `integrityKey`, because an alarm

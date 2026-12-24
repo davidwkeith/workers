@@ -6,7 +6,15 @@
 import { env, runInDurableObject } from "cloudflare:test";
 import type { WebPushConfig } from "@dwk/mastodon-api";
 import { decodeSnowflake } from "@dwk/mastodon-api";
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 
 import {
   createPushApp,
@@ -194,10 +202,24 @@ class Site {
     );
   }
 
-  /** Do the queued work, as if its time had come. */
-  async work(): Promise<void> {
-    await this.sql(`UPDATE push_queue SET next_at = 0`);
-    await this.internal(`${this.iri}/__deliver`);
+  /**
+   * Do the queued work, as if its time had come, in `passes` at once. The clock
+   * goes forward and the queue does not go back: with a time in the past, the
+   * real alarm runs too, and takes a part of the work from this pass.
+   */
+  async work(passes = 1): Promise<void> {
+    const due = Date.now() + 5_000;
+    await this.sql(`UPDATE push_queue SET next_at = ?`, due);
+    const clock = vi.spyOn(Date, "now").mockReturnValue(due + 1);
+    try {
+      await Promise.all(
+        Array.from({ length: passes }, () =>
+          this.internal(`${this.iri}/__deliver`),
+        ),
+      );
+    } finally {
+      clock.mockRestore();
+    }
   }
 
   queue(): Promise<{ attempts: number; subscription: number | null }[]> {
@@ -308,6 +330,78 @@ describe("Web Push", () => {
     expect(requests).toHaveLength(1);
   });
 
+  it("leaves out likes of other people's posts, and what the owner did", async () => {
+    const site = new Site(freshConfig());
+    await site.subscribe();
+    const requests = relay();
+    const foreign = "https://b.example/posts/1";
+    await site.receive({ type: "Like", object: foreign });
+    await site.receive({ type: "EmojiReact", object: { id: foreign } });
+    // A group sends the owner's own reply and like back.
+    const own = `${site.iri}/outbox/1`;
+    await site.receive({
+      type: "Create",
+      actor: site.iri,
+      object: note({ inReplyTo: own, attributedTo: site.iri }),
+    });
+    await site.receive({ type: "Like", actor: site.iri, object: own });
+    // Or it announces the whole activity, which is no boost of a post.
+    await site.receive({
+      type: "Announce",
+      actor: GROUP,
+      object: {
+        id: own,
+        type: "Create",
+        actor: site.iri,
+        object: note({ attributedTo: site.iri }),
+      },
+    });
+    expect(await site.sql(`SELECT seq FROM inbox`)).toHaveLength(5);
+    expect(await site.queue()).toEqual([]);
+    await site.work();
+    expect(requests).toEqual([]);
+    // The list has the same rule.
+    const list = await site.api("GET", "/api/v1/notifications");
+    expect(await list.json()).toEqual([]);
+  });
+
+  it("sends nothing for a follow that ended before the push", async () => {
+    const site = new Site(freshConfig());
+    await site.subscribe();
+    const requests = relay();
+    const follow = { type: "Follow", object: site.iri };
+    await site.receive(follow);
+    await site.receive({ type: "Undo", object: { ...follow, actor: ALICE } });
+    expect(await site.queue()).toHaveLength(1);
+    await site.work();
+    expect(requests).toEqual([]);
+    expect(await site.queue()).toEqual([]);
+  });
+
+  it("says that an account asks to follow, and not that it follows", async () => {
+    const base = freshConfig();
+    const site = new Site({
+      ...base,
+      actor: { ...base.actor, manuallyApprovesFollowers: true },
+    });
+    await site.subscribe(["follow", "follow_request"]);
+    const requests = relay();
+    await site.receive({ type: "Follow", object: site.iri });
+    await site.work();
+    expect(requests).toHaveLength(1);
+    expect(await read(requests[0])).toMatchObject({
+      notification_type: "follow_request",
+      title: "alice has requested to follow you",
+    });
+
+    // The owner answers a request before its push goes out.
+    const bob = "https://remote.example/users/bob";
+    await site.receive({ type: "Follow", actor: bob, object: site.iri });
+    await site.sql(`UPDATE followers SET accepted_at = 1 WHERE actor = ?`, bob);
+    await site.work();
+    expect(requests).toHaveLength(1);
+  });
+
   it("sends only the alerts that the app asked for", async () => {
     const site = new Site(freshConfig());
     await site.subscribe(["mention"]);
@@ -411,6 +505,10 @@ describe("Web Push", () => {
       input: RequestInfo | URL,
       init?: RequestInit,
     ) => {
+      // The profile of the account, which the alarm can read in the same pass.
+      if (!String(input).startsWith("https://relay.example/")) {
+        throw new TypeError(String(input));
+      }
       const isBad = String(input).endsWith("/bad");
       const response = await service.fetch(input, init);
       return isBad && isDown ? new Response(null, { status: 503 }) : response;
@@ -465,9 +563,7 @@ describe("Web Push", () => {
     await site.subscribe();
     const requests = relay();
     await site.receive({ type: "Like", object: `${site.iri}/outbox/1` });
-    await site.sql(`UPDATE push_queue SET next_at = 0`);
-    const url = `${site.iri}/__deliver`;
-    await Promise.all([site.internal(url), site.internal(url)]);
+    await site.work(2);
     expect(requests).toHaveLength(1);
   });
 

@@ -41,13 +41,13 @@ const MAX_HTML_CHARS = 10_000;
 export interface PushNotification {
   /** The snowflake id that the notification routes give it. */
   readonly id: string;
-  readonly type: (typeof NOTIFICATION_TYPES)[number];
+  readonly type: (typeof NOTIFICATION_TYPES)[number] | "follow_request";
   /** The IRI of the account that caused it. */
   readonly actor: string;
   readonly profile?: BackendActorProfile | null;
   /**
    * The AS2 object that it is about: the post with the mention, or the owner's
-   * own that was liked or boosted. Absent for a follow.
+   * own that was liked or boosted. Absent for a follow and a request to follow.
    */
   readonly post?: unknown;
 }
@@ -96,6 +96,7 @@ const TITLES: Readonly<
   favourite: (name) => `${name} favorited your post`,
   reblog: (name) => `${name} boosted your post`,
   follow: (name) => `${name} is now following you`,
+  follow_request: (name) => `${name} has requested to follow you`,
 };
 
 /**
@@ -128,7 +129,7 @@ export function pushMessage(
     notification_type: type,
     title: TITLES[type](truncate(name || acct, MAX_NAME_CHARS)),
     body:
-      type === "follow"
+      type === "follow" || type === "follow_request"
         ? excerpt(profile?.summary)
         : excerpt(summary) || excerpt(content),
   });
