@@ -35,6 +35,7 @@ import {
 } from "./approval.js";
 import type { ConformanceEnv } from "./config.js";
 import { configsFor, REMOTE_INTERACTION_PATH, USERNAME } from "./config.js";
+import { createTestEvent, TEST_EVENT_PATH } from "./event.js";
 import { createHome } from "./home.js";
 import { createPostPermalinks } from "./posts.js";
 import { createWebmentionSendTrigger } from "./webmention-send.js";
@@ -131,6 +132,12 @@ export function buildMounts(env: ConformanceEnv): readonly Mount[] {
       name: "@dwk/websub",
       matches: (u) => u.pathname === "/websub",
       handler: createWebSub(c.websub),
+    },
+    {
+      // Before the actor's own mount, which owns every path beneath it.
+      name: "test event",
+      matches: (u) => u.pathname === TEST_EVENT_PATH,
+      handler: createTestEvent(env),
     },
     {
       name: "@dwk/activitypub",

@@ -20,6 +20,7 @@ Worker".
 | `/webmention`                                                                    | `@dwk/webmention`                                              |
 | `/webmention/send`                                                               | webmention sender trigger (owner-gated, see below)              |
 | `/websub`                                                                        | `@dwk/websub`                                                  |
+| `/users/conformance/events/rsvp-test`                                            | test event for the hosted `rsvp` case, not a real event        |
 | `/users/conformance*`, `/inbox`, `/.well-known/nodeinfo`, `/nodeinfo/*`          | `@dwk/activitypub`                                             |
 | `/storage/<account>/*`                                                           | `@dwk/remotestorage`                                           |
 | `/pod/*`                                                                         | `@dwk/solid-pod` (LDP door)                                    |
