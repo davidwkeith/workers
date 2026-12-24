@@ -894,6 +894,7 @@ describe("statusEntity visibility, mentions and hashtags", () => {
     [[{ type: "Hashtag", href: "javascript:alert(1)", name: "#x" }]],
     [[{ type: "Hashtag", href: 5, name: "#x" }]],
     [[{ type: "Hashtag", name: "#\ud800" }]],
+    [[{ type: "Hashtag", name: "#.." }]],
   ])("answers no hashtag, and still the post, for %j", (tag) => {
     const post = status({ content: "<p>hi</p>", tag });
     expect(post.tags).toEqual([]);

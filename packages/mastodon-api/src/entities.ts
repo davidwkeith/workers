@@ -664,8 +664,9 @@ function hashtags(tag: unknown, baseUrl: string): Record<string, unknown>[] {
     if (!item || typeof item !== "object") return [];
     const { type, href, name: label } = item as Record<string, unknown>;
     if (type !== "Hashtag" || typeof label !== "string") return [];
-    // `encodeURIComponent` throws for half of a surrogate pair (`Cs`).
-    const name = /^#?([^\s#\p{Cs}]+)$/u.exec(label.trim())?.[1];
+    // Not only dots, which are steps in a path. `encodeURIComponent` throws for
+    // half of a surrogate pair (`Cs`).
+    const name = /^#?(?!\.+$)([^\s#\p{Cs}]+)$/u.exec(label.trim())?.[1];
     if (!name || seen.has(name.toLowerCase())) return [];
     const url =
       href === undefined || href === null
