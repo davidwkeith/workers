@@ -28,7 +28,7 @@ nice-to-have.
 
 ## ActivityPub / Fediverse conformance
 
-- Real-world federation against Mastodon (target `node` in `status.json`,
+- Real-world federation against Mastodon (target `mastodon` in `status.json`,
   tested manually) plus a [Fedify](https://fedify.dev/)-based interop peer
   (target `fedify`) — a second, automatable federation implementation that
   runs in CI without a full Mastodon instance (issue #246). Fedify is a
@@ -69,14 +69,22 @@ lifecycle tests are green.
   `changeset publish`, so a stable publish is impossible until conformance is
   recorded green. 0.x packages are exempt. The guard is unit-tested via
   `pnpm test:gate`.
+- **Evidence for the integration row:** the tests that CI runs. Each case in a
+  `passing` row is the exact title of a test, and the guard checks that the test
+  exists.
+- **Node host:** its rows are information and do not block an npm release,
+  because `@dwk/server` is private.
+- **Groups:** packages can go stable in groups. See
+  [`RELEASING.md`](../RELEASING.md).
 - **CI:** [`.github/workflows/conformance.yml`](../.github/workflows/conformance.yml)
   runs the gate and the integration lifecycle tests (`pnpm test:integration`) on
-  every PR/push. The hosted suites (micropub.rocks, webmention.rocks, Solid
-  conformance) require a deployed, publicly reachable Worker, so they run on
+  every PR/push, and the published suites for the libraries. The hosted suites
+  require a deployed, publicly reachable Worker. WebDAV and ActivityPub run on
   `workflow_dispatch`/schedule via
   [`scripts/conformance/run-suite.mjs`](../scripts/conformance/run-suite.mjs)
-  against a target URL; results are recorded by hand (or by a follow-up job)
-  into `status.json`, which the release gate reads.
+  against a target URL. micropub.rocks, webmention.rocks and the Solid harness
+  are manual. Results are recorded by hand into `status.json`, which the release
+  gate reads.
 - **Target:** the hosted suites run against the composed conformance Worker
   ([`packages/conformance-target`](../packages/conformance-target/README.md)),
   deployed to `conformance.dwk.io` by the `deploy-target` job.

@@ -12,6 +12,13 @@
  * integration lifecycle status is not "passing" is a violation, and the gate
  * exits non-zero so `pnpm release` (and CI) refuses to proceed.
  *
+ * A target declared with `"gates": false` (the self-hosted Node host) is
+ * information only: its rows are reported and never block an npm release.
+ *
+ * An integration row is "passing" because named tests pass in CI. So each case
+ * in it is the exact title of a test, and `findMissingCases` refuses a row, at
+ * any version, that names a test which is not there.
+ *
  * Pure-data and importable: `evaluateReleaseGate` is unit-tested by
  * scripts/release-gate.test.mjs without spawning the CLI.
  *
@@ -20,7 +27,7 @@
  *   node scripts/release-gate.mjs --report   # print the status table only
  */
 
-import { readFileSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { argv, exit, stdout } from "node:process";
@@ -126,6 +133,7 @@ export function loadStatus(root = ROOT) {
  */
 export function evaluateReleaseGate({ packages, status }) {
   const violations = [];
+  const gates = (target) => status.targets?.[target]?.gates !== false;
   for (const pkg of packages) {
     if (!isStable(pkg.version)) continue;
 
@@ -156,8 +164,15 @@ export function evaluateReleaseGate({ packages, status }) {
           `${pkg.name}@${pkg.version}: conformance suite "${suite}" is "${status}" (must be "passing").`,
         );
       }
-      // Per-target results (e.g. the self-hosted Node host) gate too.
+      if (status === "not-applicable" && !result.reason) {
+        violations.push(
+          `${pkg.name}@${pkg.version}: conformance suite "${suite}" is "not-applicable" without a "reason".`,
+        );
+      }
+      // Per-target results (e.g. a federation peer) gate too, unless the target
+      // is declared as information only.
       for (const [target, tResult] of Object.entries(result?.targets ?? {})) {
+        if (!gates(target)) continue;
         const tStatus = tResult?.status;
         if (tStatus !== "passing" && tStatus !== "not-applicable") {
           violations.push(
@@ -175,6 +190,7 @@ export function evaluateReleaseGate({ packages, status }) {
     for (const [target, tResult] of Object.entries(
       entry.integration?.targets ?? {},
     )) {
+      if (!gates(target)) continue;
       const tStatus = tResult?.status;
       if (tStatus !== "passing" && tStatus !== "not-applicable") {
         violations.push(
@@ -184,6 +200,69 @@ export function evaluateReleaseGate({ packages, status }) {
     }
   }
   return violations;
+}
+
+/**
+ * Read the source of the tests that can prove a package's integration cases:
+ * its own, and those of the composed conformance target, which runs every
+ * endpoint package in the Workers runtime.
+ * @param {string} dir directory name under packages/
+ * @param {string} [root]
+ */
+export function readTests(dir, root = ROOT) {
+  return [dir, "conformance-target"]
+    .map((name) => join(root, "packages", name, "src"))
+    .filter((src) => existsSync(src))
+    .flatMap((src) =>
+      readdirSync(src)
+        .filter((file) => file.endsWith(".test.ts"))
+        .map((file) => readFileSync(join(src, file), "utf8")),
+    )
+    .join("\n");
+}
+
+/**
+ * Find integration rows that claim "passing" without named tests as evidence.
+ * Returns a list of human-readable violation strings.
+ *
+ * This reads the source, not a test report. It refuses `it.skip` and a line
+ * comment, but it does not see a `describe.skip` or a block comment around a test.
+ *
+ * @param {{ packages: { name: string, dir: string }[], status: any, testsOf?: (dir: string) => string }} input
+ * @returns {string[]}
+ */
+export function findMissingCases({ packages, status, testsOf = readTests }) {
+  const violations = [];
+  for (const pkg of packages) {
+    const integration = status.packages?.[pkg.name]?.integration;
+    if (integration?.status !== "passing") continue;
+    const cases = integration.cases ?? [];
+    if (cases.length === 0) {
+      violations.push(
+        `${pkg.name}: integration is "passing" but names no test in "cases".`,
+      );
+      continue;
+    }
+    const tests = testsOf(pkg.dir);
+    for (const title of cases) {
+      // The title as the first argument of it(...), on its line or the next.
+      // it( must start the line, so that a commented-out test does not count.
+      const call = new RegExp(
+        `^[ \\t]*it\\(\\s*${escapeRegExp(JSON.stringify(title))}`,
+        "m",
+      );
+      if (!call.test(tests)) {
+        violations.push(
+          `${pkg.name}: no test has the title "${title}", which its integration "cases" name.`,
+        );
+      }
+    }
+  }
+  return violations;
+}
+
+function escapeRegExp(text) {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 /**
@@ -224,7 +303,10 @@ function main() {
     exit(0);
   }
 
-  const violations = evaluateReleaseGate({ packages, status });
+  const violations = [
+    ...findMissingCases({ packages, status }),
+    ...evaluateReleaseGate({ packages, status }),
+  ];
   if (violations.length > 0) {
     stdout.write("Release gate FAILED. Stable releases are blocked:\n");
     for (const v of violations) stdout.write(`  ✗ ${v}\n`);

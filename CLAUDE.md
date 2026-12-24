@@ -231,9 +231,9 @@ forever-stable** — apps persist state against them, so never rename one.
 decision (a worker entry or a `libraries` exclusion).
 
 `.github/workflows/conformance.yml` is separate from `ci.yml`: the cheap
-`release-gate` and `integration` jobs run on every PR/push, while `hosted-suite`
-needs a deployed, publicly reachable Worker and so runs only on
-`workflow_dispatch` or the weekly Monday schedule.
+`release-gate`, `integration` and `library-suites` jobs run on every PR/push,
+while `hosted-suite` needs a deployed, publicly reachable Worker and so runs only
+on `workflow_dispatch` or the weekly Monday schedule.
 
 ## Where the requirements live
 

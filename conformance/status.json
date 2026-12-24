@@ -7,8 +7,13 @@
       "host": "workerd"
     },
     "node": {
-      "description": "Self-hosted Node/Express host — the @dwk/server Docker image or dwk-serve bin.",
-      "host": "@dwk/server"
+      "description": "Self-hosted Node/Express host — the @dwk/server Docker image or dwk-serve bin. Information only: @dwk/server is private, so these rows do not block an npm release.",
+      "host": "@dwk/server",
+      "gates": false
+    },
+    "mastodon": {
+      "description": "Manual federation run of @dwk/activitypub against a live Mastodon instance: follow, reply, like and boost in both directions.",
+      "host": "mastodon"
     },
     "fedify": {
       "description": "Fedify-based ActivityPub interop peer (scripts/conformance/fedify-peer.mjs) — a second, automatable federation implementation to test @dwk/activitypub against, alongside manual testing against Mastodon (issue #246).",
@@ -114,8 +119,20 @@
         }
       },
       "integration": {
-        "status": "pending",
-        "cases": [],
+        "status": "passing",
+        "cases": [
+          "accepts a valid source/target under the receiver's host",
+          "validates synchronously, enqueues, and returns 202",
+          "rejects a foreign target with 400 and does not enqueue",
+          "stores a verified mention and acks",
+          "removes a mention whose source no longer links",
+          "retries a job when verification throws",
+          "upserts on the (source, target) key",
+          "discovers the endpoint then POSTs source and target",
+          "re-sends to every recorded target and clears accepted rows",
+          "logs ssrf.blocked when a redirect points at an internal host",
+          "webmention accepts a well-formed mention for our origin"
+        ],
         "targets": {
           "node": {
             "status": "passing"
@@ -127,8 +144,19 @@
       "standard": "IndieAuth",
       "suites": {},
       "integration": {
-        "status": "pending",
-        "cases": [],
+        "status": "passing",
+        "cases": [
+          "serves a discoverable metadata document",
+          "runs end to end and issues a DPoP-bound access token",
+          "requires PKCE",
+          "rejects a cross-origin redirect_uri",
+          "rejects a wrong PKCE verifier",
+          "redeems each code only once",
+          "revokes an issued token",
+          "describes an active DPoP-bound token, cnf included",
+          "reports a revoked, forged, or missing token as inactive, with no reason",
+          "completes the sign-in with an authorization code"
+        ],
         "targets": {
           "node": {
             "status": "passing"
@@ -166,12 +194,14 @@
       "standard": "Microsub",
       "suites": {},
       "integration": {
-        "status": "pending",
+        "status": "passing",
         "cases": [
-          "follow discovers a feed and populates the channel timeline",
-          "timeline paginates with before/after cursors",
-          "mark_read clears the per-channel unread count",
-          "scheduled poll appends new entries deduped across runs"
+          "follows a feed, populates the timeline, marks read, and unfollows",
+          "paginates with before/after cursors",
+          "dedupes across inserts and tracks read state + unread counts",
+          "enqueues one poll job per distinct followed feed",
+          "polls a feed and appends new entries, deduping across runs",
+          "rejects a missing token, a wrong-owner token, and a missing scope"
         ],
         "targets": {
           "node": {
@@ -184,8 +214,15 @@
       "standard": "WebFinger",
       "suites": {},
       "integration": {
-        "status": "pending",
-        "cases": [],
+        "status": "passing",
+        "cases": [
+          "webfinger resolves the test acct: resource",
+          "returns 200 with the JRD for a controlled resource",
+          "returns only the matching link when a rel is supplied",
+          "returns 400 when the resource parameter is absent",
+          "returns 404 for a resource this server does not control",
+          "advertises permissive CORS on a successful response"
+        ],
         "targets": {
           "node": {
             "status": "passing"
@@ -197,8 +234,13 @@
       "standard": "Web Host Metadata (RFC 6415)",
       "suites": {},
       "integration": {
-        "status": "pending",
-        "cases": [],
+        "status": "passing",
+        "cases": [
+          "host-meta advertises the lrdd template",
+          "serves XRD by default at /.well-known/host-meta",
+          "serves JRD on the .json path",
+          "advertises the same links in both representations"
+        ],
         "targets": {
           "node": {
             "status": "passing"
@@ -214,7 +256,7 @@
           "report": null,
           "lastRun": null,
           "targets": {
-            "node": {
+            "mastodon": {
               "status": "pending",
               "report": null,
               "lastRun": null
@@ -255,7 +297,7 @@
         ],
         "targets": {
           "node": {
-            "status": "pending"
+            "status": "passing"
           }
         }
       }
@@ -276,7 +318,12 @@
           "create/get/list/put/delete record lifecycle commits and reads back",
           "uploadBlob stores by raw CID and getBlob serves it",
           "getRepo exports a CAR whose root commit verifies against the did:web key"
-        ]
+        ],
+        "targets": {
+          "node": {
+            "status": "passing"
+          }
+        }
       }
     },
     "@dwk/vc": {
@@ -290,7 +337,8 @@
         "vc-data-model-2.0": {
           "status": "not-applicable",
           "report": null,
-          "lastRun": null
+          "lastRun": null,
+          "reason": "The W3C suite needs a cryptosuite with RDF canonicalization (eddsa-rdfc-2022), and this package has only the JCS ones. vc-data-integrity-jcs covers proof verification, not the rules of the data model."
         }
       },
       "integration": {
@@ -367,7 +415,7 @@
         ],
         "targets": {
           "node": {
-            "status": "pending"
+            "status": "passing"
           }
         }
       }
@@ -413,17 +461,26 @@
         }
       },
       "integration": {
-        "status": "pending",
+        "status": "passing",
         "cases": [
-          "app-password Basic auth (HTTPS-only) resolves to a WebID; scope ∩ WAC narrows access",
-          "Class 2 LOCK blocks an unkeyed write/DELETE/MOVE (423) and admits the keyed one",
-          "PROPFIND Depth 0/1 projects live properties; .acl/.meta are 404 and omitted",
-          "PUT/GET round-trip with extension-based content-type inference",
-          "COPY/MOVE honour Depth and Overwrite"
+          "rejects a non-HTTPS request before parsing credentials",
+          "demands Basic credentials and rejects a wrong password",
+          "honours a read-only app-password scope by refusing writes (scope ∩ WAC)",
+          "applies WAC: a denied authorize() yields 403 even within scope",
+          "locks a resource, blocks an unkeyed write with 423, and admits the keyed write",
+          "blocks DELETE and MOVE of a locked resource without the token",
+          "returns a 207 multistatus for Depth 0 with live properties",
+          "lists children at Depth 1 and omits auxiliary .acl resources",
+          "returns 404 for every verb against an auxiliary .acl resource",
+          "stores and serves a blob, inferring text/turtle from the extension",
+          "copies a resource and moves another, dropping the source",
+          "copies a collection without its members at Depth: 0",
+          "refuses to overwrite when Overwrite: F and the destination exists",
+          "mints an app password and writes through the WebDAV door"
         ],
         "targets": {
           "node": {
-            "status": "pending"
+            "status": "passing"
           }
         }
       }
@@ -451,7 +508,12 @@
     },
     "@dwk/wac": {
       "standard": null,
-      "suites": {},
+      "suites": {
+        "external": {
+          "status": "not-applicable",
+          "reason": "The Solid conformance harness tests access control on a deployed pod, so @dwk/solid-pod records it."
+        }
+      },
       "integration": {
         "status": "not-applicable",
         "cases": []
@@ -459,7 +521,13 @@
     },
     "@dwk/rdf": {
       "standard": null,
-      "suites": {},
+      "suites": {
+        "w3c-rdf-tests": {
+          "status": "passing",
+          "report": "https://github.com/davidwkeith/workers/actions/runs/51653369822",
+          "lastRun": "2026-12-24T19:32:04Z"
+        }
+      },
       "integration": {
         "status": "not-applicable",
         "cases": []
@@ -467,7 +535,12 @@
     },
     "@dwk/safe-fetch": {
       "standard": null,
-      "suites": {},
+      "suites": {
+        "external": {
+          "status": "not-applicable",
+          "reason": "No standard: a policy for outgoing requests. Unit tests cover the address, redirect and size limits."
+        }
+      },
       "integration": {
         "status": "not-applicable",
         "cases": []
@@ -475,7 +548,12 @@
     },
     "@dwk/calendar": {
       "standard": "iCalendar / JSCalendar",
-      "suites": {},
+      "suites": {
+        "external": {
+          "status": "not-applicable",
+          "reason": "RFC 5545 and RFC 8984 have no published test suite. Unit tests cover the output."
+        }
+      },
       "integration": {
         "status": "not-applicable",
         "cases": []
@@ -485,8 +563,14 @@
       "standard": null,
       "suites": {},
       "integration": {
-        "status": "pending",
-        "cases": []
+        "status": "passing",
+        "cases": [
+          "inserts and reads back via first()",
+          "batch() is atomic and reports per-statement meta",
+          "serialises concurrent requests to one id (single-writer guarantee)",
+          "fires alarm() at the scheduled time, deleting the alarm first",
+          "fires registered handlers with a ScheduledController shape"
+        ]
       }
     },
     "@dwk/deno-host": {
@@ -499,7 +583,12 @@
     },
     "@dwk/dpop": {
       "standard": null,
-      "suites": {},
+      "suites": {
+        "external": {
+          "status": "not-applicable",
+          "reason": "RFC 9449 has no published test suite for a server. Unit tests cover the proof checks, and the integration tests of @dwk/indieauth and @dwk/solid-oidc check the proofs."
+        }
+      },
       "integration": {
         "status": "not-applicable",
         "cases": []
@@ -507,7 +596,12 @@
     },
     "@dwk/esi": {
       "standard": null,
-      "suites": {},
+      "suites": {
+        "external": {
+          "status": "not-applicable",
+          "reason": "The W3C note Edge Side Includes 1.0 has no published test suite. Unit tests cover the supported subset."
+        }
+      },
       "integration": {
         "status": "not-applicable",
         "cases": []
@@ -529,7 +623,12 @@
     },
     "@dwk/log": {
       "standard": null,
-      "suites": {},
+      "suites": {
+        "external": {
+          "status": "not-applicable",
+          "reason": "No standard: an internal event and metrics interface. Unit tests cover it."
+        }
+      },
       "integration": {
         "status": "not-applicable",
         "cases": []
@@ -551,7 +650,12 @@
     },
     "@dwk/oauth": {
       "standard": null,
-      "suites": {},
+      "suites": {
+        "external": {
+          "status": "not-applicable",
+          "reason": "The suites for OAuth test a deployed authorization server, not a library. @dwk/solid-oidc and @dwk/mastodon-api test the flows."
+        }
+      },
       "integration": {
         "status": "not-applicable",
         "cases": []
@@ -561,8 +665,17 @@
       "standard": null,
       "suites": {},
       "integration": {
-        "status": "pending",
-        "cases": []
+        "status": "passing",
+        "cases": [
+          "writes and reads quads transactionally and round-trips the StoredQuad shape",
+          "applies an N3-Patch deletes+inserts atomically",
+          "rejects a failed If-Match without mutating state",
+          "enforces If-None-Match: * (create-only) inside the write transaction",
+          "routes small RDF to SQLite quads and oversized bodies to R2 blobs",
+          "flips the pointer to a new content-addressed key and outboxes the old one",
+          "drops the pointer immediately but reclaims R2 only after the safety window",
+          "reclaims orphans using only the D1 tracking store and R2"
+        ]
       }
     },
     "@dwk/server": {
@@ -588,7 +701,13 @@
     },
     "@dwk/mcp": {
       "standard": "Model Context Protocol",
-      "suites": {},
+      "suites": {
+        "mcp-conformance": {
+          "status": "passing",
+          "report": "https://github.com/davidwkeith/workers/actions/runs/51653369822",
+          "lastRun": "2026-12-24T19:32:04Z"
+        }
+      },
       "integration": {
         "status": "not-applicable",
         "cases": []
@@ -598,8 +717,15 @@
       "standard": "Solid-OIDC",
       "suites": {},
       "integration": {
-        "status": "pending",
-        "cases": [],
+        "status": "passing",
+        "cases": [
+          "serves an OIDC discovery document with the Solid-OIDC marker",
+          "serves JWKS with the public key only (no private scalar)",
+          "issues a DPoP-bound access token whose claims a Solid RS accepts",
+          "requires a DPoP proof at the token endpoint",
+          "rejects a wrong PKCE verifier",
+          "rejects a replayed (already-used) code"
+        ],
         "targets": {
           "node": {
             "status": "passing"

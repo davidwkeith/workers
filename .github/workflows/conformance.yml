@@ -1,8 +1,8 @@
 name: Conformance
 
 # Wires conformance + the release gate into CI (issue #12). The cheap, always-on
-# jobs (release-gate, mastodon-schema, integration) run on every PR/push and
-# gate stable releases. deploy-target auto-deploys packages/conformance-target to
+# jobs (release-gate, mastodon-schema, library-suites, integration) run on every
+# PR/push and gate stable releases. deploy-target auto-deploys packages/conformance-target to
 # conformance.dwk.io on every push to main, in addition to on demand
 # (workflow_dispatch) or the weekly schedule. The hosted conformance suites
 # need a deployed, publicly reachable Worker, so they only run on demand or on
@@ -21,7 +21,9 @@ on:
         description: "Which hosted suite to run"
         required: true
         type: choice
-        options: [micropub, webmention, solid, webdav, activitypub]
+        # Only the suites that this workflow really runs. The others are
+        # manual: conformance/README.md, "Running a hosted suite".
+        options: [webdav, activitypub]
       target_url:
         description: "Base URL of a deployed target to test"
         required: false
@@ -58,7 +60,7 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - name: Unit-test the release gate
+      - name: Unit-test the release gate and the group script
         run: pnpm test:gate
       - name: Enforce release gate
         run: pnpm release:gate
@@ -87,6 +89,35 @@ jobs:
         run: pnpm test:mastodon-schema
       - name: Compare the answers with the schema
         run: node scripts/mastodon-schema/check.mjs --report >> "$GITHUB_STEP_SUMMARY"
+
+  # Published suites for the libraries that need no deployed target. Each suite
+  # is fixed to one version, so a change there cannot break an unrelated PR.
+  library-suites:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: w3c/rdf-tests
+          ref: d50a26826f57e04c356d5c30f47fc03125d2a370
+          path: rdf-tests
+          sparse-checkout: rdf/rdf11
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Build the packages under test
+        run: pnpm --filter "@dwk/rdf..." --filter "@dwk/mcp..." build
+      - name: Unit-test the RDF runner
+        run: pnpm test:rdf-suite
+      - name: W3C RDF 1.1 syntax tests (@dwk/rdf)
+        run: node scripts/conformance/rdf-suite.mjs rdf-tests
+      - name: MCP conformance suite (@dwk/mcp)
+        if: always()
+        run: node scripts/conformance/mcp-suite.mjs
 
   # Verb-lifecycle integration tests (authenticated GET-through-WAC; PATCH with
   # where/conflict; If-Match preconditioned writes) under workerd/Miniflare.
@@ -158,12 +189,12 @@ jobs:
     if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
     runs-on: ubuntu-latest
     strategy:
-      # One suite's failure must not cancel the others: a stale WebDAV
-      # credential cancelled solid/activitypub/webmention on the weekly runs
-      # (#446), so those suites had no result although their code was fine.
+      # Micropub, Webmention and Solid are not here: nothing in this job can
+      # drive them, so a job for them printed the steps and went green without a
+      # test. One suite's failure must not cancel the other (#446).
       fail-fast: false
       matrix:
-        standard: ${{ github.event_name == 'workflow_dispatch' && fromJSON(format('["{0}"]', inputs.standard)) || fromJSON('["micropub","webmention","solid","webdav","activitypub"]') }}
+        standard: ${{ github.event_name == 'workflow_dispatch' && fromJSON(format('["{0}"]', inputs.standard)) || fromJSON('["webdav","activitypub"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
@@ -175,8 +206,7 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       # litmus is a real CLI the WebDAV dispatcher shells out to; the Fedify
-      # peer (activitypub) is a devDependency already installed above; the
-      # other suites are hosted web services that need no local tooling.
+      # peer (activitypub) is a devDependency already installed above.
       - name: Install litmus (WebDAV)
         if: matrix.standard == 'webdav'
         run: sudo apt-get update && sudo apt-get install -y litmus

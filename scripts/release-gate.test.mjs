@@ -15,6 +15,7 @@ import {
   isStable,
   parseVersion,
   evaluateReleaseGate,
+  findMissingCases,
   loadPackages,
 } from "./release-gate.mjs";
 
@@ -185,7 +186,9 @@ test('"not-applicable" suites and integration do not block', () => {
     status: {
       packages: {
         "@dwk/dpop": {
-          suites: { dummy: { status: "not-applicable" } },
+          suites: {
+            external: { status: "not-applicable", reason: "none exists" },
+          },
           integration: { status: "not-applicable" },
         },
       },
@@ -242,7 +245,7 @@ test("a major-version-2 stable package with empty suites and not-applicable inte
   assert.match(violations[0], /no conformance suites/);
 });
 
-test("a stable package with a pending per-target (node) suite is blocked", () => {
+test("a stable package with a pending per-target suite is blocked", () => {
   const violations = evaluateReleaseGate({
     packages: [{ name: "@dwk/micropub", version: "1.0.0" }],
     status: {
@@ -251,7 +254,7 @@ test("a stable package with a pending per-target (node) suite is blocked", () =>
           suites: {
             "micropub.rocks": {
               status: "passing",
-              targets: { node: { status: "pending" } },
+              targets: { fedify: { status: "pending" } },
             },
           },
           integration: { status: "passing" },
@@ -260,10 +263,10 @@ test("a stable package with a pending per-target (node) suite is blocked", () =>
     },
   });
   assert.equal(violations.length, 1);
-  assert.match(violations[0], /target "node"/);
+  assert.match(violations[0], /target "fedify"/);
 });
 
-test("a stable package with a failing per-target (node) integration is blocked", () => {
+test("a stable package with a failing per-target integration is blocked", () => {
   const violations = evaluateReleaseGate({
     packages: [{ name: "@dwk/solid-pod", version: "1.0.0" }],
     status: {
@@ -272,14 +275,14 @@ test("a stable package with a failing per-target (node) integration is blocked",
           suites: { "solid-conformance": { status: "passing" } },
           integration: {
             status: "passing",
-            targets: { node: { status: "failing" } },
+            targets: { fedify: { status: "failing" } },
           },
         },
       },
     },
   });
   assert.equal(violations.length, 1);
-  assert.match(violations[0], /integration lifecycle tests on target "node"/);
+  assert.match(violations[0], /integration lifecycle tests on target "fedify"/);
 });
 
 test("passing / not-applicable per-target results do not block", () => {
@@ -303,4 +306,79 @@ test("passing / not-applicable per-target results do not block", () => {
     },
   });
   assert.deepEqual(violations, []);
+});
+
+test("a target that does not gate is information only", () => {
+  const violations = evaluateReleaseGate({
+    packages: [{ name: "@dwk/webdav", version: "1.0.0" }],
+    status: {
+      targets: { node: { description: "Node host", gates: false } },
+      packages: {
+        "@dwk/webdav": {
+          suites: {
+            litmus: {
+              status: "passing",
+              targets: { node: { status: "pending" } },
+            },
+          },
+          integration: {
+            status: "passing",
+            targets: { node: { status: "failing" } },
+          },
+        },
+      },
+    },
+  });
+  assert.deepEqual(violations, []);
+});
+
+test("a not-applicable suite needs a reason", () => {
+  const violations = evaluateReleaseGate({
+    packages: [{ name: "@dwk/log", version: "1.0.0" }],
+    status: {
+      packages: {
+        "@dwk/log": {
+          suites: { external: { status: "not-applicable" } },
+          integration: { status: "not-applicable" },
+        },
+      },
+    },
+  });
+  assert.equal(violations.length, 1);
+  assert.match(violations[0], /without a "reason"/);
+});
+
+test("findMissingCases accepts only the title of a real test", () => {
+  const run = (cases) =>
+    findMissingCases({
+      packages: [{ name: "@dwk/store", dir: "store" }],
+      status: {
+        packages: {
+          "@dwk/store": { integration: { status: "passing", cases } },
+        },
+      },
+      testsOf: () =>
+        'it("writes (and reads) quads", …);\n it(\n  "a long title", …);\n// "only a comment"\n // it("commented out", …);\n it.skip("skipped", …);',
+    });
+  assert.deepEqual(run(["writes (and reads) quads", "a long title"]), []);
+  assert.match(run(["writes"])[0], /no test has the title "writes"/);
+  for (const title of ["only a comment", "commented out", "skipped"]) {
+    assert.equal(run([title]).length, 1, title);
+  }
+  assert.match(run([])[0], /names no test/);
+});
+
+test("findMissingCases ignores a row that does not claim to pass", () => {
+  assert.deepEqual(
+    findMissingCases({
+      packages: [{ name: "@dwk/vc", dir: "vc" }],
+      status: {
+        packages: {
+          "@dwk/vc": { integration: { status: "pending", cases: ["a plan"] } },
+        },
+      },
+      testsOf: () => "",
+    }),
+    [],
+  );
 });

@@ -32,6 +32,10 @@
         "host": {
           "type": "string",
           "description": "Runtime/host that serves this target (e.g. \"workerd\", \"@dwk/server\")."
+        },
+        "gates": {
+          "type": "boolean",
+          "description": "Whether a result for this target blocks a stable npm release. Default true; false makes the target information only."
         }
       },
       "additionalProperties": false
@@ -80,6 +84,10 @@
           "type": ["string", "null"],
           "description": "ISO-8601 timestamp of the last recorded run."
         },
+        "reason": {
+          "type": "string",
+          "description": "Why the suite is not-applicable. The release gate needs it for that status."
+        },
         "targets": {
           "type": "object",
           "description": "Per-target results for this suite, keyed by target id (the flat status above is the primary target).",
@@ -95,6 +103,7 @@
         "status": { "$ref": "#/definitions/state" },
         "cases": {
           "type": "array",
+          "description": "For status passing: exact titles of tests in the package or in packages/conformance-target. The release gate checks that they exist. For status pending: what the tests must show.",
           "items": { "type": "string" }
         },
         "targets": {
