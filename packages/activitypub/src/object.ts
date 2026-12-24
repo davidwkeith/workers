@@ -3496,11 +3496,9 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       return null;
     }
     if (type === "Like" || type === "EmojiReact") return "favourite";
-    // Only a boost of the owner's own post is a notification. A followed account
-    // also delivers its boosts of other people's posts here.
-    if (type === "Announce") {
-      return this.#isOwnPost(objectId(activity.object)) ? "reblog" : null;
-    }
+    // The caller checks whose post it is (`#isOwnPost`): a followed account also
+    // delivers its boosts of other people's posts here.
+    if (type === "Announce") return "reblog";
     if (type === "Follow" || type === "Join") return "follow";
     return null;
   }
@@ -3709,7 +3707,8 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
           : kind === "timeline"
             ? classification === "timeline"
             : classification === "favourite" ||
-              classification === "reblog" ||
+              (classification === "reblog" &&
+                this.#isOwnPost(objectId(activity.object))) ||
               classification === "mention" ||
               classification === "follow";
         if (wanted) {

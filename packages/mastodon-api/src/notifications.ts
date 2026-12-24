@@ -151,10 +151,10 @@ export async function handleGroupedNotifications(
     ctx.config.pageSize?.max,
   );
   // `min_id` walks up from the bound, everything else walks down from the
-  // newest. The `since_id` bound is applied here and not by the backend, whose
-  // same-millisecond tiebreak is for one bound at a time.
+  // newest. The bound at the other end is applied here and not by the backend,
+  // whose same-millisecond tiebreak is for one bound at a time.
   const ascending = idValue(minId) !== null;
-  const since = ascending ? null : idValue(sinceId);
+  const end = idValue(ascending ? maxId : sinceId);
   const kept: Record<string, unknown>[] = [];
   const seen: string[] = [];
   let cursor = ascending ? minId : maxId;
@@ -168,7 +168,11 @@ export async function handleGroupedNotifications(
     // A backend page is newest first, whichever way it was selected.
     for (const { id } of ascending ? [...entries].reverse() : entries) {
       const value = idValue(id);
-      if (since !== null && value !== null && value <= since) {
+      if (
+        end !== null &&
+        value !== null &&
+        (ascending ? value >= end : value <= end)
+      ) {
         done = true;
         break;
       }

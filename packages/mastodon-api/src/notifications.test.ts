@@ -479,6 +479,20 @@ describe("GET /api/v2/notifications", () => {
     expect(ids).toEqual([90, 92, 94, 96, 98].map((i) => all[i]!.id));
   });
 
+  it("applies the bound at both ends when the client sends two", async () => {
+    const all = rows(100, follow);
+    const { backend } = pagingBackend(all);
+    const between = all.slice(90, 99).map((e) => e.id); // rows 10..2
+    const min = all[99]!.id;
+    const max = all[89]!.id; // row 11
+    expect((await get(`?min_id=${min}&max_id=${max}`, backend)).ids).toEqual(
+      between,
+    );
+    expect((await get(`?since_id=${min}&max_id=${max}`, backend)).ids).toEqual(
+      between,
+    );
+  });
+
   it("links to the next page after the last row it looked at", async () => {
     const all = rows(100, follow);
     const { response } = await get(
