@@ -838,6 +838,9 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     this.#ensureColumn("actor_cache", "followers_total", "INTEGER");
     this.#ensureColumn("actor_cache", "following_total", "INTEGER");
     this.#ensureColumn("actor_cache", "statuses_total", "INTEGER");
+    // When a list showed the account, for a row that nothing else needs. NULL
+    // for all others, and for each row from before the column.
+    this.#ensureColumn("actor_cache", "listed_at", "INTEGER");
     if (this.#ensureColumn("actor_cache", "counted_at", "INTEGER")) {
       this.#sql.exec(
         `INSERT OR IGNORE INTO actor_profile_queue (actor, attempts, next_at)
@@ -3928,6 +3931,16 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       `DELETE FROM remote_list WHERE read_at <= ?`,
       now - REMOTE_LIST_KEPT_MS,
     );
+    // The profiles that came only from a list go too, or each list that the
+    // owner opens would add up to 1000 for good.
+    this.#sql.exec(
+      `DELETE FROM actor_cache WHERE listed_at <= ?
+         AND actor NOT IN (SELECT actor FROM followers
+                           UNION ALL SELECT actor FROM following
+                           UNION ALL SELECT actor FROM blocked
+                           UNION ALL SELECT actor FROM muted)`,
+      now - REMOTE_LIST_KEPT_MS,
+    );
     // More of the same list keeps its time, so that the list is read again from
     // its start when that is due.
     this.#sql.exec(
@@ -5702,9 +5715,12 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
   /**
    * `POST __client/actor` — keep the actor document that the owner's search
    * found, so the account opens with its name and picture. The front door read
-   * it from the server that owns its id. The alarm then reads the counts, but not
-   * with `counts=0`: for a page of a list, that would be three requests for each
-   * account. They are read when the owner opens the account.
+   * it from the server that owns its id. The alarm then reads the counts.
+   *
+   * With `listed=1`, the account was only on a page of someone's list. Its counts
+   * would take three requests for each account, so they wait until the owner opens
+   * it. Until then the row has `listed_at`, and goes with the lists
+   * (`#keepRemoteList`).
    */
   async #cacheFoundActor(request: Request): Promise<Response> {
     const body = await request.text();
@@ -5715,15 +5731,21 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     if (typeof id !== "string" || !isSafeTarget(id)) {
       return text(400, "Bad Request");
     }
+    const listed = new URL(request.url).searchParams.get("listed") === "1";
+    const now = Date.now();
     this.#sql.exec(
-      `INSERT INTO actor_cache (actor, json, fetched_at) VALUES (?, ?, ?)
-         ON CONFLICT(actor) DO UPDATE SET json = excluded.json, fetched_at = excluded.fetched_at`,
+      `INSERT INTO actor_cache (actor, json, fetched_at, listed_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(actor) DO UPDATE SET json = excluded.json,
+           fetched_at = excluded.fetched_at,
+           listed_at = CASE WHEN listed_at IS NULL THEN NULL
+                            ELSE excluded.listed_at END`,
       id,
       body,
-      Date.now(),
+      now,
+      listed ? now : null,
     );
-    const wantsCounts = new URL(request.url).searchParams.get("counts") !== "0";
-    if (wantsCounts && this.#countsDue(id)) {
+    if (!listed && this.#countsDue(id)) {
       this.#queueActorProfile(id);
       await this.#armAlarm();
     }
@@ -5770,7 +5792,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
 
   /**
    * The known accounts that match, best first: followed ones, followers, and
-   * any whose profile is cached. `found` is one that the caller just looked up
+   * any whose profile is cached, but not one that was only on someone's list. `found` is one that the caller just looked up
    * for this query, so it matches whatever its handle is.
    */
   #searchActors(
@@ -5791,7 +5813,8 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
               json_extract(c.json, '$.url') AS url
          FROM (SELECT actor, state = 'accepted' AS followed FROM following
                UNION ALL SELECT actor, 0 FROM followers
-               UNION ALL SELECT actor, 0 FROM actor_cache) AS known
+               UNION ALL SELECT actor, 0 FROM actor_cache
+                 WHERE listed_at IS NULL) AS known
          LEFT JOIN actor_cache AS c ON c.actor = known.actor
          WHERE known.actor <> ?
          GROUP BY known.actor`,
@@ -6635,9 +6658,11 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         );
         continue;
       }
+      // No longer only on a list: the owner opened it, or it was active here.
       this.#sql.exec(
         `INSERT INTO actor_cache (actor, json, fetched_at) VALUES (?, ?, ?)
-           ON CONFLICT(actor) DO UPDATE SET json = excluded.json, fetched_at = excluded.fetched_at`,
+           ON CONFLICT(actor) DO UPDATE SET json = excluded.json,
+             fetched_at = excluded.fetched_at, listed_at = NULL`,
         row.actor,
         JSON.stringify(doc),
         Date.now(),

@@ -6,7 +6,7 @@
  */
 
 import { ownerCredentialAccount } from "./accounts.js";
-import { refuseUnlessOwner, refuseUnlessToken } from "./authorize.js";
+import { refuseUnlessOwner } from "./authorize.js";
 import { OWNER_ACCOUNT_ID } from "./config.js";
 import {
   decodeRemoteAccountId,
@@ -34,13 +34,15 @@ async function ownerAccount(
  * `GET /api/v1/accounts?id[]=…` — the accounts with these ids, without those
  * that are not there. The route is public in Mastodon. Here a request without a
  * token gets the owner's account alone: the profile of another one shows that
- * this deployment knows it, and so whom the owner follows.
+ * this deployment knows it, and so whom the owner follows. The same goes for an
+ * app-level token, which any app gets with no approval.
  */
 export async function handleAccounts(ctx: RouteContext): Promise<Response> {
-  const isAnonymous = !ctx.request.headers.has("authorization");
-  if (!isAnonymous) {
-    const refusal = await refuseUnlessToken(ctx, "read:accounts");
-    if (refusal) return refusal;
+  let isOwner = false;
+  if (ctx.request.headers.has("authorization")) {
+    const refusal = await refuseUnlessOwner(ctx, "read:accounts");
+    if (refusal && refusal.status !== 422) return refusal;
+    isOwner = !refusal;
   }
   const ids = new Set([
     ...ctx.url.searchParams.getAll("id[]"),
@@ -53,7 +55,7 @@ export async function handleAccounts(ctx: RouteContext): Promise<Response> {
   const accounts = await Promise.all(
     [...ids].map(async (id) => {
       if (id === OWNER_ACCOUNT_ID) return ownerAccount(ctx);
-      const actorIri = isAnonymous ? null : decodeRemoteAccountId(id);
+      const actorIri = isOwner ? decodeRemoteAccountId(id) : null;
       return actorIri
         ? remoteAccountEntity(actorIri, await backend?.actorProfile?.(actorIri))
         : null;

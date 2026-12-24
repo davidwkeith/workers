@@ -525,15 +525,18 @@ export function buildMastodonBackend(options: {
     };
   }
 
-  /** Keep an actor document that the front door read from its own server. */
+  /**
+   * Keep an actor document that the front door read from its own server; one that
+   * was only `listed` goes again after a while.
+   */
   const keepActor = async (
     doc: Readonly<Record<string, unknown>>,
-    { counts = true } = {},
+    { listed = false } = {},
   ): Promise<boolean> => {
     const headers = internalHeaders();
     headers.set("content-type", "application/json");
     const url = new URL(`${config.iris.id}/__client/actor`);
-    if (!counts) url.searchParams.set("counts", "0");
+    if (listed) url.searchParams.set("listed", "1");
     const response = await stub().fetch(
       new Request(url.toString(), {
         method: "POST",
@@ -603,7 +606,7 @@ export function buildMastodonBackend(options: {
       if (doc) await keepActor(doc);
       from = typeof doc?.[kind] === "string" ? doc[kind] : null;
     }
-    const read =
+    let read =
       reads && from !== null
         ? await readRemoteList(
             account,
@@ -613,6 +616,10 @@ export function buildMastodonBackend(options: {
             config,
           )
         : null;
+    // The collection answered, but not its first page. That is no empty list.
+    if (restarts && read?.members.length === 0 && read.next !== null) {
+      read = null;
+    }
     let current = read ?? list;
     if (!current) return { entries: [] };
 
@@ -626,9 +633,12 @@ export function buildMastodonBackend(options: {
         page.filter((_iri, i) => !profiles[i] && start + i >= lookedUp),
         config,
       );
-      await Promise.all(docs.map((doc) => keepActor(doc, { counts: false })));
+      await Promise.all(docs.map((doc) => keepActor(doc, { listed: true })));
       if (docs.length > 0) profiles = await cachedProfiles(page);
-      current = { ...current, lookedUp: start + page.length };
+      // An app can open a later page first. The accounts before it still wait.
+      if (start <= lookedUp) {
+        current = { ...current, lookedUp: start + page.length };
+      }
     }
     if (current !== list) {
       if (read && restarts) url.searchParams.set("restarted", "1");
@@ -643,8 +653,9 @@ export function buildMastodonBackend(options: {
     }
     // When the server stopped answering, the list ends here for now.
     const isMore =
-      current.members.length > end ||
-      (current.next !== null && (!reads || read !== null));
+      page.length > 0 &&
+      (current.members.length > end ||
+        (current.next !== null && (!reads || read !== null)));
     return {
       entries: page.map((iri, i) => ({
         profile: profiles[i] ?? { actor: iri },

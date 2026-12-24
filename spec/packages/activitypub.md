@@ -799,6 +799,9 @@ document, as that server gives it to anyone
   at most are read.
 - **Profiles:** the actor document of each account on the page that is not in
   `actor_cache` is read from its own server and kept there, without its counts.
+  Such a row has `listed_at`. It goes after a day, like the list, unless the owner
+  opens the account, it is active here, or there is a follow, a block or a mute.
+  A search does not find it by itself.
   One that does not answer is shown by its address, and is tried again only when
   the list is read again.
 - **Kept:** `remote_list` has what was read of each list. It stands for 10

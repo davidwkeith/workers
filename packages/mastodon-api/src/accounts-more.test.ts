@@ -81,13 +81,16 @@ describe("GET /api/v1/accounts", () => {
     ]);
   });
 
-  it("shows only the owner to someone without a token", async () => {
+  it("shows only the owner without the owner's approval", async () => {
     const backend = recordingBackend();
-    const res = await send({ backend }, path, null);
-    expect(res.status).toBe(200);
-    const accounts = (await res.json()) as Record<string, unknown>[];
-    expect(accounts.map(({ id }) => id)).toEqual(["1"]);
-    expect(accounts[0]).not.toHaveProperty("source");
+    // Any app gets a token of the second kind.
+    for (const token of [null, await obtainAccessToken("client_credentials")]) {
+      const res = await send({ backend }, path, token);
+      expect(res.status).toBe(200);
+      const accounts = (await res.json()) as Record<string, unknown>[];
+      expect(accounts.map(({ id }) => id)).toEqual(["1"]);
+      expect(accounts[0]).not.toHaveProperty("source");
+    }
     expect(backend.calls).toEqual([]);
   });
 
@@ -102,6 +105,25 @@ describe("GET /api/v1/accounts", () => {
       `?${Array.from({ length: count }, (_, i) => `id[]=${i + 1}`).join("&")}`;
     expect((await send({}, ids(40), null)).status).toBe(200);
     expect((await send({}, ids(41), null)).status).toBe(422);
+  });
+});
+
+describe("GET /api/v1/accounts/:id", () => {
+  it("does not tell an app-level token whom the owner knows", async () => {
+    const backend = recordingBackend();
+    const app = await obtainAccessToken("client_credentials");
+    const res = await send({ backend }, `/${ALICE_ID}`, app);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ display_name: "alice" });
+    expect((await send({ backend }, "/1", app)).status).toBe(200);
+    expect(backend.calls).toEqual([]);
+
+    const owner = await send(
+      { backend },
+      `/${ALICE_ID}`,
+      await obtainAccessToken(),
+    );
+    expect(await owner.json()).toMatchObject({ display_name: "Alice A." });
   });
 });
 

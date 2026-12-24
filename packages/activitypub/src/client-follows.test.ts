@@ -193,6 +193,69 @@ describe("the lists of an account on another server", () => {
     expect((await owner.list(CAROL)).actors).toEqual([BOB, ALICE]);
   });
 
+  it("keep the old list when only its first page does not answer", async () => {
+    const owner = await site();
+    serveList(FOLLOWERS, [[ALICE, BOB]]);
+    await owner.list(CAROL);
+    await owner.age(11);
+    const { [`${FOLLOWERS}?page=1`]: page1 } = answers;
+    delete answers[`${FOLLOWERS}?page=1`];
+    expect((await owner.list(CAROL)).actors).toEqual([ALICE, BOB]);
+
+    // With no list yet, nothing is kept, so that the next look tries again.
+    const other = await site();
+    const empty = await other.list(CAROL);
+    expect(empty).toMatchObject({ entries: [] });
+    expect(empty.lastCursor).toBeUndefined();
+    answers[`${FOLLOWERS}?page=1`] = page1!;
+    expect((await other.list(CAROL)).actors).toEqual([ALICE, BOB]);
+  });
+
+  it("find the names of the first accounts also after a later page", async () => {
+    const owner = await site();
+    serveList(FOLLOWERS, [fans(0, 30)]);
+    for (const iri of fans(0, 30)) answers[iri] = person(iri);
+    const later = await owner.list(CAROL, { maxId: "20" });
+    expect(later.names).toEqual(
+      fans(20, 30).map((_, i) => `name-of-${i + 20}`),
+    );
+    const first = await owner.list(CAROL);
+    expect(first.names).toEqual(fans(0, 20).map((_, i) => `name-of-${i}`));
+  });
+
+  it("forget a profile that only a list needed", async () => {
+    const owner = await site();
+    const [stranger, opened, follower] = fans(0, 3) as [string, string, string];
+    serveList(FOLLOWERS, [[stranger, opened, follower]]);
+    for (const iri of fans(0, 3)) answers[iri] = person(iri);
+    await owner.list(CAROL);
+    const search = async (q: string) =>
+      (
+        await owner.backend.search!({
+          q,
+          accounts: { limit: 5, offset: 0, following: false, resolve: false },
+        })
+      ).accounts.map(({ actor }) => actor);
+    expect(await search("name-of-0")).toEqual([]);
+
+    await owner.backend.actorProfile!(opened);
+    await owner.sql(`UPDATE actor_profile_queue SET next_at = 0`);
+    await owner.deliver(202, { [opened]: { preferredUsername: "opened" } });
+    await owner.addFollower(follower);
+    expect(await search("opened")).toEqual([opened]);
+
+    await owner.sql(
+      `UPDATE actor_cache SET listed_at = listed_at - ?`,
+      25 * 60 * 60_000,
+    );
+    serveList(`${CAROL}/following`, [[]]);
+    await owner.list(CAROL, {}, "following");
+    const kept = await owner.sql<{ actor: string }>(
+      `SELECT actor FROM actor_cache ORDER BY actor`,
+    );
+    expect(kept.map(({ actor }) => actor)).toEqual([opened, follower, CAROL]);
+  });
+
   it("ask for a profile that does not answer only once for each reading", async () => {
     const owner = await site();
     serveList(FOLLOWERS, [[ALICE, BOB]]);

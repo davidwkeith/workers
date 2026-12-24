@@ -64,14 +64,17 @@ export async function handleVerifyAccountCredentials(
  * `GET /api/v1/accounts/:id` — the owner (config-derived) or a remote
  * account re-synthesized from its reversibly-encoded id and the backend's
  * cached profile, with no outbound fetch in the request
- * (spec/mastodon-client-api.md: "No enumeration").
+ * (spec/mastodon-client-api.md: "No enumeration"). An app-level token, which any
+ * app gets with no approval, gets the account without the profile: that there is
+ * one shows whom the owner knows.
  */
 export async function handleGetAccount(
   ctx: RouteContext,
   id: string,
 ): Promise<Response> {
-  const refusal = await refuseUnlessToken(ctx, "read:accounts");
-  if (refusal) return refusal;
+  const refusal = await refuseUnlessOwner(ctx, "read:accounts");
+  const isAppToken = refusal?.status === 422;
+  if (refusal && !isAppToken) return refusal;
 
   if (id === OWNER_ACCOUNT_ID) {
     // /accounts/:id returns a plain Account, not the verify_credentials
@@ -83,9 +86,9 @@ export async function handleGetAccount(
 
   const actorIri = decodeRemoteAccountId(id);
   if (!actorIri) return recordNotFound();
-  const profile = ctx.config.backend?.actorProfile
-    ? await ctx.config.backend.actorProfile(actorIri)
-    : null;
+  const profile = isAppToken
+    ? null
+    : await ctx.config.backend?.actorProfile?.(actorIri);
   return Response.json(remoteAccountEntity(actorIri, profile));
 }
 

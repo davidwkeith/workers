@@ -480,7 +480,7 @@ two entry endpoints) rather than erroring.
 | `GET /api/v1/blocks`, `GET /api/v1/mutes` | account token | `MastodonBackend.hiddenAccounts()`: the accounts that the owner blocked or muted, the latest first, paged like the row above; a mute has `mute_expires_at` |
 | `GET /api/v1/accounts/:id/followers`, `/following` | bearer | `MastodonBackend.accountFollows()` for the owner's token; `[]` for an app-level one (see [Followers and following](#followers-and-following)) |
 | `GET /api/v1/accounts/:id/featured_tags` | bearer | valid-but-empty `[]` |
-| `GET /api/v1/accounts` | none | the accounts with the given `id[]` (at most 40, else `422`), like `accounts/:id`; without a token, only the owner's |
+| `GET /api/v1/accounts` | none | the accounts with the given `id[]` (at most 40, else `422`), like `accounts/:id`; without the owner's token, only the owner's account |
 | `GET /api/v1/accounts/lookup` | account token | the owner, or the known account with the whole handle `acct` (`MastodonBackend.search()`); else `404`. No other server is asked, as in Mastodon |
 | `GET /api/v1/accounts/familiar_followers` | account token | an empty list for each `id[]`: this deployment does not know which followed accounts follow another one |
 | `GET /api/v2/search` | account token | `MastodonBackend.search()`; `404` without it (see [Search](#search)) |
@@ -550,9 +550,10 @@ server knows almost nothing of it, so the backend asks the other server
   still a `next` link. The cursors are decimal digits, because Ice Cubes reads
   nothing else in `max_id`.
 
-`GET /api/v1/accounts` is public in Mastodon. Without a token this one gives the
-owner's account alone: the cached profile of another account would show anyone
-that the owner has a tie to it.
+`GET /api/v1/accounts` is public in Mastodon. Without a token, or with an
+app-level one, this one gives the owner's account alone: the cached profile of
+another account would show that the owner has a tie to it. For the same reason,
+`accounts/:id` gives an app-level token a remote account without its profile.
 
 ### Search
 
