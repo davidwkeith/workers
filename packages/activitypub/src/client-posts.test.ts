@@ -222,11 +222,14 @@ describe("delete", () => {
     await deliverAll(owner);
     const object = ((entry.activity as Json).object as Json).id;
 
-    const [first, second] = await Promise.all([
+    // Either request can get there first; only one of them deletes the post.
+    const answers = await Promise.all([
       owner.backend.deleteStatus!(entry.id),
       owner.backend.deleteStatus!(entry.id),
     ]);
-    expect([first?.id, second]).toEqual([entry.id, null]);
+    expect(answers.filter((answer) => answer !== null)).toEqual([
+      expect.objectContaining({ id: entry.id }),
+    ]);
     const sent = await deliverAll(owner);
     expect(inboxes(sent)).toEqual([`${ALICE}/in`, `${FOLLOWER}/in`]);
     expect(sent[0]!.activity).toMatchObject({
