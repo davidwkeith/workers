@@ -1964,10 +1964,27 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       this.#logMoveRejected(row.actor, movedTo, "target_invalid");
       return false;
     }
-    this.#enqueueMove(row.actor, movedTo, {
+    const bodies: MoveBodies = {
       ...moveBodies(me, row.actor, movedTo),
       held: { inbox, follow: activity },
-    });
+    };
+    // A repeated `Follow` takes the place of the one that is already held, and
+    // keeps its retry schedule. The newest one must win: the owner may have
+    // undone the older one, and a peer ignores a `Follow` whose `Undo` it has
+    // seen. A row from an inbound `Move` holds no `Follow`, so it does not
+    // count here.
+    const replaced = this.#sql
+      .exec(
+        `UPDATE pending_accept SET actor = ?, json = ?
+           WHERE kind = 'move' AND event = ?
+             AND json_extract(json, '$.held') IS NOT NULL
+           RETURNING seq`,
+        movedTo,
+        JSON.stringify(bodies),
+        row.actor,
+      )
+      .toArray();
+    if (replaced.length === 0) this.#enqueueMove(row.actor, movedTo, bodies);
     return true;
   }
 

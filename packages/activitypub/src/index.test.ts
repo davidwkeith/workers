@@ -2728,11 +2728,15 @@ describe("owner Follow of a moved account", () => {
     duringTargetFetch?: (sql: SqlStorage) => void;
     /** Builds the old account's `movedTo` from this actor's IRI. */
     movedTo?: (me: string) => unknown;
+    /** How many times the owner publishes the `Follow` (default: once). */
+    follows?: number;
   }): Promise<{
     following: Row[];
     posts: { url: string; body: Record<string, unknown> }[];
     gets: string[];
     reasons: unknown[];
+    /** The published `Follow`s' ids, in order. */
+    followIds: string[];
     pending: number;
     me: string;
   }> {
@@ -2808,18 +2812,22 @@ describe("owner Follow of a moved account", () => {
         // A first request lets the DO create its schema.
         await instance.fetch(new Request(`${iris.id}/__stats`, { headers }));
         opts.seed?.(sql, iris.id);
-        const published = await instance.fetch(
-          new Request(iris.outbox, {
-            method: "POST",
-            headers: {
-              ...headers,
-              "content-type": "application/activity+json",
-              [INTERNAL_HEADERS.publish]: "1",
-            },
-            body: JSON.stringify({ type: "Follow", object: REMOTE }),
-          }),
-        );
-        expect(published.status).toBe(201);
+        const followIds: string[] = [];
+        for (let i = 0; i < (opts.follows ?? 1); i++) {
+          const published = await instance.fetch(
+            new Request(iris.outbox, {
+              method: "POST",
+              headers: {
+                ...headers,
+                "content-type": "application/activity+json",
+                [INTERNAL_HEADERS.publish]: "1",
+              },
+              body: JSON.stringify({ type: "Follow", object: REMOTE }),
+            }),
+          );
+          expect(published.status).toBe(201);
+          followIds.push(((await published.json()) as { id: string }).id);
+        }
         expect(alarmAt).toBeLessThanOrEqual(Date.now());
         await runAlarm();
         opts.afterFirstPass?.(sql);
@@ -2831,6 +2839,7 @@ describe("owner Follow of a moved account", () => {
           posts,
           gets,
           reasons,
+          followIds,
           pending: sql
             .exec<{ n: number }>("SELECT COUNT(*) AS n FROM pending_accept")
             .one().n,
@@ -2953,6 +2962,32 @@ describe("owner Follow of a moved account", () => {
     const out = await runFollow({ target: null, deliveryMaxAttempts: 1 });
     expectOldFollowOnly(out);
     expect(out.reasons).toEqual(["target_unreachable"]);
+  });
+
+  it("holds back only the newest of repeated Follows", async () => {
+    const out = await runFollow({
+      follows: 2,
+      target: { alsoKnownAs: [] },
+    });
+    expectOldFollowOnly(out);
+    expect(out.reasons).toEqual(["alias_missing"]);
+    expect(out.gets.filter((url) => url === NEW)).toHaveLength(1);
+    expect(out.posts[0]?.body.id).toBe(out.followIds[1]);
+  });
+
+  it("keeps the owner's Follow when an inbound Move is queued too", async () => {
+    const out = await runFollow({
+      target: { alsoKnownAs: [] },
+      seed: (sql) =>
+        sql.exec(
+          `INSERT INTO pending_accept (kind, actor, event, json, attempts, next_at)
+             VALUES ('move', ?, ?, '{"follow":{},"undo":{}}', 0, ?)`,
+          NEW,
+          REMOTE,
+          Date.now() + 1,
+        ),
+    });
+    expectOldFollowOnly(out);
   });
 
   it("retries an unreachable new address before it gives up", async () => {

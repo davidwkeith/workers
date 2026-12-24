@@ -271,6 +271,7 @@ week for Mastodon).
   unreachable for all delivery attempts. The held `Follow` then goes to the
   old address unchanged, and `activitypub.move.rejected` records the `reason`.
   An owner unfollow of the old address before the check completes cancels it.
+  At most one `Follow` is held back per old address: a repeated one replaces it.
 - Outbound delivery: fan out activities to follower inboxes with retry/backoff
   via **DO alarms** (and a Queue where composed), signing each request. Every
   outbound fetch (key resolution, delivery, discovery) carries a configurable
