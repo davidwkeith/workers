@@ -593,8 +593,11 @@ for the full cursor contract (`max_received_at`/`since_received_at`/
   an absolute http(s) `url`; never an empty one; the `type` of an AS2
   `Document` comes from its `mediaType`; `meta` has the size and the focus that
   the attachment gives; an uploaded picture has its real `id`), `mentions` (from the
-  `Mention` tags),
-  `tags: []`, `emojis: []`, `card: null`, `poll: null`, and `quote`
+  `Mention` tags), `tags` (from the `Hashtag` tags: `name` without `#`, and
+  `url`, which is the `href` when it is an http(s) URL. A tag without an `href`,
+  as in the owner's own posts, gets `<baseUrl>/tags/<name>`, because apps need
+  an address; this site has no page there. A tag with a different shape is left
+  out), `emojis: []`, `card: null`, `poll: null`, and `quote`
   (Mastodon 4.5's `Quote`; see below).
 - **`quote`**: `null` unless the post quotes another post the backend holds
   locally (`BackendEntry.quote`, hydrated like a bare-IRI boost). The quoted
