@@ -600,6 +600,32 @@ describe("statusEntity", () => {
     expect(statusEntity(entry(), { baseUrl }).url).toBeNull();
   });
 
+  it("serializes a remote id for url, and keeps uri as received", () => {
+    for (const [id, url] of [
+      ["https://remote.example/a b", "https://remote.example/a%20b"],
+      [" https://remote.example/x\n", "https://remote.example/x"],
+      ["javascript:alert(1)", null],
+    ]) {
+      const status = statusEntity(
+        {
+          id: encodeSnowflake(1_753_000_000_002, 1),
+          receivedAt: 1_753_000_000_002,
+          objectType: null,
+          relayedBy: null,
+          activity: {
+            id,
+            type: "Announce",
+            actor: "https://remote.example/users/booster",
+            object: "https://origin.example/notes/unknown",
+          },
+        },
+        { baseUrl },
+      );
+      expect(status.uri).toBe(id);
+      expect(status.url).toBe(url);
+    }
+  });
+
   it("does not throw and produces safe empty content when object.content is a number", () => {
     const entry: BackendEntry = {
       id: encodeSnowflake(1_753_000_000_002, 1),

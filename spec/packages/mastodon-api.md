@@ -256,8 +256,8 @@ for the full cursor contract (`max_received_at`/`since_received_at`/
   (reply-threading to a local snowflake is a known v1 gap — see below),
   `sensitive`, `spoiler_text`, `visibility: "public"`, `language: null`,
   `uri` (the embedded object's `id`, then the activity's `id`, which a
-  bare-IRI boost needs, then the entry id) and `url` (the same, or `null` when
-  that is not an http(s) URL),
+  bare-IRI boost needs, then the entry id) and `url` (the same in serialized form,
+  or `null` when that is not an http(s) URL),
   `replies_count`/`reblogs_count`/`favourites_count: 0`, `content`
   (sanitized HTML — see below), `reblog` (non-null only for a
   `relayed_by` row — FEP-1b12 group-relay provenance, wrapped as a boost

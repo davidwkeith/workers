@@ -545,7 +545,7 @@ export function statusEntity(
     visibility: "public",
     language: null,
     uri,
-    url: mediaUrl(uri) === null ? null : uri,
+    url: mediaUrl(uri),
     replies_count: entry.interactions?.replies ?? 0,
     reblogs_count: entry.interactions?.reblogs ?? 0,
     favourites_count: entry.interactions?.favourites ?? 0,
