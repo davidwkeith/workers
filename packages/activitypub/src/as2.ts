@@ -212,6 +212,14 @@ export interface ActorProfile {
    * federated; Mastodon shows the first four by default.
    */
   readonly fields?: readonly ProfileField[];
+  /**
+   * When the account was created, as an ISO 8601 date (`2026-07-05`) or a
+   * date-time with an offset (`2026-07-05T18:30:44Z`). Peers show it as the
+   * join date; Mastodon uses the day it first saw the actor when it is absent.
+   * A date alone is midnight UTC, which an app in the Americas shows as the day
+   * before. Emitted as `published`, in UTC, only when set.
+   */
+  readonly published?: string;
 }
 
 /** One profile metadata entry: see {@link ActorProfile.fields}. */
@@ -337,6 +345,9 @@ export function buildActorDocument(
   }
   if (profile.fields !== undefined && profile.fields.length > 0) {
     doc.attachment = fieldAttachments(profile.fields);
+  }
+  if (profile.published !== undefined) {
+    doc.published = new Date(profile.published).toISOString();
   }
   // FEP-2c59 back-link to the actor's WebFinger handle.
   if (options.webfinger !== undefined) doc.webfinger = options.webfinger;

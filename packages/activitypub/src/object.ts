@@ -857,6 +857,11 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         Date.now(),
       );
     }
+    // `fetched_at` moves with each refresh. This one stays, for the join date
+    // of an actor whose server sends none.
+    if (this.#ensureColumn("actor_cache", "first_seen_at", "INTEGER")) {
+      this.#sql.exec(`UPDATE actor_cache SET first_seen_at = fetched_at`);
+    }
   }
 
   /**
@@ -3803,7 +3808,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     );
     return json(200, {
       items: rows.map(({ actor, until }) => ({
-        profile: this.#cachedActorProfile(actor) ?? { actor },
+        profile: this.#actorProfile(actor),
         until,
       })),
       first: rows[0]?.seq ?? null,
@@ -5389,19 +5394,48 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     activity: JsonValue,
     relayedBy: string | null,
     extraActors: ReadonlyArray<string | null | undefined> = [],
-  ): Record<string, ClientActorProfile> {
+  ): Record<string, ClientActorProfile | UncachedActorProfile> {
     const actors = [
       actorIri((activity as ActivityObject).actor),
       relayedBy,
       ...extraActors,
     ].filter((value): value is string => !!value);
-    const profiles: Record<string, ClientActorProfile> = {};
-    for (const actor of actors) {
-      if (profiles[actor]) continue;
-      const profile = this.#cachedActorProfile(actor);
-      if (profile) profiles[actor] = profile;
-    }
+    const profiles: Record<string, ClientActorProfile | UncachedActorProfile> =
+      {};
+    for (const actor of actors) profiles[actor] ??= this.#actorProfile(actor);
     return profiles;
+  }
+
+  /** The cached profile of an actor, or what is known without one. */
+  #actorProfile(actor: string): ClientActorProfile | UncachedActorProfile {
+    return (
+      this.#cachedActorProfile(actor) ?? {
+        actor,
+        firstSeenAt: this.#firstSeenAt(actor),
+      }
+    );
+  }
+
+  /**
+   * When this actor first saw a remote one: the earliest follow, activity or
+   * read of its document. Mastodon, too, shows this as the join date of an
+   * account whose server sends none.
+   */
+  #firstSeenAt(actor: string): number | undefined {
+    const { at } = this.#sql
+      .exec<{ at: number | null }>(
+        `SELECT MIN(at) AS at FROM (
+           SELECT added_at AS at FROM followers WHERE actor = ?1
+           UNION ALL SELECT added_at FROM following WHERE actor = ?1
+           UNION ALL SELECT MIN(received_at) FROM inbox
+             WHERE ${INBOX_ACTOR} = ?1
+           UNION ALL SELECT MIN(received_at) FROM inbox WHERE relayed_by = ?1
+           UNION ALL SELECT COALESCE(first_seen_at, fetched_at)
+             FROM actor_cache WHERE actor = ?1)`,
+        actor,
+      )
+      .one();
+    return at ?? undefined;
   }
 
   #cachedActorProfile(actor: string): ClientActorProfile | null {
@@ -5435,6 +5469,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     const pick = (key: string): string | undefined =>
       typeof raw[key] === "string" && raw[key] !== "" ? raw[key] : undefined;
     const url = pick("url");
+    const published = pick("published");
     // An absent (`undefined`) field is dropped by `JSON.stringify`.
     return {
       actor,
@@ -5444,7 +5479,10 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       url: url && safeProfileUrl(url),
       icon: imageUrl(raw.icon),
       image: imageUrl(raw.image),
-      published: pick("published"),
+      published,
+      firstSeenAt: isValidPublished(published)
+        ? undefined
+        : this.#firstSeenAt(actor),
       locked: raw.manuallyApprovesFollowers === true,
       bot: raw.type === "Service" || raw.type === "Application",
       group: raw.type === "Group",
@@ -5666,8 +5704,10 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       this.#queueActorProfile(actor);
       await this.#armAlarm();
     }
-    const profile = this.#cachedActorProfile(actor);
-    if (!profile) return json(404, { error: "not found" } as JsonValue);
+    const profile = this.#actorProfile(actor);
+    if (!("counts" in profile) && profile.firstSeenAt === undefined) {
+      return json(404, { error: "not found" } as JsonValue);
+    }
     return json(200, profile as unknown as JsonValue);
   }
 
@@ -5686,7 +5726,8 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       return text(400, "Bad Request");
     }
     this.#sql.exec(
-      `INSERT INTO actor_cache (actor, json, fetched_at) VALUES (?, ?, ?)
+      `INSERT INTO actor_cache (actor, json, fetched_at, first_seen_at)
+           VALUES (?1, ?2, ?3, ?3)
          ON CONFLICT(actor) DO UPDATE SET json = excluded.json, fetched_at = excluded.fetched_at`,
       id,
       body,
@@ -5728,7 +5769,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
           accounts?.offset ?? 0,
           (accounts?.offset ?? 0) + (accounts?.limit ?? 0),
         )
-        .map(({ actor }) => this.#cachedActorProfile(actor) ?? { actor }),
+        .map(({ actor }) => this.#actorProfile(actor)),
       statuses: statuses
         ? this.#searchPosts(q, params.get("author"))
             .slice(statuses.offset, statuses.offset + statuses.limit)
@@ -6602,7 +6643,8 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         continue;
       }
       this.#sql.exec(
-        `INSERT INTO actor_cache (actor, json, fetched_at) VALUES (?, ?, ?)
+        `INSERT INTO actor_cache (actor, json, fetched_at, first_seen_at)
+           VALUES (?1, ?2, ?3, ?3)
            ON CONFLICT(actor) DO UPDATE SET json = excluded.json, fetched_at = excluded.fetched_at`,
         row.actor,
         JSON.stringify(doc),
@@ -7647,6 +7689,9 @@ type ClientRow = {
   source: 0 | 1;
 };
 
+/** What `__client/*` serves for a remote actor without a cached document. */
+type UncachedActorProfile = Pick<ClientActorProfile, "actor" | "firstSeenAt">;
+
 /** A cached remote actor's fields, as `__client/*` serves them. */
 interface ClientActorProfile {
   readonly actor: string;
@@ -7657,6 +7702,8 @@ interface ClientActorProfile {
   readonly icon?: string;
   readonly image?: string;
   readonly published?: string;
+  /** Only when `published` is missing or no date. */
+  readonly firstSeenAt?: number;
   readonly locked: boolean;
   readonly bot: boolean;
   readonly group: boolean;

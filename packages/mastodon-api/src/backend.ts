@@ -184,6 +184,11 @@ export interface BackendActorProfile {
   readonly image?: string;
   /** AS2 `published`: when the account was created. */
   readonly published?: string;
+  /**
+   * When the backend first saw the account (epoch ms): the join date of one
+   * whose server sends no `published`, as Mastodon does.
+   */
+  readonly firstSeenAt?: number;
   /** `manuallyApprovesFollowers`. */
   readonly locked?: boolean;
   /** The actor is a `Service` or an `Application`. */

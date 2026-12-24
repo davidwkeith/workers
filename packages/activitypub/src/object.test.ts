@@ -3098,6 +3098,35 @@ describe("actor_cache counts migration", () => {
   });
 });
 
+describe("actor_cache first_seen_at migration", () => {
+  it("starts from the last read of the document, and keeps that date", async () => {
+    const { stub } = freshUser();
+    const firstSeen = () =>
+      runInDurableObject(
+        stub,
+        (_instance, state) =>
+          state.storage.sql
+            .exec<{ at: number }>(`SELECT first_seen_at AS at FROM actor_cache`)
+            .one().at,
+      );
+    await runInDurableObject(stub, (_instance, state) => {
+      const { sql } = state.storage;
+      sql.exec(`ALTER TABLE actor_cache DROP COLUMN first_seen_at`);
+      sql.exec(
+        `INSERT INTO actor_cache (actor, json, fetched_at) VALUES (?, '{}', 1234)`,
+        REMOTE,
+      );
+    });
+    await evictDurableObject(stub);
+    expect(await firstSeen()).toBe(1234);
+    await runInDurableObject(stub, (_instance, state) => {
+      state.storage.sql.exec(`UPDATE actor_cache SET fetched_at = 5678`);
+    });
+    await evictDurableObject(stub);
+    expect(await firstSeen()).toBe(1234);
+  });
+});
+
 describe("followers.accepted_at migration (#473)", () => {
   it("backfills accepted_at = added_at for pre-existing rows on first migration, and never re-runs on a later construction", async () => {
     const { stub } = freshUser();

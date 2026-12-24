@@ -1269,7 +1269,22 @@ describe("remoteAccountEntity with a cached profile", () => {
     });
     expect(account.statuses_count).toBe(5);
     expect(account.followers_count).toBe(0);
-    expect(account.created_at).toBe("1970-01-01T00:00:00.000Z");
+  });
+
+  it("shows when the backend first saw an account that has no join date", () => {
+    const firstSeenAt = Date.parse("2026-12-01T10:00:00Z");
+    const joined = (profile?: { published?: string; firstSeenAt?: number }) =>
+      remoteAccountEntity(actor, profile && { actor, ...profile }).created_at;
+    expect(joined({ firstSeenAt })).toBe("2026-12-01T10:00:00.000Z");
+    expect(joined({ firstSeenAt, published: "soon" })).toBe(
+      "2026-12-01T10:00:00.000Z",
+    );
+    expect(joined({ firstSeenAt, published: "2022-04-26T00:00:00Z" })).toBe(
+      "2022-04-26T00:00:00.000Z",
+    );
+    // Never seen before: now, and not 1970.
+    const before = Date.now();
+    expect(Date.parse(joined() as string)).toBeGreaterThanOrEqual(before);
   });
 });
 

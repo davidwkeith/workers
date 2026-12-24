@@ -42,6 +42,9 @@ import { timingSafeEqual } from "./timing-safe-equal.js";
 /** The local part of the test identity's `acct:` handle and AP username. */
 export const USERNAME = "conformance";
 
+/** The join date of the account: the target's first deploy (#227). */
+const JOINED = "2026-07-05T18:30:44.000Z";
+
 /** Where other fediverse sites send their visitors; Mastodon's own path. */
 export const REMOTE_INTERACTION_PATH = "/authorize_interaction";
 
@@ -213,10 +216,10 @@ export function configsFor(env: ConformanceEnv): TargetConfigs {
       account: {
         username: USERNAME,
         displayName: "Conformance Target",
-        // The target's first deploy (#227). Without this, clients render the
-        // entity fallback epoch as "Joined December 31, 1969" (client-QA run
-        // 2026-07-23, conformance/mastodon-client-qa.md).
-        createdAt: "2026-07-05T18:30:44.000Z",
+        // Without this, clients render the entity fallback epoch as "Joined
+        // December 31, 1969" (client-QA run 2026-07-23,
+        // conformance/mastodon-client-qa.md).
+        createdAt: JOINED,
       },
       approveAuthorization: approveMastodonAuthorization(env),
       // So that the write routes get a client-QA run here before a release.
@@ -233,7 +236,12 @@ export function configsFor(env: ConformanceEnv): TargetConfigs {
     },
     activitypub: {
       baseUrl: base,
-      actor: { username: USERNAME, name: "Conformance Target" },
+      actor: {
+        username: USERNAME,
+        name: "Conformance Target",
+        // The same date for the apps of people on other servers.
+        published: JOINED,
+      },
       publicKeyPem: env.ACTIVITYPUB_PUBLIC_KEY_PEM,
       privateKeyPem: env.ACTIVITYPUB_PRIVATE_KEY_PEM,
       // The owner's edit screen in a Mastodon client

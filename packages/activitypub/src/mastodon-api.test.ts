@@ -660,6 +660,56 @@ describe("buildMastodonBackend", () => {
       expect(profile?.counts).toEqual({ followers: 12 });
     });
 
+    it("dates an account whose server sends no join date from the first contact", async () => {
+      const config = freshConfig();
+      const backend = buildMastodonBackend({ config, actor: testEnv.ACTOR });
+      serve({ [BOB]: { ...bobDocs[BOB], published: undefined } });
+      const before = Date.now();
+      await seedActivity(config, createNote(config));
+      // Before its document is read: from the post that it sent.
+      const first = (await backend.actorProfile?.(BOB))?.firstSeenAt;
+      expect(first).toBeGreaterThanOrEqual(before);
+      const [entry] = (await backend.timeline({ limit: 1 })).entries;
+      expect(entry?.actorProfiles?.[BOB]).toEqual({
+        actor: BOB,
+        firstSeenAt: first,
+      });
+
+      const readDocument = () =>
+        runInDurableObject(stubFor(config), async (instance, state) => {
+          state.storage.sql.exec(
+            `INSERT INTO actor_profile_queue (actor, attempts, next_at)
+               VALUES (?, 0, 1) ON CONFLICT(actor) DO UPDATE SET next_at = 1`,
+            BOB,
+          );
+          await instance.alarm();
+        });
+      await readDocument();
+      const profile = await backend.actorProfile?.(BOB);
+      expect(profile?.preferredUsername).toBe("bob");
+      expect(profile?.firstSeenAt).toBe(first);
+
+      // A later read, or the end of the post, does not move the date.
+      await runInDurableObject(stubFor(config), (_instance, state) => {
+        const { sql } = state.storage;
+        sql.exec(`UPDATE actor_cache SET first_seen_at = 1000`);
+        sql.exec(`DELETE FROM inbox`);
+      });
+      await readDocument();
+      expect((await backend.actorProfile?.(BOB))?.firstSeenAt).toBe(1000);
+      // An earlier follow does.
+      await runInDurableObject(stubFor(config), (_instance, state) => {
+        state.storage.sql.exec(
+          `INSERT INTO followers (actor, inbox, added_at) VALUES (?, NULL, 500)`,
+          BOB,
+        );
+      });
+      expect((await backend.actorProfile?.(BOB))?.firstSeenAt).toBe(500);
+      expect(
+        await backend.actorProfile?.("https://remote.example/users/stranger"),
+      ).toBeNull();
+    });
+
     it("does not read the counts again with each activity", async () => {
       const config = freshConfig();
       const requested = serve(bobDocs);

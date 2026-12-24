@@ -133,6 +133,13 @@ large media; bodies **MUST** stream and **MUST NOT** be buffered in the DO.
   value must not carry credentials; config resolution checks all three.
   Every entry is federated, though Mastodon shows only the first four by
   default. Omitted entirely when unset.
+- When the owner sets `actor.published`, the actor document federates the
+  **join date** as AS2 `published`, in UTC. It must be an ISO 8601 date, or a
+  date-time with an offset, checked in config resolution; omitted entirely when
+  unset. Mastodon takes it at each read of the actor, and shows the day it first
+  saw the account when there is none. Mastodon sends midnight UTC. This package
+  sends the time as the owner wrote it, because an app shows the date in its own
+  time zone, and midnight UTC is the day before in the Americas.
 - **Backfeed seam.** `listInteractions({ config, actor })` returns the
   replies, likes (and emoji reactions) and boosts that currently stand on the
   actor's own public posts, newest first (at most 1000; default 500): inbox

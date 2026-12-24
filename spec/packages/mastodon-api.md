@@ -656,8 +656,11 @@ for the full cursor contract (`max_received_at`/`since_received_at`/
   name, avatar, header, bio, `created_at` (AS2 `published`), `locked`, `bot`,
   `group` and `fields` (`PropertyValue` attachments, sanitized,
   `verified_at: null`), and the counts are the `totalItems` of the actor's
-  `followers`, `following` and `outbox` collections. What is not known yet is
-  `0` or `1970-01-01`.
+  `followers`, `following` and `outbox` collections. A count that is not known
+  yet is `0`. Without a `published`, `created_at` is when the backend first saw
+  the account (`firstSeenAt`), as in Mastodon: `@dwk/activitypub` gives the
+  earliest follow, received activity or read of the actor document. For an
+  account that the backend never saw, it is the current time.
 
 ## Read-time HTML sanitization
 

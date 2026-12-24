@@ -201,6 +201,14 @@ follows about 140 accounts.
    opens, and goes back when the answer is `404`. The route did not exist.
    Fixed: it answers the held posts of the thread. Fixture-tested.
 
+## Quirks surfaced (2026-12-24 Ice Cubes on macOS, dwk.io)
+
+1. **"Joined December 31, 1969" on the profile of `conformance.dwk.io`, seen
+   from another site** — the actor document had no `published`, and a remote
+   account without one got the epoch. Fixed: `actor.published` in
+   `@dwk/activitypub`, set for the target, and the day of the first contact for
+   a server that sends no date. Fixture-tested; not yet seen in the app.
+
 ## Profile editing (not run yet)
 
 `conformance.dwk.io` sets `editableProfile`, so this can be tested there before

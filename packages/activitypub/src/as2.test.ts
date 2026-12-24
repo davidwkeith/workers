@@ -147,6 +147,19 @@ describe("buildActorDocument", () => {
     ).not.toHaveProperty("image");
   });
 
+  it("federates the join date in UTC, omitted when unset", () => {
+    const published = (value: string) =>
+      buildActorDocument(IRIS, { username: "bob", published: value }, "PEM")
+        .published;
+    expect(published("2026-07-05")).toBe("2026-07-05T00:00:00.000Z");
+    expect(published("2026-07-05T11:30:44-07:00")).toBe(
+      "2026-07-05T18:30:44.000Z",
+    );
+    expect(
+      buildActorDocument(IRIS, { username: "bob" }, "PEM"),
+    ).not.toHaveProperty("published");
+  });
+
   it("federates profile fields as PropertyValue attachments, URLs as rel=me links", () => {
     const doc = buildActorDocument(
       IRIS,

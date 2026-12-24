@@ -182,6 +182,30 @@ describe("resolveConfig defaults and derivation", () => {
     }
   });
 
+  it("accepts a join date with or without a time, and rejects anything else", () => {
+    const actor = (published: unknown) => ({
+      ...VALID,
+      actor: { ...VALID.actor, published: published as string },
+    });
+    for (const ok of [
+      "2026-07-05",
+      "2026-07-05T18:30:44.000Z",
+      "2026-07-05T11:30-07:00",
+    ]) {
+      expect(resolveConfig(actor(ok)).actor.published).toBe(ok);
+    }
+    for (const bad of [
+      "",
+      "July 5, 2026",
+      "2026",
+      "2026-13-05",
+      "2026-07-05T18:30:44",
+      1783276244000,
+    ]) {
+      expect(() => resolveConfig(actor(bad))).toThrow(/actor\.published/);
+    }
+  });
+
   it("rejects profile fields that aren't a list of named values, or leak credentials", () => {
     for (const field of [
       { name: "", value: "x" },
