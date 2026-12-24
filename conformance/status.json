@@ -542,9 +542,9 @@
       "standard": "Microformats2",
       "suites": {
         "microformats-tests": {
-          "status": "pending",
-          "report": null,
-          "lastRun": null
+          "status": "passing",
+          "report": "https://github.com/davidwkeith/workers/actions/runs/51653746305",
+          "lastRun": "2026-12-24T19:36:59Z"
         }
       },
       "integration": {

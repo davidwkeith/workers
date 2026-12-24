@@ -46,6 +46,8 @@ interface MutableEntry {
   repostOf?: string;
   bookmarkOf?: string;
   author?: MutableCard;
+  /** Whether the author has the `p-author` class, and is not a bare `h-card`. */
+  authorIsExplicit?: boolean;
 }
 
 type PropFormat = "p" | "u" | "e" | "dt";
@@ -86,6 +88,69 @@ const TEXTLESS_ELEMENTS: ReadonlySet<string> = new Set([
   "template",
 ]);
 
+/**
+ * The microformats2 roots. A fixed list, because utility classes such as
+ * `h-full` and `h-auto` look the same.
+ * https://microformats.org/wiki/microformats2#v2_vocabularies
+ */
+const ROOT_CLASSES: ReadonlySet<string> = new Set([
+  "h-adr",
+  "h-app",
+  "h-card",
+  "h-cite",
+  "h-entry",
+  "h-event",
+  "h-feed",
+  "h-geo",
+  "h-item",
+  "h-listing",
+  "h-product",
+  "h-recipe",
+  "h-resume",
+  "h-review",
+  "h-review-aggregate",
+]);
+
+/**
+ * HTML lets an author omit some end tags, and `HTMLRewriter` does not add them.
+ * These are the open elements that a start tag closes, in the same list or
+ * table. https://html.spec.whatwg.org/multipage/syntax.html#optional-tags
+ */
+const CLOSED_BY: ReadonlyMap<string, readonly string[]> = new Map([
+  ["li", ["li"]],
+  ["dt", ["dt", "dd"]],
+  ["dd", ["dt", "dd"]],
+  ["td", ["td", "th"]],
+  ["th", ["td", "th"]],
+  ["tr", ["tr", "td", "th"]],
+]);
+
+/** The elements that hold the ones above. */
+const CONTAINERS: ReadonlySet<string> = new Set([
+  "dl",
+  "menu",
+  "ol",
+  "table",
+  "ul",
+]);
+
+/** The start tags that close an open `p`. */
+const CLOSES_PARAGRAPH: ReadonlySet<string> = new Set(
+  (
+    "address article aside blockquote dd details dialog div dl dt fieldset " +
+    "figcaption figure footer form h1 h2 h3 h4 h5 h6 header hgroup hr li main " +
+    "menu nav ol p pre search section table ul"
+  ).split(" "),
+);
+
+/** An open element that has something to do when it closes. */
+interface OpenElement {
+  readonly tagName: string;
+  /** How many lists and tables were open around it. */
+  readonly depth: number;
+  readonly close: () => void;
+}
+
 function classes(value: string | null): string[] {
   return value === null ? [] : value.trim().split(/\s+/).filter(Boolean);
 }
@@ -110,7 +175,17 @@ function propertyClasses(classList: string[]): Prop[] {
 
 /** Whether an element has a microformats root class. */
 function isRoot(classList: string[]): boolean {
-  return classList.some((cls) => /^h-[a-z]/.test(cls));
+  return classList.some((cls) => ROOT_CLASSES.has(cls));
+}
+
+/** The URL that an element itself has, as `u-*` parsing takes it. */
+function ownUrl(el: Element): string | undefined {
+  const raw =
+    el.getAttribute("href") ??
+    el.getAttribute("src") ??
+    el.getAttribute("data") ??
+    el.getAttribute("poster");
+  return raw === null ? undefined : decodeEntities(raw);
 }
 
 /** Encode a decoded attribute value for serialization. */
@@ -193,6 +268,27 @@ export async function parseHEntries(
   const propStack: PropFrame[] = [];
   /** How many script-like elements are open. */
   let textless = 0;
+  const openElements: OpenElement[] = [];
+  /** How many lists and tables are open. */
+  let depth = 0;
+
+  /** Close the open element at `index`, and all that are inside it. */
+  const closeFrom = (index: number): void => {
+    for (const element of openElements.splice(index).reverse()) {
+      element.close();
+    }
+  };
+
+  /** Close the elements whose end tag this start tag lets the author omit. */
+  const closeImplied = (tagName: string): void => {
+    const closes = CLOSED_BY.get(tagName) ?? [];
+    const index = openElements.findIndex(
+      (open) =>
+        (open.tagName === "p" && CLOSES_PARAGRAPH.has(tagName)) ||
+        (open.depth === depth && closes.includes(open.tagName)),
+    );
+    if (index !== -1) closeFrom(index);
+  };
 
   const top = <T>(arr: T[]): T | undefined => arr[arr.length - 1];
 
@@ -201,6 +297,7 @@ export async function parseHEntries(
       const classList = classes(el.getAttribute("class"));
       const tagName = el.tagName;
       const isVoid = VOID_ELEMENTS.has(tagName);
+      closeImplied(tagName);
       // Deferred work for this element's end tag, registered once at the end
       // (`HTMLRewriter` supports a single end-tag handler per element, and
       // void elements have no end tag at all).
@@ -233,15 +330,25 @@ export async function parseHEntries(
         });
       }
 
+      const elementDepth = depth;
+      if (CONTAINERS.has(tagName)) {
+        depth += 1;
+        endActions.push(() => {
+          depth = elementDepth;
+        });
+      }
+
       const props = propertyClasses(classList);
       const parent = top(scopes);
 
       /**
        * Open a nested root. Its properties are its own; what the parent gets is
        * its URL for a `u-*` property and its name for a `p-*` one, as the
-       * parsing rules say.
+       * parsing rules say. A root that names no URL gives that of its element:
+       * `<a class="u-in-reply-to h-cite" href="…">`.
        */
       const openRoot = (scope: Scope, close?: () => void): void => {
+        const url = ownUrl(el);
         scopes.push(scope);
         endActions.push(() => {
           scopes.pop();
@@ -249,7 +356,9 @@ export async function parseHEntries(
           if (parent === undefined) return;
           for (const prop of props) {
             const value =
-              prop.format === "u" ? scope.target.url : scope.target.name;
+              prop.format === "u"
+                ? (scope.target.url ?? url)
+                : scope.target.name;
             if (value !== undefined) assignProperty(prop, parent.target, value);
           }
         });
@@ -268,14 +377,8 @@ export async function parseHEntries(
         if (isRoot(classList) && !isVoid) {
           const card: MutableCard = {};
           const isCard = classList.includes("h-card");
-          // A bare or p-author h-card directly in an entry is its author. One
-          // with another property, such as a person tag, is not.
-          if (
-            isCard &&
-            parent?.kind === "entry" &&
-            (props.length === 0 || props.some(({ name }) => name === "author"))
-          ) {
-            (parent.target as MutableEntry).author ??= card;
+          if (isCard && parent?.kind === "entry") {
+            setAuthor(parent.target as MutableEntry, card);
           }
           openRoot({ kind: isCard ? "card" : "other", target: card });
           return;
@@ -283,6 +386,26 @@ export async function parseHEntries(
 
         if (parent === undefined) return;
         for (const prop of props) openProperty(prop, parent.target);
+      };
+
+      /**
+       * The author of an entry is its first `p-author`. Without one, it is the
+       * first bare `h-card`, but not a person that the content mentions, nor
+       * one with another property, such as a person tag.
+       */
+      const setAuthor = (entry: MutableEntry, card: MutableCard): void => {
+        if (props.some(({ name }) => name === "author")) {
+          if (entry.authorIsExplicit) return;
+          entry.author = card;
+          entry.authorIsExplicit = true;
+        } else if (
+          props.length === 0 &&
+          !propStack.some(
+            (open) => open.target === entry && open.format === "e",
+          )
+        ) {
+          entry.author ??= card;
+        }
       };
 
       const openProperty = (
@@ -294,13 +417,9 @@ export async function parseHEntries(
         // needed. Attribute values arrive raw, so they are decoded here — a
         // `u-in-reply-to` href of `…?a=1&amp;b=2` must yield `…?a=1&b=2`.
         if (prop.format === "u") {
-          const attr =
-            el.getAttribute("href") ??
-            el.getAttribute("src") ??
-            el.getAttribute("data") ??
-            el.getAttribute("poster");
-          if (attr !== null) {
-            assignProperty(prop, target, decodeEntities(attr));
+          const url = ownUrl(el);
+          if (url !== undefined) {
+            assignProperty(prop, target, url);
             return;
           }
         } else if (prop.format === "dt") {
@@ -323,8 +442,18 @@ export async function parseHEntries(
       openScopes();
 
       if (endActions.length > 0) {
+        const element: OpenElement = {
+          tagName,
+          depth: elementDepth,
+          close: () => {
+            for (const action of endActions) action();
+          },
+        };
+        openElements.push(element);
         el.onEndTag(() => {
-          for (const action of endActions) action();
+          // Not there when a later start tag closed it already.
+          const index = openElements.lastIndexOf(element);
+          if (index !== -1) closeFrom(index);
         });
       }
     },

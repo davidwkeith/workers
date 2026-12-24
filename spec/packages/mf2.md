@@ -40,8 +40,16 @@ global.
 - **A nested microformat keeps its own properties.** An `h-cite` reply context, or
   any other nested root, MUST NOT set the name, URL, content or author of the entry
   around it. The entry gets the URL of the nested root for a `u-*` property, and
-  its name for a `p-*` one. An `h-card` is the author when it is `p-author` or has
-  no property class; a tagged person is not.
+  its name for a `p-*` one. If the root has no `u-url`, the entry gets the link of
+  the element itself (`<a class="u-in-reply-to h-cite" href>`): that is the one
+  implied property. The roots are a fixed list, because utility classes such as
+  `h-full` look the same.
+- **Author:** the first `p-author`. Without one, the first `h-card` with no property
+  class that is outside `e-content`. A tagged or mentioned person is never the
+  author.
+- **Omitted end tags:** `HTMLRewriter` does not add them, so the extractor closes
+  `p`, `li`, `dt`, `dd`, `td`, `th` and `tr` where
+  [HTML allows it](https://html.spec.whatwg.org/multipage/syntax.html#optional-tags).
 - `e-content` is captured **both** as plain text and as its inner HTML
   (reconstructed from the stream, entities preserved as written, capped so an
   attacker-sized page cannot balloon memory). The HTML is **unsanitized** —
@@ -96,7 +104,7 @@ global.
 
 ## Non-requirements
 
-- A full microformats2 parser (implied properties, `value-class`, `e-*`
+- A full microformats2 parser (implied properties apart from the one above, `value-class`, `e-*`
   vocabularies beyond `e-content`, rel parsing). The runtime budget rules a
   full engine out of the Worker bundle; consumers needing full fidelity parse
   off-worker.
