@@ -1,5 +1,19 @@
 # @dwk/activitypub
 
+## 1.0.0-beta.21
+
+### Minor Changes
+
+- 3c2fbb2: Tell followers' servers when the actor's profile changes. Before, the new actor document was served but never sent, so Mastodon could show the old profile for about a week. Now the actor's Durable Object keeps the last profile it sent and, when the configured one differs, sends one `Update` with the full actor to each follower's inbox, after the profile has stayed the same for 5 minutes. These `Update`s are never added to the outbox. The first run after the upgrade records the current profile and sends nothing. To send the profile by hand, publish `{ "type": "Update", "object": "<actor IRI>" }` to `POST <actor>/outbox`; this now sends the served actor document and is no longer stored in the outbox. New log event: `activitypub.profile.update`.
+- a148656: Show remote profiles in Mastodon clients. `accounts/relationships` now answers the real follow, follower, request and block state (it was always empty, so Ice Cubes showed an endless spinner). A remote account shows its join date, profile fields, `locked`/`bot`/`group` flags and its post, following and follower counts, which the actor's alarm reads from the remote collections at most every 6 hours. `accounts/:id/statuses` lists the posts by that account that are already held, applies `exclude_replies`, `exclude_reblogs` and `only_media`, and answers `pinned=true` with an empty page. The first start after the upgrade queues one refresh of every cached actor.
+
+  Add `GET /api/v1/statuses/:id/context` with the held posts above and below a post in its thread. Without it, Ice Cubes closed a post as soon as it was opened.
+
+### Patch Changes
+
+- Updated dependencies [a148656]
+  - @dwk/mastodon-api@1.0.0-beta.5
+
 ## 1.0.0-beta.20
 
 ### Patch Changes
