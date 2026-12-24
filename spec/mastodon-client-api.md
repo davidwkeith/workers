@@ -183,7 +183,7 @@ or token format. Rationale:
   `redirect_uri`, `response_type=code`, requested scopes; then delegates
   owner authentication + consent to a **config-injected approval hook**,
   the same pattern as `@dwk/indieauth`'s `approveAuthorization` (the
-  conformance target's `approval.ts` consent form is the worked example).
+  conformance target's `approval.ts` sign-in page is the worked example).
   The package ships no login UI and stores no owner password. On approval it
   mints a single-use, 10-minute authorization code bound to
   client + redirect URI + scope (+ PKCE S256 challenge when the client sent

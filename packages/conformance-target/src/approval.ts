@@ -1,51 +1,76 @@
 /**
- * IndieAuth and Mastodon-app-OAuth authentication + consent for the
- * conformance identity. Both libraries own their own protocol, and in both
- * cases the actual code-redemption GET is the deployer-owned consent
- * decision — so consent submission lives on a deployer-owned `POST` mount
- * instead:
+ * The owner's sign-in and consent, for the two OAuth servers and the
+ * remote-interaction page. Each library owns its own protocol and leaves
+ * authentication to the deployer. Here the owner signs in at one path,
+ * {@link LOGIN_PATH}, the only one that Cloudflare Access guards (access.ts):
  *
- * - `GET /authorize` → `approveAuthorization` renders the consent form (which
- *   posts to `/consent`), or — when the request carries a valid
- *   `consent_sig`/`consent_exp` pair minted by `/consent` — approves outright.
- * - `POST /consent` (`createConsent`) checks the password (the
- *   CONFORMANCE_PASSWORD secret) and 303-redirects back to `GET /authorize`
- *   with the signed consent token appended.
- * - `GET /oauth/authorize` → `approveMastodonAuthorization` mirrors the same
- *   shape (renders a form posting to `/mastodon-consent`, or approves
- *   outright given a valid signed token), kept as its own pair of functions
- *   rather than sharing `/consent` because the Mastodon app OAuth flow has no
- *   PKCE `code_challenge` to bind into the signature — the two request shapes
- *   have genuinely diverged, not just cosmetically.
- * - `POST /mastodon-consent` (`createMastodonConsent`) mirrors `createConsent`
- *   and redirects back to `GET /oauth/authorize`.
+ * - `GET /authorize` (IndieAuth) and `GET /oauth/authorize` (Mastodon apps) →
+ *   the approval hook redirects to the login path, with the request's own
+ *   parameters and the name of the flow.
+ * - `GET /auth/login` (`createLogin`) shows the owner what the app asks for.
+ *   The Approve button goes back to the authorization endpoint with the same
+ *   parameters and a signed consent token, and the hook then approves.
+ * - `/authorize_interaction` redirects to the login path too, and
+ *   `@dwk/activitypub` shows its page there.
  *
- * Good enough for a test identity, not a real IdP: both HMACs reuse
- * TOKEN_SIGNING_KEY (domain-separated by the "consent:v1"/"mastodon-consent:v2"
- * prefixes) and replay within the 5-minute TTL is acceptable.
+ * Consent is not a `POST` to the authorization endpoint, because the library
+ * owns that method (it redeems codes). Only the owner's page holds a consent
+ * token, so no other site can make the owner's browser approve something; the
+ * page cannot be framed.
+ *
+ * The token covers everything that the approval grants, and the flow, so
+ * neither a parameter edited afterwards nor a consent for the other server is
+ * accepted. The key is TOKEN_SIGNING_KEY, domain-separated by the
+ * `conformance-consent:v1` prefix. Replay within the 5-minute TTL is
+ * acceptable for a test identity.
  */
 
 import type { IndieAuthConfig } from "@dwk/indieauth";
-import type {
-  ApproveMastodonAuthorization,
-  MastodonApproval,
-} from "@dwk/mastodon-api";
+import type { ApproveMastodonAuthorization } from "@dwk/mastodon-api";
 
+import { isOwner } from "./access.js";
 import type { ConformanceEnv } from "./config.js";
 import { timingSafeEqual } from "./timing-safe-equal.js";
+
+/** Where the owner signs in: the path of the Access application. */
+export const LOGIN_PATH = "/auth/login";
+
+/** The `flow` that shows the remote-interaction page on the login path. */
+const INTERACTION_FLOW = "interaction";
+
+/** Each OAuth server's authorization endpoint, by the `flow` of its sign-ins. */
+const AUTHORIZE_PATHS = {
+  indieauth: "/authorize",
+  mastodon: "/oauth/authorize",
+} as const;
+type Flow = keyof typeof AUTHORIZE_PATHS;
 
 /** Consent-token lifetime: 5 minutes. */
 const CONSENT_TTL_MS = 300_000;
 
-/** Params owned by the consent exchange; never echoed back into the form or redirect. */
-const CONSENT_PARAMS = ["consent_sig", "consent_exp", "password"];
+/** Everything that an approval grants. */
+interface Grant {
+  readonly clientId: string;
+  readonly redirectUri: string;
+  readonly state: string;
+  /** Empty for a Mastodon app: PKCE is optional there, and not in what the hook gets. */
+  readonly codeChallenge: string;
+  readonly scope: string;
+  readonly resources: readonly string[];
+}
 
-function escapeHtml(value: string): string {
-  return value
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;");
+/** The grant that `flow`'s library reads from the same query. */
+function grantFromQuery(flow: Flow, params: URLSearchParams): Grant {
+  const param = (name: string) => params.get(name) ?? "";
+  const indieauth = flow === "indieauth";
+  return {
+    clientId: param("client_id"),
+    redirectUri: param("redirect_uri"),
+    state: param("state"),
+    codeChallenge: indieauth ? param("code_challenge") : "",
+    scope: param("scope"),
+    resources: indieauth ? [...new Set(params.getAll("resource"))] : [],
+  };
 }
 
 function base64url(bytes: ArrayBuffer): string {
@@ -57,324 +82,235 @@ function base64url(bytes: ArrayBuffer): string {
     .replace(/=+$/, "");
 }
 
-/**
- * HMAC-SHA256 over the fields the authorization decision depends on, keyed by
- * TOKEN_SIGNING_KEY and domain-separated by the `consent:v1` prefix so a
- * consent token can never be confused with anything else signed by that key.
- */
+/** A consent token: `<expiry>.<HMAC-SHA256 over the flow, expiry and grant>`. */
 async function signConsent(
-  key: string,
-  clientId: string,
-  redirectUri: string,
-  state: string,
-  codeChallenge: string,
-  exp: string,
+  env: ConformanceEnv,
+  flow: Flow,
+  grant: Grant,
+  expires: string,
 ): Promise<string> {
   const encoder = new TextEncoder();
-  const cryptoKey = await crypto.subtle.importKey(
+  const key = await crypto.subtle.importKey(
     "raw",
-    encoder.encode(key),
+    encoder.encode(env.TOKEN_SIGNING_KEY),
     { name: "HMAC", hash: "SHA-256" },
     false,
     ["sign"],
   );
-  const message = `consent:v1\n${clientId}\n${redirectUri}\n${state}\n${codeChallenge}\n${exp}`;
-  const sig = await crypto.subtle.sign(
-    "HMAC",
-    cryptoKey,
-    encoder.encode(message),
-  );
-  return base64url(sig);
+  // JSON keeps the fields apart whatever they contain.
+  const message = JSON.stringify([
+    "conformance-consent:v1",
+    flow,
+    expires,
+    grant.clientId,
+    grant.redirectUri,
+    grant.state,
+    grant.codeChallenge,
+    grant.scope,
+    grant.resources,
+  ]);
+  const mac = await crypto.subtle.sign("HMAC", key, encoder.encode(message));
+  return `${expires}.${base64url(mac)}`;
+}
+
+/** Send the browser to the login path, with the query for `flow`. */
+function redirectToLogin(
+  env: ConformanceEnv,
+  flow: Flow | typeof INTERACTION_FLOW,
+  params: URLSearchParams,
+): Response {
+  params.set("flow", flow);
+  return new Response(null, {
+    status: 303,
+    headers: {
+      location: `${env.BASE_URL}${LOGIN_PATH}?${params}`,
+      "cache-control": "no-store",
+    },
+  });
 }
 
 /**
- * Echo the authorization request back as hidden fields on the consent form,
- * posting to `action` (`/consent` for IndieAuth, `/mastodon-consent` for the
- * Mastodon app OAuth flow — both consent submissions share this rendering).
- * `scope`, when given, is what the approval grants: it is shown, and submitted
- * in place of the request's own `scope` (which an app can leave out).
+ * `true` when the request carries the owner's unexpired consent to exactly
+ * `grant`; a redirect to the login path otherwise. `grant` holds the fields
+ * that the library validated, not the raw query.
  */
-function consentForm(
-  action: string,
+async function requireConsent(
+  env: ConformanceEnv,
+  flow: Flow,
+  grant: Grant,
   httpRequest: Request,
-  scope?: string,
-): string {
+): Promise<true | Response> {
   const params = new URL(httpRequest.url).searchParams;
-  if (scope !== undefined) params.set("scope", scope);
-  const hidden = [...params.entries()]
-    .filter(([name]) => !CONSENT_PARAMS.includes(name))
-    .map(
-      ([name, value]) =>
-        `<input type="hidden" name="${escapeHtml(name)}" value="${escapeHtml(value)}">`,
-    )
-    .join("\n");
-  const clientId = escapeHtml(params.get("client_id") ?? "unknown client");
-  return `<!doctype html>
-<html lang="en">
-<head><meta charset="utf-8"><title>Authorize</title></head>
-<body>
-<h1>Authorize ${clientId}</h1>
-${scope === undefined ? "" : `<p>Requested scopes: ${escapeHtml(scope)}</p>`}
-<form method="post" action="${action}">
-${hidden}
-<label>Password <input type="password" name="password" autocomplete="current-password"></label>
-<button type="submit">Approve</button>
-</form>
-</body>
-</html>
-`;
+  const token = params.get("consent") ?? "";
+  const [expires = ""] = token.split(".");
+  if (
+    Number(expires) > Date.now() &&
+    timingSafeEqual(token, await signConsent(env, flow, grant, expires))
+  ) {
+    return true;
+  }
+  params.delete("consent");
+  // An app can leave `scope` out and then gets the scopes that it registered.
+  // Name them, so that the owner sees and signs what is granted.
+  if (grant.scope) params.set("scope", grant.scope);
+  return redirectToLogin(env, flow, params);
 }
 
-/**
- * The consent hook `createIndieAuth` calls on `GET /authorize` (the library
- * never calls it on POST). A valid, unexpired signed consent token approves
- * the request; anything else renders the consent form. Never checks a
- * password here — that happens only on `POST /consent`.
- */
+/** The approval hook that `createIndieAuth` calls on `GET /authorize`. */
 export function approveAuthorization(
   env: ConformanceEnv,
 ): IndieAuthConfig["approveAuthorization"] {
   return async (request, httpRequest) => {
-    const params = new URL(httpRequest.url).searchParams;
-    const sig = params.get("consent_sig");
-    const exp = params.get("consent_exp");
-    if (sig !== null && exp !== null) {
-      // Recompute over the *validated* AuthorizationRequest fields, not the
-      // raw query, so the signature vouches for exactly what will be granted.
-      // Replay within the TTL is accepted — fine for a conformance-test
-      // identity.
-      const expected = await signConsent(
-        env.TOKEN_SIGNING_KEY,
-        request.clientId,
-        request.redirectUri,
-        request.state,
-        request.codeChallenge,
-        exp,
-      );
-      if (timingSafeEqual(sig, expected) && Number(exp) > Date.now()) {
-        return { me: `${env.BASE_URL}/` };
-      }
-    }
-    return new Response(consentForm("/consent", httpRequest), {
-      status: 200,
-      headers: { "content-type": "text/html; charset=utf-8" },
-    });
+    const { clientId, redirectUri, state, codeChallenge, scope } = request;
+    const grant: Grant = {
+      clientId,
+      redirectUri,
+      state,
+      codeChallenge,
+      scope,
+      resources: request.resources ?? [],
+    };
+    const consent = await requireConsent(env, "indieauth", grant, httpRequest);
+    return consent === true ? { me: `${env.BASE_URL}/` } : consent;
   };
 }
 
-/**
- * HMAC-SHA256 over the fields the Mastodon authorization decision depends
- * on, keyed by TOKEN_SIGNING_KEY and domain-separated by the
- * `mastodon-consent:v2` prefix. The scope is part of it, so that the approval
- * covers only the scopes that the form showed. No PKCE `code_challenge` here — unlike
- * IndieAuth, the Mastodon app OAuth flow supports PKCE but doesn't require
- * it (see oauth-flow.ts), so it isn't part of the validated request shape
- * `approveAuthorization` receives.
- */
-async function signMastodonConsent(
-  key: string,
-  clientId: string,
-  redirectUri: string,
-  state: string,
-  scope: string,
-  exp: string,
-): Promise<string> {
-  const encoder = new TextEncoder();
-  const cryptoKey = await crypto.subtle.importKey(
-    "raw",
-    encoder.encode(key),
-    { name: "HMAC", hash: "SHA-256" },
-    false,
-    ["sign"],
-  );
-  const message = `mastodon-consent:v2\n${clientId}\n${redirectUri}\n${state}\n${scope}\n${exp}`;
-  const sig = await crypto.subtle.sign(
-    "HMAC",
-    cryptoKey,
-    encoder.encode(message),
-  );
-  return base64url(sig);
-}
-
-/**
- * The consent hook `createMastodonApi` calls on `GET /oauth/authorize` (the
- * library never calls it on the token exchange). Mirrors
- * {@link approveAuthorization}: a valid, unexpired signed consent token
- * approves the request; anything else renders the consent form. Never checks
- * a password here — that happens only on `POST /mastodon-consent`.
- */
+/** The approval hook that `createMastodonApi` calls on `GET /oauth/authorize`. */
 export function approveMastodonAuthorization(
   env: ConformanceEnv,
 ): ApproveMastodonAuthorization {
-  return async (request, httpRequest): Promise<MastodonApproval | Response> => {
-    const params = new URL(httpRequest.url).searchParams;
-    const sig = params.get("consent_sig");
-    const exp = params.get("consent_exp");
-    if (sig !== null && exp !== null) {
-      const expected = await signMastodonConsent(
-        env.TOKEN_SIGNING_KEY,
-        request.clientId,
-        request.redirectUri,
-        request.state ?? "",
-        request.scope,
-        exp,
-      );
-      if (timingSafeEqual(sig, expected) && Number(exp) > Date.now()) {
-        return { approved: true };
-      }
-    }
-    return new Response(
-      consentForm("/mastodon-consent", httpRequest, request.scope),
-      {
-        status: 200,
-        headers: { "content-type": "text/html; charset=utf-8" },
-      },
-    );
+  return async (request, httpRequest) => {
+    const { clientId, redirectUri, state = "", scope } = request;
+    const grant: Grant = {
+      clientId,
+      redirectUri,
+      state,
+      codeChallenge: "",
+      scope,
+      resources: [],
+    };
+    const consent = await requireConsent(env, "mastodon", grant, httpRequest);
+    return consent === true ? { approved: true } : consent;
   };
 }
 
 /**
- * `POST /consent`: validate the password, then 303 back to `GET /authorize`
- * with the original authorization params plus the signed consent token.
- */
-export function createConsent(
-  env: ConformanceEnv,
-): (request: Request) => Promise<Response> {
-  return async (request) => {
-    if (request.method.toUpperCase() !== "POST") {
-      return new Response("Method Not Allowed", {
-        status: 405,
-        headers: { allow: "POST" },
-      });
-    }
-    let form: FormData;
-    try {
-      form = await request.formData();
-    } catch {
-      return new Response("Bad Request", { status: 400 });
-    }
-    // Refuse outright when the secret is unset — an empty or missing
-    // password must never authenticate.
-    const password = form.get("password");
-    if (
-      !env.CONFORMANCE_PASSWORD ||
-      typeof password !== "string" ||
-      !timingSafeEqual(password, env.CONFORMANCE_PASSWORD)
-    ) {
-      return new Response("Forbidden", { status: 403 });
-    }
-
-    const params = new URLSearchParams();
-    for (const [name, value] of form) {
-      if (typeof value !== "string") continue;
-      if (CONSENT_PARAMS.includes(name)) continue;
-      params.append(name, value);
-    }
-    const exp = String(Date.now() + CONSENT_TTL_MS);
-    const sig = await signConsent(
-      env.TOKEN_SIGNING_KEY,
-      params.get("client_id") ?? "",
-      params.get("redirect_uri") ?? "",
-      params.get("state") ?? "",
-      params.get("code_challenge") ?? "",
-      exp,
-    );
-    params.set("consent_exp", exp);
-    params.set("consent_sig", sig);
-    return new Response(null, {
-      status: 303,
-      headers: { location: `${env.BASE_URL}/authorize?${params}` },
-    });
-  };
-}
-
-/**
- * `POST /mastodon-consent`: validate the password, then 303 back to
- * `GET /oauth/authorize` with the original authorization params plus the
- * signed Mastodon consent token. Mirrors {@link createConsent}.
- */
-export function createMastodonConsent(
-  env: ConformanceEnv,
-): (request: Request) => Promise<Response> {
-  return async (request) => {
-    if (request.method.toUpperCase() !== "POST") {
-      return new Response("Method Not Allowed", {
-        status: 405,
-        headers: { allow: "POST" },
-      });
-    }
-    let form: FormData;
-    try {
-      form = await request.formData();
-    } catch {
-      return new Response("Bad Request", { status: 400 });
-    }
-    // Refuse outright when the secret is unset — an empty or missing
-    // password must never authenticate.
-    const password = form.get("password");
-    if (
-      !env.CONFORMANCE_PASSWORD ||
-      typeof password !== "string" ||
-      !timingSafeEqual(password, env.CONFORMANCE_PASSWORD)
-    ) {
-      return new Response("Forbidden", { status: 403 });
-    }
-
-    const params = new URLSearchParams();
-    for (const [name, value] of form) {
-      if (typeof value !== "string") continue;
-      if (CONSENT_PARAMS.includes(name)) continue;
-      params.append(name, value);
-    }
-    const exp = String(Date.now() + CONSENT_TTL_MS);
-    const sig = await signMastodonConsent(
-      env.TOKEN_SIGNING_KEY,
-      params.get("client_id") ?? "",
-      params.get("redirect_uri") ?? "",
-      params.get("state") ?? "",
-      params.get("scope") ?? "",
-      exp,
-    );
-    params.set("consent_exp", exp);
-    params.set("consent_sig", sig);
-    return new Response(null, {
-      status: 303,
-      headers: { location: `${env.BASE_URL}/oauth/authorize?${params}` },
-    });
-  };
-}
-
-/**
- * The owner check for the remote-interaction page
- * (`createRemoteInteraction`): HTTP Basic with the CONFORMANCE_PASSWORD secret
- * and any user name. The browser asks for the password itself and repeats it
- * with the form, so no consent exchange is needed. Refuses outright when the
- * secret is unset.
+ * The owner check for the remote-interaction page (`createRemoteInteraction`).
+ * Access guards only the login path, so the page shows there, and its public
+ * address redirects to it with the query intact.
  */
 export function authenticateRemoteInteraction(
   env: ConformanceEnv,
 ): (request: Request) => Promise<true | Response> {
   return async (request) => {
-    const match = /^Basic\s+(\S+)$/i.exec(
-      request.headers.get("authorization") ?? "",
-    );
-    let password: string | undefined;
-    try {
-      const credentials = match?.[1] ? atob(match[1]) : "";
-      const colon = credentials.indexOf(":");
-      if (colon !== -1) password = credentials.slice(colon + 1);
-    } catch {
-      // Not base64: answered like a missing password.
+    const url = new URL(request.url);
+    if (url.pathname !== LOGIN_PATH) {
+      return redirectToLogin(env, INTERACTION_FLOW, url.searchParams);
     }
-    return env.CONFORMANCE_PASSWORD &&
-      password !== undefined &&
-      timingSafeEqual(password, env.CONFORMANCE_PASSWORD)
-      ? true
-      : new Response("Unauthorized", {
-          status: 401,
-          headers: {
-            "www-authenticate": 'Basic realm="conformance target"',
-          },
-        });
+    return (await isOwner(request, env)) || notAuthorized();
   };
+}
+
+/** Whether `url` is the remote-interaction page on the login path. */
+export function isInteractionLogin(url: URL): boolean {
+  return (
+    url.pathname === LOGIN_PATH &&
+    url.searchParams.get("flow") === INTERACTION_FLOW
+  );
+}
+
+/** `GET /auth/login`: show the owner the authorization request, to approve. */
+export function createLogin(
+  env: ConformanceEnv,
+): (request: Request) => Promise<Response> {
+  return async (request) => {
+    if (request.method !== "GET") {
+      return new Response("Method Not Allowed", {
+        status: 405,
+        headers: { allow: "GET" },
+      });
+    }
+    if (!(await isOwner(request, env))) return notAuthorized();
+
+    const params = new URL(request.url).searchParams;
+    const flow = params.get("flow");
+    if (flow !== "indieauth" && flow !== "mastodon") {
+      return page(
+        400,
+        "Nothing to approve",
+        "<p>Start the sign-in again from the app.</p>",
+      );
+    }
+    // Not validated yet: the authorization endpoint does that again when the
+    // owner approves, and only then redirects to the app.
+    const grant = grantFromQuery(flow, params);
+    const expires = String(Date.now() + CONSENT_TTL_MS);
+    params.delete("flow");
+    params.set("consent", await signConsent(env, flow, grant, expires));
+    const fields = [...params]
+      .map(
+        ([name, value]) =>
+          `<input type="hidden" name="${escapeHtml(name)}" value="${escapeHtml(value)}">`,
+      )
+      .join("\n");
+    return page(
+      200,
+      "Approve this app?",
+      `<p><strong>${escapeHtml(grant.clientId)}</strong> asks to sign in as ${escapeHtml(env.BASE_URL)}/.</p>
+<p>Requested scopes: ${escapeHtml(grant.scope || "none")}</p>${
+        grant.resources.length === 0
+          ? ""
+          : `\n<p>For use at: ${escapeHtml(grant.resources.join(" "))}</p>`
+      }
+<p>Your browser then goes to ${escapeHtml(grant.redirectUri)}</p>
+<form action="${AUTHORIZE_PATHS[flow]}">
+${fields}
+<button>Approve</button>
+</form>`,
+    );
+  };
+}
+
+/** The answer on the login path to a request that Access does not vouch for. */
+function notAuthorized(): Response {
+  return page(
+    403,
+    "Not authorized",
+    "<p>Only the owner can use this page, signed in through Cloudflare Access.</p>",
+  );
+}
+
+function escapeHtml(value: string): string {
+  return value
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+}
+
+function page(status: number, title: string, body: string): Response {
+  return new Response(
+    `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${title}</title></head>
+<body>
+<h1>${title}</h1>
+${body}
+</body>
+</html>
+`,
+    {
+      status,
+      headers: {
+        "content-type": "text/html; charset=utf-8",
+        "cache-control": "no-store",
+        // No form-action: browsers apply it to the redirects after the form
+        // too, and an app can have a scheme of its own (`icecubesapp://`).
+        "content-security-policy":
+          "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+        "referrer-policy": "no-referrer",
+        "x-content-type-options": "nosniff",
+      },
+    },
+  );
 }

@@ -36,7 +36,7 @@ paper-trailed.
 | Media endpoint         | `https://conformance.dwk.io/media/`                                                                                                    |
 | Authorization endpoint | `https://conformance.dwk.io/authorize`                                                                                                 |
 | Token endpoint         | `https://conformance.dwk.io/token`                                                                                                     |
-| Consent auth           | `CONFORMANCE_PASSWORD` (Cloudflare Worker secret)                                                                                      |
+| Owner sign-in          | Cloudflare Access on `https://conformance.dwk.io/auth/login`                                                                           |
 
 micropub.rocks sends no DPoP proof, so the target opts into unbound Bearer
 tokens for Micropub only: its IndieAuth issues them for the Micropub scopes
@@ -50,12 +50,12 @@ every endpoint below without being told them individually.
 
 ## Prerequisites
 
-- [ ] The `CONFORMANCE_PASSWORD` value for the deployed target (needed to
-      approve the consent screen — never pasted into a shared doc or repo,
-      only typed into the live form).
+- [ ] The mailbox of the target's owner (`OWNER_EMAIL` in
+      `packages/conformance-target/wrangler.jsonc`): Cloudflare Access sends
+      its sign-in code there.
 - [ ] `POST /admin/init` has been run at least once against this deployment
       (see `packages/conformance-target/README.md` — a fresh D1 database
-      500s on the consent flow until its schema exists).
+      500s on the sign-in until its schema exists).
 
 ## Procedure
 
@@ -74,8 +74,9 @@ every endpoint below without being told them individually.
 ### Step 2 — Complete the IndieAuth authorization
 
 1. micropub.rocks redirects you to `GET /authorize` on the deployed target.
-2. The conformance target renders its own consent form (no client has a
-   pre-signed consent token yet). Enter `CONFORMANCE_PASSWORD` and approve.
+2. The target sends you to `/auth/login`, which Cloudflare Access guards. Sign
+   in as the owner (you skip this if you signed in during the last 24 hours).
+   The page then shows what micropub.rocks asks for. Select **Approve**.
 3. Confirm you land back on micropub.rocks with a granted access token (it
    will say so, or move straight into the test list).
 
@@ -151,10 +152,13 @@ follow-up issue referencing this run.
 - **`/authorize` 500s** — the D1 schema hasn't been initialized on this
   deployment; run `POST /admin/init` with `CONFORMANCE_ADMIN_TOKEN` first
   (see `packages/conformance-target/README.md`).
-- **Consent form rejects the password** — confirm `CONFORMANCE_PASSWORD` is
-  actually set as a Worker secret on this deployment (`wrangler secret
-list`), not just assumed; an unset secret refuses unconditionally by
-  design (see `approval.ts`'s `createConsent`).
+- **`/auth/login` says "Not authorized"** — the Worker did not accept the
+  Access sign-in. Confirm that `ACCESS_AUD` in `wrangler.jsonc` is the audience
+  tag of the Access application on `conformance.dwk.io/auth/login`, and that
+  `OWNER_EMAIL` is the address you signed in with. A missing value refuses
+  everybody by design (see `packages/conformance-target/src/access.ts`).
+- **`/auth/login` shows no Access sign-in at all, only "Not authorized"** — the
+  Access application is missing, or covers another path.
 - **Token exchange succeeds but every Micropub request 401s** — the token's
   scope may not cover `create`/`update`/`delete`; re-run the authorization
   with a broader `scope` parameter if micropub.rocks lets you set one.

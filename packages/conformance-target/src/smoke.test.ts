@@ -7,13 +7,24 @@
 
 import { createExecutionContext } from "cloudflare:test";
 import { env } from "cloudflare:test";
-import { beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
+import { fakeAccess } from "./fake-access.js";
 import type { ConformanceEnv } from "./index.js";
 import worker from "./index.js";
 
 const testEnv = env as unknown as ConformanceEnv;
 const BASE = "https://conformance.test";
+
+/** What Cloudflare Access puts on a request once the owner has signed in. */
+let owner: Record<string, string>;
+
+beforeAll(async () => {
+  const access = await fakeAccess(testEnv);
+  owner = await access.headers();
+  vi.stubGlobal("fetch", access.fetch);
+});
+afterAll(() => vi.unstubAllGlobals());
 
 // A real deployment creates the D1 schemas at deploy time via `POST
 // /admin/init` (see README.md); the test harness does the same here, through
@@ -43,31 +54,58 @@ function call(path: string, init?: RequestInit): Promise<Response> {
   return worker.fetch(request, testEnv, createExecutionContext());
 }
 
-/** The consent form's fields: the authorization params plus the password. */
-function consentBody(password: string): RequestInit {
-  return {
-    method: "POST",
-    headers: { "content-type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({
-      response_type: "code",
-      client_id: "https://app.example/",
-      redirect_uri: "https://app.example/callback",
-      state: "s1",
-      code_challenge: "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
-      code_challenge_method: "S256",
-      password,
-    }).toString(),
-  };
+/** An IndieAuth authorization request. */
+const indieAuthRequest = (extra: Record<string, string> = {}): string =>
+  `/authorize?${new URLSearchParams({
+    response_type: "code",
+    client_id: "https://app.example/",
+    redirect_uri: "https://app.example/callback",
+    state: "s1",
+    code_challenge: "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
+    code_challenge_method: "S256",
+    ...extra,
+  })}`;
+
+/** Where a redirect to this target goes, as a path for `call`. */
+function redirectPath(response: Response): string {
+  const { origin, pathname, search } = new URL(
+    response.headers.get("location") ?? "",
+  );
+  expect(origin).toBe(BASE);
+  return pathname + search;
 }
 
-/** Runs consent → authorize → token with no DPoP proof for `scope`. */
+/** Open an authorization request, and give the path of the login page it leads to. */
+async function startSignIn(path: string): Promise<string> {
+  const start = await call(path);
+  expect(start.status, await start.clone().text()).toBe(303);
+  const login = redirectPath(start);
+  expect(login).toMatch(/^\/auth\/login\?/);
+  return login;
+}
+
+/** Where the Approve button of the login page goes, once the owner has signed in. */
+async function pressApprove(login: string): Promise<string> {
+  const page = await call(login, { headers: owner });
+  expect(page.status).toBe(200);
+  const html = await page.text();
+  const unescape = (text = "") =>
+    text
+      .replaceAll("&quot;", '"')
+      .replaceAll("&gt;", ">")
+      .replaceAll("&lt;", "<")
+      .replaceAll("&amp;", "&");
+  const fields = [...html.matchAll(/name="([^"]*)" value="([^"]*)"/g)].map(
+    ([, name, value]): [string, string] => [unescape(name), unescape(value)],
+  );
+  const action = /<form action="([^"]+)">/.exec(html)?.[1];
+  return `${action}?${new URLSearchParams(fields)}`;
+}
+
+/** Runs sign-in → authorize → token with no DPoP proof for `scope`. */
 const bearerTokenRequest = async (scope: string): Promise<Response> => {
-  const init = consentBody("conformance-test-password");
-  const body = new URLSearchParams(init.body as string);
-  body.set("scope", scope);
-  const consent = await call("/consent", { ...init, body: body.toString() });
-  const back = new URL(consent.headers.get("location") ?? "");
-  const authorized = await call(`${back.pathname}${back.search}`);
+  const login = await startSignIn(indieAuthRequest({ scope }));
+  const authorized = await call(await pressApprove(login));
   const code = new URL(
     authorized.headers.get("location") ?? "",
   ).searchParams.get("code");
@@ -149,7 +187,7 @@ describe("home", () => {
 });
 
 describe("discovery", () => {
-  it("names the remote-interaction page in webfinger, and asks there for the password", async () => {
+  it("names the remote-interaction page in webfinger, and shows it only to the owner", async () => {
     const jrd = (await (
       await call(
         "/.well-known/webfinger?resource=acct:conformance@conformance.test",
@@ -160,16 +198,14 @@ describe("discovery", () => {
         ?.template,
     ).toBe(`${BASE}/authorize_interaction?uri={uri}`);
 
-    const path = `/authorize_interaction?uri=${encodeURIComponent(`${BASE}/`)}`;
-    const basic = (password: string) => ({
-      headers: { authorization: `Basic ${btoa(`owner:${password}`)}` },
-    });
-    for (const init of [undefined, basic("wrong"), basic("")]) {
-      const refused = await call(path, init);
-      expect(refused.status).toBe(401);
-      expect(refused.headers.get("www-authenticate")).toMatch(/^Basic /);
-    }
-    const page = await call(path, basic("conformance-test-password"));
+    const uri = encodeURIComponent(`${BASE}/`);
+    const login = await startSignIn(`/authorize_interaction?uri=${uri}`);
+    expect(login).toBe(`/auth/login?uri=${uri}&flow=interaction`);
+
+    const refused = await call(login);
+    expect(refused.status).toBe(403);
+    expect(await refused.text()).not.toContain("your own site");
+    const page = await call(login, { headers: owner });
     expect(page.status).toBe(200);
     expect(await page.text()).toContain("This is your own site");
   });
@@ -203,46 +239,22 @@ describe("@dwk/indieauth", () => {
     expect(res.status).toBe(400);
   });
 
-  it("renders the consent form for a well-formed authorization request", async () => {
-    const params = new URLSearchParams({
-      response_type: "code",
-      client_id: "https://app.example/",
-      redirect_uri: "https://app.example/callback",
-      state: "s1",
-      code_challenge: "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
-      code_challenge_method: "S256",
-    });
-    const res = await call(`/authorize?${params}`);
-    expect(res.status).toBe(200);
-    expect(await res.text()).toContain('name="password"');
+  it("sends the browser to the login path, which shows nothing without Access", async () => {
+    const login = await startSignIn(indieAuthRequest());
+    const visitors: Record<string, string>[] = [
+      {},
+      { "cf-access-authenticated-user-email": "owner@example.com" },
+    ];
+    for (const headers of visitors) {
+      const refused = await call(login, { headers });
+      expect(refused.status).toBe(403);
+      expect(await refused.text()).not.toContain("consent");
+    }
   });
 
-  it("rejects a consent submission with the wrong password", async () => {
-    const res = await call("/consent", consentBody("wrong-password"));
-    expect(res.status).toBe(403);
-  });
-
-  it("redirects an approved consent back to /authorize with a signed token", async () => {
-    const res = await call(
-      "/consent",
-      consentBody("conformance-test-password"),
-    );
-    expect(res.status).toBe(303);
-    const location = new URL(res.headers.get("location") ?? "");
-    expect(location.pathname).toBe("/authorize");
-    expect(location.searchParams.get("consent_sig")).toBeTruthy();
-    expect(location.searchParams.get("consent_exp")).toBeTruthy();
-  });
-
-  it("completes the consent dance with an authorization code", async () => {
-    const consent = await call(
-      "/consent",
-      consentBody("conformance-test-password"),
-    );
-    expect(consent.status).toBe(303);
-    const back = new URL(consent.headers.get("location") ?? "");
-
-    const authorized = await call(`${back.pathname}${back.search}`);
+  it("completes the sign-in with an authorization code", async () => {
+    const login = await startSignIn(indieAuthRequest());
+    const authorized = await call(await pressApprove(login));
     expect(authorized.status).toBe(302);
     const redirect = new URL(authorized.headers.get("location") ?? "");
     expect(`${redirect.origin}${redirect.pathname}`).toBe(
@@ -250,6 +262,46 @@ describe("@dwk/indieauth", () => {
     );
     expect(redirect.searchParams.get("code")).toBeTruthy();
     expect(redirect.searchParams.get("state")).toBe("s1");
+  });
+
+  it("asks again when the approved request was changed or is too old", async () => {
+    const approved = await pressApprove(
+      await startSignIn(indieAuthRequest({ scope: "create" })),
+    );
+    const changed = (name: string, value: string) => {
+      const url = new URL(approved, BASE);
+      url.searchParams.set(name, value);
+      return url.pathname + url.search;
+    };
+    await startSignIn(changed("scope", "create delete"));
+    await startSignIn(changed("state", "s2"));
+    await startSignIn(changed("redirect_uri", "https://app.example/other"));
+    await startSignIn(changed("consent", "9999999999999.x"));
+
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 301_000 });
+    try {
+      await startSignIn(approved);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("escapes what the request says on the login page, and refuses to be framed", async () => {
+    const query = new URLSearchParams({
+      flow: "indieauth",
+      client_id: '"><script>alert(1)</script>',
+    });
+    const page = await call(`/auth/login?${query}`, { headers: owner });
+    expect(await page.text()).not.toContain("<script>");
+    expect(page.headers.get("content-security-policy")).toContain(
+      "frame-ancestors 'none'",
+    );
+  });
+
+  it("has nothing to approve on the login path without a request", async () => {
+    expect((await call("/auth/login", { headers: owner })).status).toBe(400);
+    const post = await call("/auth/login", { method: "POST", headers: owner });
+    expect(post.status).toBe(405);
   });
 
   // micropub.rocks sends no DPoP proof, so it needs an unbound Bearer token
@@ -389,7 +441,7 @@ describe("@dwk/mastodon-api", () => {
     expect(body.title).toBe("Conformance Target");
   });
 
-  it("shows the scopes on the consent form and approves only those", async () => {
+  it("shows the scopes on the login page and approves only those", async () => {
     const redirectUri = "https://app.example/callback";
     const app = (await (
       await call("/api/v1/apps", {
@@ -403,42 +455,46 @@ describe("@dwk/mastodon-api", () => {
       })
     ).json()) as { client_id: string };
     // The app can leave `scope` out: it then gets the scopes it registered.
-    const form = await call(
+    const request = (extra: Record<string, string> = {}) =>
       `/oauth/authorize?${new URLSearchParams({
         client_id: app.client_id,
         redirect_uri: redirectUri,
         response_type: "code",
-      })}`,
+        ...extra,
+      })}`;
+    const all = await call(await startSignIn(request()), { headers: owner });
+    expect(await all.text()).toContain("Requested scopes: read write");
+
+    const approval = await pressApprove(
+      await startSignIn(request({ scope: "read" })),
     );
-    const html = await form.text();
-    expect(html).toContain("Requested scopes: read write");
-    expect(html).toContain('name="scope" value="read write"');
-
-    const consent = await call("/mastodon-consent", {
-      method: "POST",
-      redirect: "manual",
-      headers: { "content-type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({
-        client_id: app.client_id,
-        redirect_uri: redirectUri,
-        response_type: "code",
-        scope: "read",
-        password: "conformance-test-password",
-      }).toString(),
-    });
-    const back = new URL(consent.headers.get("location") ?? "");
-    const wider = new URL(back);
+    const wider = new URL(approval, BASE);
     wider.searchParams.set("scope", "read write");
-    const refused = await call(wider.pathname + wider.search, {
-      redirect: "manual",
-    });
-    expect(refused.status).toBe(200);
-    expect(await refused.text()).toContain("Requested scopes: read write");
+    await startSignIn(wider.pathname + wider.search);
 
-    const approved = await call(back.pathname + back.search, {
-      redirect: "manual",
-    });
+    const approved = await call(approval);
     expect(approved.headers.get("location")).toContain(`${redirectUri}?code=`);
+  });
+
+  it("does not take a consent for the other server", async () => {
+    const params = new URLSearchParams({
+      client_id: "https://app.example/",
+      redirect_uri: "https://app.example/callback",
+      state: "s1",
+    });
+    // Without PKCE both flows sign the same fields, so only the flow differs.
+    const consent = async (flow: string) =>
+      new URL(
+        await pressApprove(`/auth/login?${params}&flow=${flow}`),
+        BASE,
+      ).searchParams.get("consent");
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() });
+    try {
+      expect(await consent("indieauth")).toBe(await consent("indieauth"));
+      expect(await consent("indieauth")).not.toBe(await consent("mastodon"));
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("rejects an authorization request for an unknown client", async () => {
