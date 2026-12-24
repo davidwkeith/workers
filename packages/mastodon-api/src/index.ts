@@ -34,6 +34,7 @@ export type {
   BackendAccountCounts,
   BackendCursorPage,
   BackendHeldPost,
+  BackendHiddenAccount,
   BackendInteraction,
   BackendPage,
   BackendPageQuery,

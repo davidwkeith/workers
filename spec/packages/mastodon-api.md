@@ -47,7 +47,7 @@ spec records the implemented surface.
 **Stubs** (`200`, empty-but-valid, data-driven roster): `/api/v1/filters`,
 `/api/v2/filters`, `/api/v1/lists`, `/api/v1/custom_emojis` (public),
 `/api/v1/announcements`, `/api/v1/follow_requests`, `/api/v1/conversations`,
-`/api/v1/bookmarks`, `/api/v1/preferences` (defaults
+`/api/v1/preferences` (defaults
 object), `/api/v1/trends/{tags,statuses,links}` (public, as in Mastodon), and
 `/api/v1/suggestions` and `/api/v2/suggestions`. The last five are what the
 Trending and Explore views ask for: Ice Cubes shows an error in place of the
@@ -137,21 +137,34 @@ That extension is therefore **opt-in and owner-scoped**, not on by default:
     answers the first post again.
 - **`DELETE /api/v1/statuses/:id`** deletes a post of the owner and answers it as
   it was. Each account that got the post gets a `Delete`. Any other id is `404`.
-- **`POST /api/v1/statuses/:id/favourite`, `/reblog`** and their undos
-  (`/unfavourite`, `/unreblog`), with the scope `write:favourites` or
-  `write:statuses`. Backed by `MastodonBackend.setInteraction?`, which MUST send
+- **`POST /api/v1/statuses/:id/favourite`, `/reblog`, `/bookmark`** and their
+  undos (`/unfavourite`, `/unreblog`, `/unbookmark`), with the scope
+  `write:favourites`, `write:statuses` or `write:bookmarks`. Backed by `MastodonBackend.setInteraction?`, which MUST send
   nothing when there is nothing to change, also when two presses arrive
   together.
-  - Each answers the `Status` in its new state (`favourited`, `reblogged` and the
-    counts, the owner's own included); `reblog` answers the boost, with the
+  - Each answers the `Status` in its new state (`favourited`, `reblogged`,
+    `bookmarked` and the counts, the owner's own included); `reblog` answers the boost, with the
     status in `reblog`. An id of a boost stands for the boosted status.
   - A status that is not held is `404`, and so is a boost of one that is not
     `public` or `unlisted`: it would show the post to people whom the author did
     not choose.
   - `visibility` on a `reblog` is `public` (also when it is absent), `unlisted`
     or `private`. Any other value is `422`.
-- **Not yet:** `bookmark` and its undo, and an edit (`PUT
-  /api/v1/statuses/:id`).
+  - A bookmark MUST NOT be sent to anyone.
+- **`POST /api/v1/accounts/:id/block`, `/mute`** and their undos (`/unblock`,
+  `/unmute`), with the scope `write:blocks` or `write:mutes`, or Mastodon's
+  older `follow`. Each answers the new `Relationship`. The owner's own account
+  is `403`, and an id that names no remote account is `404`.
+  - A **block** (`MastodonBackend.setBlocking?`) ends the follows in both
+    directions and is sent to the server of the account. A server that shows
+    blocks can tell the other person; Mastodon hides the owner's profile and
+    posts from them.
+  - A **mute** (`MastodonBackend.setMuting?`) MUST NOT be sent to anyone.
+    `duration` is in seconds (0: without an end), and `notifications` is `true`
+    when it is absent.
+  - The home timeline, notifications and threads leave out both. The profile of
+    the account still shows its posts.
+- **Not yet:** an edit (`PUT /api/v1/statuses/:id`).
 - **Backend seam:** `MastodonBackend.publishStatus?` and `.deleteStatus?`
   (optional — a backend without one leaves its route `404` even when
   `allowWrites` is set). `publishStatus` answers a `BackendRefusal` when it
@@ -233,7 +246,8 @@ two entry endpoints) rather than erroring.
 | `GET /api/v1/statuses/:id/context` | account token | `MastodonBackend.context(id)`: the held posts above (at most 40) and below (at most 60) in the thread; what is not held is left out |
 | `GET /api/v1/accounts/:id` | bearer | owner (config) or reversibly-decoded remote id + `MastodonBackend.actorProfile()` (cached profile and counts) |
 | `GET /api/v1/accounts/:id/statuses` | account token | owner id → `MastodonBackend.ownStatuses()` (own outbox posts); remote ids → `MastodonBackend.accountStatuses()` (only the posts already held; nothing is fetched); undecodable ids → `404` |
-| `GET /api/v1/favourites` | account token | `MastodonBackend.interactedWith()`: the held posts that the owner liked, the latest like first. The `Link` cursors belong to the list, not to the statuses; without a backend member it answers `[]` |
+| `GET /api/v1/favourites`, `GET /api/v1/bookmarks` | account token | `MastodonBackend.interactedWith()`: the held posts that the owner liked or bookmarked, the latest first. The `Link` cursors belong to the list, not to the statuses; without a backend member it answers `[]` |
+| `GET /api/v1/blocks`, `GET /api/v1/mutes` | account token | `MastodonBackend.hiddenAccounts()`: the accounts that the owner blocked or muted, the latest first, paged like the row above; a mute has `mute_expires_at` |
 | `GET /api/v1/accounts/:id/{followers,following,featured_tags}` | bearer | valid-but-empty `[]` (follower/following IRIs are not exposed through the client API) |
 | `GET /api/v2/search` | account token | `MastodonBackend.search()`; `404` without it (see [Search](#search)) |
 | `GET /api/v1/accounts/search` | account token | `MastodonBackend.search()`, accounts alone; `404` without it |

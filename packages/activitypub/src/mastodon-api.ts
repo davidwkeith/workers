@@ -20,6 +20,7 @@ import {
   type BackendContext,
   type BackendEntry,
   type BackendCursorPage,
+  type BackendHiddenAccount,
   type BackendInteraction,
   type BackendPage,
   type BackendPageQuery,
@@ -66,7 +67,11 @@ const MAX_MENTIONS = 20;
 const MAX_TAGS = 32;
 
 /** The activity that stands for each Mastodon action. */
-const INTERACTIONS = { favourite: "Like", reblog: "Announce" } as const;
+const INTERACTIONS = {
+  favourite: "Like",
+  reblog: "Announce",
+  bookmark: "Bookmark",
+} as const;
 
 /** Options for {@link createActivitypubMastodonApi}. */
 export interface ActivitypubMastodonApiOptions {
@@ -83,6 +88,7 @@ export interface ActivitypubMastodonApiOptions {
 interface ClientViewer {
   readonly liked: boolean;
   readonly boosted: boolean;
+  readonly bookmarked: boolean;
 }
 
 interface ClientHeldPost {
@@ -127,7 +133,13 @@ function toViewer(viewer: ClientViewer | undefined): {
   viewer?: BackendEntry["viewer"];
 } {
   return viewer
-    ? { viewer: { favourited: viewer.liked, reblogged: viewer.boosted } }
+    ? {
+        viewer: {
+          favourited: viewer.liked,
+          reblogged: viewer.boosted,
+          bookmarked: viewer.bookmarked,
+        },
+      }
     : {};
 }
 
@@ -218,9 +230,9 @@ function filterParams(
 }
 
 /**
- * Publish an owner's `Follow` or `Undo` of one, unless it would change nothing
- * ({@link INTERNAL_HEADERS.once}). `true` when it was published, `false` when
- * there was nothing to do; throws when it failed. The caller has already made
+ * Publish an owner's `Follow` or `Block`, or an `Undo` of one, unless it would
+ * change nothing ({@link INTERNAL_HEADERS.once}). `true` when it was published,
+ * `false` when there was nothing to do; throws when it failed. The caller has already made
  * sure that the owner asked for it.
  */
 export async function publishOnce(
@@ -246,7 +258,8 @@ export async function publishOnce(
     );
   }
   await response.body?.cancel();
-  return response.status === 201;
+  // `202` for a `Block`, which has no address of its own.
+  return response.status !== 200;
 }
 
 /**
@@ -408,6 +421,49 @@ export function buildMastodonBackend(options: {
     return ((await response.json()) as { items: BackendRelationship[] }).items;
   };
 
+  const relationship = async (
+    actorIri: string,
+  ): Promise<BackendRelationship> => {
+    const [state] = await relationships([actorIri]);
+    if (!state) throw new Error("no relationship to answer");
+    return state;
+  };
+
+  /** One page of a `__client/<route>` list that has cursors of its own. */
+  async function cursorPage<Item, T>(
+    route: string,
+    kind: string,
+    query: BackendPageQuery,
+    render: (item: Item) => T,
+  ): Promise<BackendCursorPage<T>> {
+    const url = new URL(`${config.iris.id}/__client/${route}`);
+    url.searchParams.set("kind", kind);
+    url.searchParams.set("limit", String(query.limit));
+    for (const [name, cursor] of [
+      ["before", query.maxId],
+      ["after", query.sinceId],
+      ["next_after", query.minId],
+    ] as const) {
+      if (cursor && /^\d+$/.test(cursor)) url.searchParams.set(name, cursor);
+    }
+    const response = await stub().fetch(
+      new Request(url.toString(), { headers: internalHeaders() }),
+    );
+    if (!response.ok) {
+      throw new Error(`__client/${route} failed (${response.status})`);
+    }
+    const { items, first, last } = (await response.json()) as {
+      items: Item[];
+      first: number | null;
+      last: number | null;
+    };
+    return {
+      entries: items.map(render),
+      ...(first === null ? {} : { firstCursor: String(first) }),
+      ...(last === null ? {} : { lastCursor: String(last) }),
+    };
+  }
+
   return {
     async account(): Promise<BackendAccount> {
       const response = await stub().fetch(
@@ -545,9 +601,7 @@ export function buildMastodonBackend(options: {
         actor,
         following ? follow : { type: "Undo", object: follow },
       );
-      const [state] = await relationships([actorIri]);
-      if (!state) throw new Error("setFollowing: no relationship to answer");
-      return state;
+      return relationship(actorIri);
     },
 
     async publishStatus(
@@ -686,32 +740,65 @@ export function buildMastodonBackend(options: {
       kind: BackendInteraction,
       query: BackendPageQuery,
     ): Promise<BackendCursorPage<BackendEntry>> {
-      const url = new URL(`${config.iris.id}/__client/interacted`);
-      url.searchParams.set("kind", INTERACTIONS[kind]);
-      url.searchParams.set("limit", String(query.limit));
-      for (const [name, cursor] of [
-        ["before", query.maxId],
-        ["after", query.sinceId],
-        ["next_after", query.minId],
-      ] as const) {
-        if (cursor && /^\d+$/.test(cursor)) url.searchParams.set(name, cursor);
-      }
-      const response = await stub().fetch(
-        new Request(url.toString(), { headers: internalHeaders() }),
+      return cursorPage(
+        "interacted",
+        INTERACTIONS[kind],
+        query,
+        toBackendEntry,
       );
-      if (!response.ok) {
-        throw new Error(`__client/interacted failed (${response.status})`);
+    },
+
+    async setBlocking(
+      actorIri: string,
+      blocking: boolean,
+    ): Promise<BackendRelationship> {
+      const block = { type: "Block", object: actorIri };
+      await publishOnce(
+        config,
+        actor,
+        blocking ? block : { type: "Undo", object: block },
+      );
+      return relationship(actorIri);
+    },
+
+    async setMuting(
+      actorIri: string,
+      muting: boolean,
+      options: { notifications?: boolean; duration?: number } = {},
+    ): Promise<BackendRelationship | null> {
+      const url = new URL(`${config.iris.id}/__client/mute`);
+      url.searchParams.set("actor", actorIri);
+      if (!muting) url.searchParams.set("undo", "1");
+      if (options.notifications === false) {
+        url.searchParams.set("notifications", "0");
       }
-      const { items, first, last } = (await response.json()) as {
-        items: ClientEntryRow[];
-        first: number | null;
-        last: number | null;
-      };
-      return {
-        entries: items.map(toBackendEntry),
-        ...(first === null ? {} : { firstCursor: String(first) }),
-        ...(last === null ? {} : { lastCursor: String(last) }),
-      };
+      url.searchParams.set("duration", String(options.duration ?? 0));
+      const response = await stub().fetch(
+        new Request(url.toString(), {
+          method: "POST",
+          headers: publishHeaders(),
+        }),
+      );
+      if (response.status === 404) return null;
+      if (!response.ok) {
+        throw new Error(`__client/mute failed (${response.status})`);
+      }
+      return (await response.json()) as BackendRelationship;
+    },
+
+    async hiddenAccounts(
+      kind: "blocked" | "muted",
+      query: BackendPageQuery,
+    ): Promise<BackendCursorPage<BackendHiddenAccount>> {
+      return cursorPage(
+        "hidden",
+        kind,
+        query,
+        (item: { profile: BackendActorProfile; until: number | null }) => ({
+          profile: item.profile,
+          ...(item.until === null ? {} : { until: item.until }),
+        }),
+      );
     },
 
     async followRequests() {

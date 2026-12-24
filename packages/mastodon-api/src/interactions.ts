@@ -1,6 +1,7 @@
 /**
  * What the owner does with a post: `POST /api/v1/statuses/:id/favourite`,
- * `/reblog` and their undos, and the list `GET /api/v1/favourites`.
+ * `/reblog`, `/bookmark` and their undos, and the lists `GET
+ * /api/v1/favourites` and `/bookmarks`.
  *
  * The writes are part of the opt-in write surface (`config.allowWrites`).
  *
@@ -33,9 +34,10 @@ import { createMastodonStore } from "./store.js";
 const SCOPES = {
   favourite: "write:favourites",
   reblog: "write:statuses",
+  bookmark: "write:bookmarks",
 } as const satisfies Record<BackendInteraction, string>;
 
-/** `POST /api/v1/statuses/:id/{favourite,unfavourite,reblog,unreblog}`. */
+/** `POST /api/v1/statuses/:id/{favourite,reblog,bookmark}` and their undos. */
 export async function handleSetInteraction(
   ctx: RouteContext,
   id: string,
@@ -67,7 +69,7 @@ export async function handleSetInteraction(
   return entry ? ownStatus(ctx, backend, entry) : recordNotFound();
 }
 
-/** `GET /api/v1/favourites`. */
+/** `GET /api/v1/favourites` and `/bookmarks`. */
 export async function handleInteractedWith(
   ctx: RouteContext,
   kind: BackendInteraction,

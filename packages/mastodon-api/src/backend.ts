@@ -31,10 +31,11 @@ export interface BackendPageQuery {
 export interface BackendViewer {
   readonly favourited: boolean;
   readonly reblogged: boolean;
+  readonly bookmarked: boolean;
 }
 
 /** What the owner can do with a post, by the name Mastodon has for it. */
-export type BackendInteraction = "favourite" | "reblog";
+export type BackendInteraction = "favourite" | "reblog" | "bookmark";
 
 /** A held post inside another entry. */
 export interface BackendHeldPost {
@@ -135,6 +136,17 @@ export interface BackendRelationship {
   /** The actor's follow waits for the owner's `Accept`. */
   readonly requestedBy: boolean;
   readonly blocking: boolean;
+  /** The owner does not see the actor's posts. The actor does not know. */
+  readonly muting?: boolean;
+  /** Nor the actor's notifications. */
+  readonly mutingNotifications?: boolean;
+}
+
+/** An account that the owner blocked or muted. */
+export interface BackendHiddenAccount {
+  readonly profile: BackendActorProfile;
+  /** When the mute ends, in ms since the epoch. Absent when it has no end. */
+  readonly until?: number;
 }
 
 /** The `accounts/:id/statuses` filters, applied by the backend before paging. */
@@ -275,6 +287,32 @@ export interface MastodonBackend {
    * owner alone. Optional: without it the search routes answer `404`.
    */
   search?(query: BackendSearchQuery): Promise<BackendSearchResults>;
+  /**
+   * Block or unblock an account, and answer the new relationship. A block ends
+   * the follows in both directions, and tells the account's server. When there
+   * is nothing to change, nothing is sent. Optional and `allowWrites`-gated.
+   */
+  setBlocking?(actor: string, blocking: boolean): Promise<BackendRelationship>;
+  /**
+   * Mute or unmute an account, and answer the new relationship; `null` for an
+   * id that names no remote account. Its posts, and unless `notifications` is
+   * false its notifications, stay out of the owner's lists, for `duration`
+   * seconds (0: without an end). It MUST NOT be sent to anyone. Optional and
+   * `allowWrites`-gated.
+   */
+  setMuting?(
+    actor: string,
+    muting: boolean,
+    options?: { readonly notifications?: boolean; readonly duration?: number },
+  ): Promise<BackendRelationship | null>;
+  /**
+   * The accounts that the owner blocked or muted, the latest first. Optional:
+   * without it `GET /api/v1/blocks` and `/mutes` answer `[]`.
+   */
+  hiddenAccounts?(
+    kind: "blocked" | "muted",
+    query: BackendPageQuery,
+  ): Promise<BackendCursorPage<BackendHiddenAccount>>;
   /** Newest-first page of notification entries. */
   notifications(query: BackendPageQuery): Promise<BackendPage<BackendEntry>>;
   /** Single stored entry by snowflake id. */
@@ -303,7 +341,8 @@ export interface MastodonBackend {
    */
   deleteStatus?(id: string): Promise<BackendEntry | null>;
   /**
-   * Like or boost a status (`active`), or take it back. Returns the status, or
+   * Like, boost or bookmark a status (`active`), or take it back. A bookmark is
+   * the owner's own, and MUST NOT be sent to anyone. Returns the status, or
    * for a boost the boost of it; `null` when the status is not held or cannot
    * be boosted. Sends nothing when that changes nothing, also when two presses
    * arrive together. Optional and `allowWrites`-gated like
@@ -317,7 +356,7 @@ export interface MastodonBackend {
   ): Promise<BackendEntry | null>;
   /**
    * The held statuses that the owner did this with, the latest first. Optional:
-   * without it `GET /api/v1/favourites` answers `[]`.
+   * without it `GET /api/v1/favourites` and `/bookmarks` answer `[]`.
    */
   interactedWith?(
     kind: BackendInteraction,

@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { ALICE, makeOwner, type Json } from "../test/owner.js";
 
 /**
- * Like and boost from a Mastodon app: `setInteraction` and `interactedWith`
+ * Like, boost and bookmark from a Mastodon app: `setInteraction` and `interactedWith`
  * through the real Durable Object, with stubbed peers.
  */
 
@@ -22,7 +22,7 @@ async function makeReader(post: Json = {}) {
   const held = await owner.hold(ALICE, { content: "hi", ...post });
   const { backend } = owner;
   const act =
-    (kind: "favourite" | "reblog", active: boolean) =>
+    (kind: "favourite" | "reblog" | "bookmark", active: boolean) =>
     (id = held.status) =>
       backend.setInteraction!(id, kind, active);
   return {
@@ -32,6 +32,8 @@ async function makeReader(post: Json = {}) {
     unlike: act("favourite", false),
     boost: act("reblog", true),
     unboost: act("reblog", false),
+    bookmark: act("bookmark", true),
+    unbookmark: act("bookmark", false),
     /** Every activity that left, after the lookups and the deliveries. */
     deliverAll: async () => [
       ...(await owner.deliver()),
@@ -154,6 +156,32 @@ describe("like", () => {
     expect((await list({ maxId: after.lastCursor })).ids).toEqual([
       third.status,
     ]);
+  });
+});
+
+describe("bookmark", () => {
+  it("is kept for the owner, and sent to nobody", async () => {
+    const owner = await makeReader();
+    await Promise.all([owner.bookmark(), owner.bookmark()]);
+    const { entries } = await owner.backend.timeline({ limit: 20 });
+    expect(entries).toMatchObject([
+      { viewer: { bookmarked: true, favourited: false } },
+    ]);
+    const list = () => owner.backend.interactedWith!("bookmark", { limit: 20 });
+    expect((await list()).entries.map(({ id }) => id)).toEqual([
+      owner.post.status,
+    ]);
+    const liked = await owner.backend.interactedWith!("favourite", {
+      limit: 20,
+    });
+    expect(liked.entries).toEqual([]);
+
+    expect(await owner.unbookmark()).toMatchObject({
+      viewer: { bookmarked: false },
+    });
+    expect((await list()).entries).toEqual([]);
+    expect(await owner.deliverAll()).toEqual([]);
+    expect(await owner.outbox()).toEqual([]);
   });
 });
 
