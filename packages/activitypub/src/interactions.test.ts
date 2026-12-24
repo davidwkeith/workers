@@ -387,6 +387,92 @@ describe("listInteractions", () => {
     expect(two).toEqual(items);
   });
 
+  it("takes the readers of an edited reply from the edit", async () => {
+    const { config, handler, stub } = setup();
+    const post = await publish(handler, config, {
+      kind: "note",
+      content: "hi",
+    });
+    const me = config.iris.id;
+    const followers = `${ALICE}/followers`;
+    type Readers = Record<string, string[]>;
+    // `{}`: the level has no addressing at all.
+    const send = async (
+      name: string,
+      type: "Create" | "Update",
+      activity: Readers,
+      object: Readers,
+    ) =>
+      deliver(stub, config, {
+        to: undefined,
+        cc: undefined,
+        ...activity,
+        id: `https://remote.example/activities/${name}/${type}`,
+        type,
+        actor: ALICE,
+        object: {
+          id: `https://remote.example/notes/${name}`,
+          type: "Note",
+          attributedTo: ALICE,
+          inReplyTo: post.object.id,
+          content: `${name} ${type}`,
+          ...object,
+        },
+      });
+    const unlisted = { to: [followers], cc: [PUBLIC] };
+    const open = { to: [PUBLIC], cc: [followers] };
+    const direct = { to: [me] };
+    const edits: Record<string, [Readers, Readers]> = {
+      "no-cc": [direct, direct],
+      "activity-only": [direct, {}],
+      "object-only": [{}, direct],
+      "names-nobody": [
+        { to: [], cc: [] },
+        { to: [], cc: [] },
+      ],
+      "audience-only": [{ audience: [followers] }, { audience: [followers] }],
+      "no-addressing": [{}, {}],
+      "direct-object": [open, direct],
+      "direct-activity": [direct, open],
+      "still-open": [unlisted, unlisted],
+      "open-activity": [open, {}],
+    };
+    for (const [name, [activity, object]] of Object.entries(edits)) {
+      await send(name, "Create", unlisted, unlisted);
+      await send(name, "Update", activity, object);
+    }
+
+    const items = await listInteractions({ config, actor: testEnv.ACTOR });
+    expect(items.map(({ content }) => content)).toEqual([
+      "open-activity Update",
+      "still-open Update",
+    ]);
+  });
+
+  it("leaves out a followers-only boost", async () => {
+    const { config, handler, stub } = setup();
+    const post = await publish(handler, config, {
+      kind: "note",
+      content: "hi",
+    });
+    const boost = async (name: string, to: string[], cc: string[]) =>
+      deliver(stub, config, {
+        id: `https://remote.example/activities/${name}`,
+        type: "Announce",
+        actor: ALICE,
+        object: post.object.id,
+        to,
+        cc,
+      });
+    await boost("open", [PUBLIC], [config.iris.id]);
+    await boost("private", [`${ALICE}/followers`], [config.iris.id]);
+
+    const items = await listInteractions({ config, actor: testEnv.ACTOR });
+    expect(items.map(({ id }) => id)).toEqual([
+      "https://remote.example/activities/open",
+    ]);
+  });
+
   it("shows a reply as its author last edited it", async () => {
     const { config, handler, stub } = setup();
     const post = await publish(handler, config, {

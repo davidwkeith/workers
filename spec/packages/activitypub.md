@@ -134,9 +134,12 @@ large media; bodies **MUST** stream and **MUST NOT** be buffered in the DO.
   `EmojiReact` or `Announce`, and a `Delete` of a post, remove the stored row
   when they come from the same actor that sent it, so a consumer reconciles
   rather than appends. A reply shows its author's latest `Update`; posts the
-  owner has deleted drop out; so does a reply that is not for the public
-  (followers-only, direct, or with no addressing); relayed rows still `pending` verification (§2.2)
-  are left out, because the consumer publishes what it gets. Each inbox row's
+  owner has deleted drop out. Also left out are a reply that is not for the
+  public (followers-only, direct, or with no addressing), a followers-only
+  boost, and relayed rows still `pending` verification (§2.2). For a reply,
+  each level of the `Create` and of the latest `Update` that has addressing
+  **MUST** name the Public collection, and the edit takes no addressing over
+  from the `Create`. The consumer publishes what it gets. Each inbox row's
   interaction target is stored in an indexed `target` column, so the read is an
   index seek per own post, not an inbox scan (the #501 rationale).
 - Optionally serve and advertise an instance-level **shared inbox** at
