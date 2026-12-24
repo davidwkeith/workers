@@ -327,6 +327,7 @@ export const SAMPLES = [
   ),
   get("GET /api/v1/timelines/home"),
   get("GET /api/v1/notifications"),
+  get("GET /api/v2/notifications"),
   get("GET /api/v1/statuses/{id}", "/api/v1/statuses/101"),
   get("GET /api/v1/statuses/{id}/context", "/api/v1/statuses/101/context"),
   {
@@ -360,6 +361,11 @@ export const SAMPLES = [
   get("GET /api/v1/favourites"),
   get("GET /api/v1/bookmarks"),
   { ...get("GET /api/v1/preferences"), fixed: true },
+  get("GET /api/v1/suggestions"),
+  get("GET /api/v2/suggestions"),
+  get("GET /api/v1/trends/links"),
+  get("GET /api/v1/trends/statuses"),
+  get("GET /api/v1/trends/tags"),
 ];
 
 const ref = (name) => ({ $ref: `#/components/schemas/${name}` });

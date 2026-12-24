@@ -206,7 +206,9 @@ Not a full run of this procedure: the owner used the app on a live site. Sign-in
 and the home timeline work. These views failed:
 
 1. **Trending** and **Explore** — no route for `trends/*` and `suggestions`.
+   Added in #660, not yet seen in the app.
 2. **Metrics** shows zeros — no route for `GET /api/v2/notifications`.
+   Added in #660, not yet seen in the app.
 3. **Search** — no route for `GET /api/v2/search`.
 4. **Edit profile** — no route for `PATCH /api/v1/accounts/update_credentials`.
 5. **Unfollow** — no route for `POST /api/v1/accounts/:id/unfollow`.
