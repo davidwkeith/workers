@@ -5,6 +5,7 @@ import type {
   BackendProfileUpdate,
   MastodonBackend,
 } from "./backend.js";
+import { RetryLaterError } from "./errors.js";
 import {
   api,
   obtainAccessToken,
@@ -216,6 +217,19 @@ describe("PATCH /api/v1/accounts/update_credentials", () => {
     const res = await api({ ...testConfig, backend })(patch(token, body));
     expect(res.status).toBe(422);
     expect(backend.updates).toEqual([]);
+  });
+
+  it("tells the owner when a save can be tried again", async () => {
+    const backend: MastodonBackend = {
+      ...editableBackend(),
+      updateProfile: async () => {
+        throw new RetryLaterError("Try again.");
+      },
+    };
+    const token = await obtainAccessToken();
+    const res = await api({ ...testConfig, backend })(patch(token, ICE_CUBES));
+    expect(res.status).toBe(503);
+    expect(await res.json()).toEqual({ error: "Try again." });
   });
 
   it("refuses a picture, which it cannot store", async () => {

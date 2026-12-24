@@ -1,6 +1,7 @@
 import { env, runInDurableObject } from "cloudflare:test";
 import {
   createMastodonApi,
+  RetryLaterError,
   type BackendProfileUpdate,
   type MastodonApiEnv,
 } from "@dwk/mastodon-api";
@@ -218,6 +219,19 @@ describe("an edited profile", () => {
     expect(await actor.sent()).toEqual([]);
   });
 
+  it.each(["Pat  K", " Pat\u00a0K ", ""])(
+    "does not take the configured name %j, sent back, for an edit",
+    async (name) => {
+      const actor = await makeActor();
+      const deployed = actor.config({ name });
+      // As the route hands over what it reads from the client.
+      const shown = (await actor.backend(deployed).account()).profile!;
+      const displayName = shown.displayName.replace(/\s+/g, " ").trim();
+      await actor.save({ displayName, note: "x" }, deployed);
+      expect(await actor.stored()).toEqual({ note: "x" });
+    },
+  );
+
   it("can empty each part", async () => {
     const actor = await makeActor();
     await actor.save({ displayName: "", note: "", fields: [] });
@@ -310,6 +324,40 @@ describe("a deployment and an edited profile", () => {
     expect(updates).toHaveLength(1);
     expect(updates[0]?.object).not.toHaveProperty("summary");
     // Kept, so turning it on again brings the edit back.
+    expect(await actor.stored()).toEqual({ note: "x" });
+  });
+
+  it.each([
+    ["still waits", false],
+    ["was sent", true],
+  ])(
+    "stays off when an older isolate reports while the Update %s",
+    async (_name, first) => {
+      const actor = await makeActor();
+      const on = actor.config();
+      const off = actor.config({}, { editableProfile: false });
+      const old = Date.now();
+      await report(actor, on, old, "Pat");
+      await actor.save({ note: "x" });
+      advance(PROFILE_UPDATE_DELAY_MS);
+      expect(await actor.sent()).toHaveLength(1);
+
+      await report(actor, off, Date.now(), "Pat");
+      advance(PROFILE_UPDATE_DELAY_MS);
+      let updates = first ? await actor.sent() : [];
+      await report(actor, on, old, "Pat");
+      advance(PROFILE_UPDATE_DELAY_MS);
+      updates = [...updates, ...(await actor.sent())];
+      expect(updates).toHaveLength(1);
+      expect(updates[0]?.object).not.toHaveProperty("summary");
+    },
+  );
+
+  it("refuses a save by an isolate of an older deploy, which can be tried again", async () => {
+    const actor = await makeActor();
+    await actor.save({ note: "x" });
+    await report(actor, actor.config({ name: "New" }), Date.now() + 1, "New");
+    await expect(actor.save({ note: "y" })).rejects.toThrow(RetryLaterError);
     expect(await actor.stored()).toEqual({ note: "x" });
   });
 

@@ -123,7 +123,7 @@ export function buildProfileUpdate(
  * of it there still shows.
  */
 export interface ProfileEdit {
-  /** Display name; empty shows the username. */
+  /** Display name, never empty. */
   readonly name?: string;
   /** Bio, as Markdown. */
   readonly note?: string;
@@ -143,10 +143,13 @@ export interface ProfileEditRequest {
   readonly report: Omit<ProfileReport, "action">;
 }
 
-/** The text that the owner edits, before any edit. */
+/**
+ * The text that the owner edits, before any edit, in the form in which a client
+ * sends it back: otherwise a part that the owner did not touch looks changed.
+ */
 function configuredText(actor: ActorProfile): Required<ProfileEdit> {
   return {
-    name: actor.name ?? actor.username,
+    name: (actor.name ?? "").replace(/\s+/g, " ").trim() || actor.username,
     note: htmlToMarkdown(actor.summary ?? ""),
     fields: (actor.fields ?? []).map(({ name, value }) => ({
       name: name.trim(),
@@ -169,7 +172,10 @@ export function profileEditChange(
   const unlessSame = <T>(value: T, same: T): T | null =>
     canonicalJson(value) === canonicalJson(same) ? null : value;
   return {
-    ...(name !== undefined ? { name: unlessSame(name, configured.name) } : {}),
+    ...(name !== undefined
+      ? // Without a name, a profile shows the username.
+        { name: unlessSame(name || actor.username, configured.name) }
+      : {}),
     ...(note !== undefined ? { note: unlessSame(note, configured.note) } : {}),
     ...(fields !== undefined
       ? { fields: unlessSame(fields, configured.fields) }
@@ -196,9 +202,7 @@ export function applyProfileEdit(
   if (!edit) return document;
   return {
     ...document,
-    ...(edit.name !== undefined
-      ? { name: edit.name || (document.preferredUsername as JsonValue) }
-      : {}),
+    ...(edit.name !== undefined ? { name: edit.name } : {}),
     // An emptied part is sent empty, not left out: a peer may keep what an
     // `Update` does not name.
     ...(edit.note !== undefined ? { summary: markdownToHtml(edit.note) } : {}),
@@ -216,7 +220,7 @@ export function ownerProfile(
   const configured = configuredText(actor);
   const fields = edit?.fields ?? configured.fields;
   return {
-    displayName: (edit?.name ?? configured.name) || actor.username,
+    displayName: edit?.name ?? actor.name ?? actor.username,
     note:
       edit?.note !== undefined
         ? markdownToHtml(edit.note)
@@ -241,17 +245,14 @@ export function editedProfileSource(
   return edit ? canonicalJson({ config: source, edit }) : source;
 }
 
-/** The two halves of an {@link editedProfileSource}. */
-export function splitProfileSource(source: string | null): {
-  readonly config: string | null;
-  readonly edited: boolean;
-} {
-  if (source === null) return { config: null, edited: false };
+/** The config's half of an {@link editedProfileSource}. */
+export function configuredSource(source: string | null): string | null {
+  if (source === null) return null;
   try {
     const { config } = JSON.parse(source) as { config?: unknown };
-    if (typeof config === "string") return { config, edited: true };
+    if (typeof config === "string") return config;
   } catch {
     // Not written by this package: treat it as a plain source.
   }
-  return { config: source, edited: false };
+  return source;
 }

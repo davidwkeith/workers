@@ -21,7 +21,9 @@ import {
   accountRequired,
   insufficientScope,
   invalidToken,
+  mastodonError,
   recordNotFound,
+  RetryLaterError,
   unprocessable,
 } from "./errors.js";
 import type { RouteContext } from "./handler.js";
@@ -164,6 +166,15 @@ export async function handleUpdateCredentials(
   if (typeof update === "string") {
     return unprocessable(`Validation failed: ${update}`);
   }
-  if (Object.keys(update).length > 0) await backend.updateProfile(update);
+  if (Object.keys(update).length > 0) {
+    try {
+      await backend.updateProfile(update);
+    } catch (error) {
+      if (error instanceof RetryLaterError) {
+        return mastodonError(503, error.message);
+      }
+      throw error;
+    }
+  }
   return Response.json(await ownerCredentialAccount(ctx));
 }

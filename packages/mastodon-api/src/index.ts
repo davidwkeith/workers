@@ -46,7 +46,7 @@ export type {
   BackendPublishInput,
 } from "./backend.js";
 export { htmlToMarkdown, markdownToHtml } from "./markdown.js";
-export { mastodonError } from "./errors.js";
+export { mastodonError, RetryLaterError } from "./errors.js";
 export {
   encodeSnowflake,
   decodeSnowflake,

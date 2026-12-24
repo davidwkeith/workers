@@ -307,6 +307,20 @@ function escapeLineStart(line: string): string {
     .replace(/^1([.)])(?=\s)/, "1\\$1");
 }
 
+/** The HTML without its comments. One without an end takes the rest, as in a browser. */
+function withoutComments(html: string): string {
+  let out = "";
+  let at = 0;
+  for (;;) {
+    const start = html.indexOf("<!--", at);
+    if (start === -1) return out + html.slice(at);
+    out += html.slice(at, start);
+    const end = html.indexOf("-->", start + 4);
+    if (end === -1) return out;
+    at = end + 3;
+  }
+}
+
 /**
  * The Markdown of a configured HTML bio. What the subset has no mark for keeps
  * its text. For the site owner's own HTML: this is a reader's best effort, not
@@ -337,8 +351,9 @@ export function htmlToMarkdown(html: string): string {
   };
 
   // No part can cross the next `<`, so the scan is linear.
-  for (const [token] of html.matchAll(/<[/!]?[a-z-][^<>]*>|[^<]+|</gi)) {
-    if (token.startsWith("<!")) continue;
+  for (const [token] of withoutComments(html).matchAll(
+    /<\/?[a-z][^<>]*>|[^<]+|</gi,
+  )) {
     const tag = /^<(\/?)([a-z][a-z0-9]*)/i.exec(token);
     if (!tag) {
       if (hidden) continue;

@@ -119,6 +119,10 @@ describe("htmlToMarkdown", () => {
     ],
     ['<a href="javascript:x">y</a>', "y"],
     ["<!-- c --><style>p{}</style><p>x</p>", "x"],
+    ["<p>Hi</p><!-- old: <b>secret</b> -->", "Hi"],
+    ["<p>Hi</p><!-- a > b --><p>x</p>", "Hi\n\nx"],
+    ["<p>Hi</p><!-- no end <p>x</p>", "Hi"],
+    ["<p>1 < 2 <!- x</p>", "1 < 2 <!- x"],
     ["", ""],
   ])("reads %j", (html, markdown) => {
     expect(htmlToMarkdown(html)).toBe(markdown);

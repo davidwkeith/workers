@@ -242,7 +242,8 @@ export interface MastodonBackend {
    * publish it. Optional, and its presence is the opt-in: a backend provides it
    * only where the deployment lets the owner edit the profile, and without it
    * the route answers `404`. The route enforces the owner bearer and the
-   * `write:accounts` scope before this is called.
+   * `write:accounts` scope before this is called. Throw a `RetryLaterError`
+   * when nothing was stored and the owner can try again.
    */
   updateProfile?(update: BackendProfileUpdate): Promise<void>;
   /** Newest-first page of timeline entries (Create/Announce rows). */

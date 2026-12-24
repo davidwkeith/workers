@@ -68,9 +68,9 @@ import {
   PROFILE_UPDATE_DELAY_MS,
   applyProfileEdit,
   buildProfileUpdate,
+  configuredSource,
   editedProfileSource,
   mergeProfileEdit,
-  splitProfileSource,
   type ProfileEdit,
   type ProfileEditRequest,
   type ProfileReport,
@@ -2588,6 +2588,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         ? new Response(null, { status: 204 })
         : text(409, STALE_PROFILE);
     }
+    this.#kvPut("profileEditable", config.editableProfile ? "1" : "0");
     if (action === "send") {
       const activity = this.#sendProfileUpdate(
         source,
@@ -2625,10 +2626,10 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
   }
 
   /**
-   * Whether the reporting isolate is one of a previous deploy: it has another
-   * config than the profile held here, or does not know of the owner's edit,
-   * and it first saw its own before that. The edit itself is not compared:
-   * only this object knows the current one.
+   * Whether the reporting isolate is one of a previous deploy: the config or
+   * the `editableProfile` option differs from the last accepted report, and it
+   * first saw its own before that. The edit itself is not compared: only this
+   * object knows the current one.
    */
   #isStaleProfile(
     { source, since }: Pick<ProfileReport, "source" | "since">,
@@ -2643,9 +2644,10 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       source: this.#kvGet("profileSource"),
       since: Number(this.#kvGet("profileSince") ?? 0),
     };
-    const held = splitProfileSource(current.source);
+    const wasEditable = this.#kvGet("profileEditable") === "1";
     return (
-      (source !== held.config || (held.edited && !config.editableProfile)) &&
+      (source !== configuredSource(current.source) ||
+        wasEditable !== (config.editableProfile ?? false)) &&
       since < current.since
     );
   }
@@ -2728,8 +2730,8 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
   /** Record the profile followers have, which leaves no change waiting. */
   #recordProfileSent(source: string, since: number): void {
     const known =
-      splitProfileSource(this.#kvGet("profileSource")).config ===
-      splitProfileSource(source).config
+      configuredSource(this.#kvGet("profileSource")) ===
+      configuredSource(source)
         ? Number(this.#kvGet("profileSince") ?? 0)
         : 0;
     this.#kvPut("profileSource", source);

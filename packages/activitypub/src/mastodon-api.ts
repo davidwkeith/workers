@@ -15,6 +15,7 @@ import {
   createMastodonApi,
   decodeSnowflake,
   encodeSnowflake,
+  RetryLaterError,
   type BackendAccount,
   type BackendActorProfile,
   type BackendContext,
@@ -308,6 +309,9 @@ export function buildMastodonBackend(options: {
                 body: JSON.stringify(body),
               }),
             );
+            if (response.status === 409) {
+              throw new RetryLaterError(await response.text());
+            }
             if (!response.ok) {
               throw new Error(
                 `__client/profile failed (${response.status}): ${await response.text()}`,

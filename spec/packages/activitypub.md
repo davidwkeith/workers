@@ -170,8 +170,10 @@ owner change the display name, the bio and the profile fields from a client app
   its place would look like a change back.
 - The DO puts the edit over each reported profile, so an edit goes the way of
   any other profile change (above): one `Update` after 5 minutes without a
-  further change, and none when it is undone. A report from an isolate that does
-  not have the option yet MUST NOT undo the edit.
+  further change, and none when it is undone. The DO records whether the option
+  was on in the last report it accepted, so an isolate of a previous deploy, with
+  the option on or off, MUST NOT undo the edit or bring it back. A save that such
+  an isolate makes is refused, and the client API answers `503`.
 - While no edit is stored, the recorded profile MUST be the same as without the
   option, so that turning it on sends nothing.
 
