@@ -83,7 +83,9 @@ export default defineConfig({
         bindings: {
           BASE_URL: "https://conformance.test",
           TOKEN_SIGNING_KEY: "conformance-test-token-signing-key",
-          CONFORMANCE_PASSWORD: "conformance-test-password",
+          ACCESS_TEAM_DOMAIN: "team.cloudflareaccess.test",
+          ACCESS_AUD: "conformance-test-access-aud",
+          OWNER_EMAIL: "owner@example.com",
           CONFORMANCE_ADMIN_TOKEN: "conformance-test-admin-token",
           ACTIVITYPUB_PUBLIC_KEY_PEM: AP_PUBLIC_PEM,
           ACTIVITYPUB_PRIVATE_KEY_PEM: AP_PRIVATE_PEM,

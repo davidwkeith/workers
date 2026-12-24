@@ -64,10 +64,11 @@ Motivation section). Run this doc, record results here, then update
 ### Step 1 — Register and log in from each client
 
 1. In the client, add a new account with instance `conformance.dwk.io`.
-2. Complete the OAuth consent flow. The conformance target renders its own
-   consent page for this flow (`POST /mastodon-consent` — distinct from
-   IndieAuth's `/consent`, same pattern: owner password, then a redirect
-   back to the client with `code`/`state`).
+2. Complete the OAuth sign-in. The conformance target sends the browser to
+   `/auth/login`: sign in through Cloudflare Access as the owner, check the
+   scopes, and select **Approve**. The browser then goes back to the client
+   with `code`/`state`. (Runs before 2026-12-24 used a password page,
+   `/mastodon-consent`.)
 3. Confirm the client shows the owner's profile
    (`GET /api/v1/accounts/verify_credentials`).
 
