@@ -249,7 +249,8 @@ describe("following an account from another site", () => {
       const page = makePage();
       await page.post(await page.form());
       const { html } = await page.get(WEB);
-      const script = /<script[^>]*>([^]*)<\/script>/.exec(html)![1]!;
+      const start = html.indexOf(">", html.indexOf("<script")) + 1;
+      const script = html.slice(start, html.indexOf("</script>"));
       const heading = { textContent: "Follow request sent" };
       const answer = {
         textContent: "It now waits",
