@@ -1,5 +1,12 @@
 # @dwk/conformance-target
 
+## 1.0.0-beta.13
+
+### Patch Changes
+
+- Updated dependencies [f0b2eb2]
+  - @dwk/activitypub@1.0.0-beta.27
+
 ## 1.0.0-beta.12
 
 ### Patch Changes
