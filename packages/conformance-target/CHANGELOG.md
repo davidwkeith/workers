@@ -1,5 +1,22 @@
 # @dwk/conformance-target
 
+## 1.0.0-beta.15
+
+### Patch Changes
+
+- Updated dependencies [73ddea3]
+- Updated dependencies [c3852ca]
+- Updated dependencies [138c596]
+- Updated dependencies [28e73a6]
+- Updated dependencies [c3852ca]
+  - @dwk/activitypub@1.0.0-beta.29
+  - @dwk/atproto-pds@1.0.0-beta.4
+  - @dwk/mastodon-api@1.0.0-beta.10
+  - @dwk/solid-pod@1.0.0-beta.7
+  - @dwk/vc@1.0.0-beta.5
+  - @dwk/microsub@1.0.0-beta.7
+  - @dwk/webmention@1.0.0-beta.4
+
 ## 1.0.0-beta.14
 
 ### Patch Changes

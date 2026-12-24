@@ -1,5 +1,12 @@
 # @dwk/webmention
 
+## 1.0.0-beta.4
+
+### Patch Changes
+
+- Updated dependencies [7d49dd0]
+  - @dwk/mf2@1.0.0-beta.2
+
 ## 1.0.0-beta.3
 
 ### Patch Changes
