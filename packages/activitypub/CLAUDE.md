@@ -88,6 +88,12 @@ Also contributes a read-only `@dwk/mcp` tool (`createActivitypubMcpTools` →
   changes only our own output must not make every site message its followers.
   Add a new option that reaches the actor document there, absent when unset.
   Never write these `Update`s to the outbox.
+- **Remote interactions.** `createRemoteInteraction` (`remote-interaction.ts`) is
+  the `/authorize_interaction` page that other fediverse sites open for the
+  owner. `uri` is a stranger's choice: call `authenticateOwner` before any
+  fetch, never act on a `GET`, and keep the form token bound to one target. Keep
+  `Referrer-Policy: same-origin`: with `no-referrer`, browsers send
+  `Origin: null` with the form and the page refuses it.
 - **Hosting `Group` actors (#376).** `actor.type: "Group"` hosts a FEP-1b12
   community: members are `followers` (a `Follow`, or a `Join`/`Leave` targeting
   the Group actor itself rather than one of its owned events, is the same

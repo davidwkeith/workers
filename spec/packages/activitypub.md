@@ -563,6 +563,44 @@ design; summary:
   `idx_outbox_published_at`) rather than insertion order, so a backfilled
   post sorts into its historical position among already-synced content.
 
+### Remote interactions (`createRemoteInteraction`)
+
+When a visitor to another fediverse site presses Follow and names this site as
+their home server, the browser is sent here with the web address of the account
+or post. `createRemoteInteraction({ config, actor, authenticateOwner,
+signingKey })` is that page. The composer mounts it; its usual path is
+`/authorize_interaction`, because
+[Mastodon uses that path](https://github.com/mastodon/mastodon/blob/main/app/javascript/entrypoints/remote_interaction_helper.ts)
+when the home server's WebFinger answer has no template.
+`remoteInteractionLinks(url)` gives the templates for that answer: OStatus
+`subscribe`, and the `Follow` intent of
+[FEP-3b86](https://w3id.org/fep/3b86).
+
+- **Input.** `uri` (or `acct`): an `https:` web address, an object id, or a
+  handle. Mastodon does not say which button the visitor pressed.
+- **Owner only.** `authenticateOwner(request)` MUST answer `true` before
+  anything is fetched, shown or changed, on `GET` and on `POST`. Any `Response`
+  it returns is sent as it is. The package ships no sign-in.
+- **A `GET` MUST NOT follow.** It shows who would be followed. The follow needs
+  the form, whose token is an HMAC over this actor, the target's id and an
+  expiry (15 minutes). A form that `Sec-Fetch-Site` or `Origin` shows to come
+  from another site is refused. The page cannot be framed.
+- **Fetches** go through `@dwk/safe-fetch`, `https:` only, signed as this actor.
+  Only an AS2 media type is read, and an object counts only when the document
+  at its own id has that id.
+- **Moved accounts.** When the account names a new address that lists it in
+  `alsoKnownAs`, the page shows and follows the new one, as the delivery path
+  does (#645).
+- **State.** The page shows no form for an account that is followed, requested
+  or blocked. A second submit sends no second `Follow`.
+- **Not covered yet:** reply, `Like` and `Announce`. A post gets a page that
+  says so. They need more than this page: an owner's `Like` or `Announce` goes
+  to the followers and a named `audience`, not to the author of the post. The
+  FEP's `Object`, `Like` and `Announce` intents are not advertised until then.
+
+There is no route claim for it in `catalog.json`: it needs an owner sign-in from
+the composer, so a composer that only reads the catalog cannot mount it.
+
 ## Bindings (declared `Env` fragment)
 
 - **Durable Object namespace** for the per-actor class (exported by this package).

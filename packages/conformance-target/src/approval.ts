@@ -328,3 +328,38 @@ export function createMastodonConsent(
     });
   };
 }
+
+/**
+ * The owner check for the remote-interaction page
+ * (`createRemoteInteraction`): HTTP Basic with the CONFORMANCE_PASSWORD secret
+ * and any user name. The browser asks for the password itself and repeats it
+ * with the form, so no consent exchange is needed. Refuses outright when the
+ * secret is unset.
+ */
+export function authenticateRemoteInteraction(
+  env: ConformanceEnv,
+): (request: Request) => Promise<true | Response> {
+  return async (request) => {
+    const match = /^Basic\s+(\S+)$/i.exec(
+      request.headers.get("authorization") ?? "",
+    );
+    let password: string | undefined;
+    try {
+      const credentials = match?.[1] ? atob(match[1]) : "";
+      const colon = credentials.indexOf(":");
+      if (colon !== -1) password = credentials.slice(colon + 1);
+    } catch {
+      // Not base64: answered like a missing password.
+    }
+    return env.CONFORMANCE_PASSWORD &&
+      password !== undefined &&
+      timingSafeEqual(password, env.CONFORMANCE_PASSWORD)
+      ? true
+      : new Response("Unauthorized", {
+          status: 401,
+          headers: {
+            "www-authenticate": 'Basic realm="conformance target"',
+          },
+        });
+  };
+}

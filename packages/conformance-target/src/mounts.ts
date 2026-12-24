@@ -7,6 +7,7 @@
 import {
   createActivityPub,
   createActivitypubMastodonApi,
+  createRemoteInteraction,
   resolveConfig,
 } from "@dwk/activitypub";
 import { createAtprotoPds } from "@dwk/atproto-pds";
@@ -27,9 +28,13 @@ import { createWebmention } from "@dwk/webmention";
 import { createWebSub } from "@dwk/websub";
 
 import { createAdminInit } from "./admin.js";
-import { createConsent, createMastodonConsent } from "./approval.js";
+import {
+  authenticateRemoteInteraction,
+  createConsent,
+  createMastodonConsent,
+} from "./approval.js";
 import type { ConformanceEnv } from "./config.js";
-import { configsFor, USERNAME } from "./config.js";
+import { configsFor, REMOTE_INTERACTION_PATH, USERNAME } from "./config.js";
 import { createHome } from "./home.js";
 import { createPostPermalinks } from "./posts.js";
 import { createWebmentionSendTrigger } from "./webmention-send.js";
@@ -136,6 +141,18 @@ export function buildMounts(env: ConformanceEnv): readonly Mount[] {
         u.pathname === "/.well-known/nodeinfo" ||
         u.pathname.startsWith("/nodeinfo/"),
       handler: createActivityPub(c.activitypub),
+    },
+    {
+      // Where another fediverse site sends its visitor to follow from here.
+      // The path is the one Mastodon falls back to.
+      name: "@dwk/activitypub (remote interaction)",
+      matches: (u) => u.pathname === REMOTE_INTERACTION_PATH,
+      handler: createRemoteInteraction({
+        config: resolveConfig(c.activitypub),
+        actor: env.ACTOR,
+        authenticateOwner: authenticateRemoteInteraction(env),
+        signingKey: env.TOKEN_SIGNING_KEY,
+      }),
     },
     {
       // Mastodon-compatible client API, read-only over the same actor DO

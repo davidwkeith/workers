@@ -46,6 +46,12 @@ export {
   type ActivitypubMastodonApiOptions,
 } from "./mastodon-api.js";
 export {
+  createRemoteInteraction,
+  remoteInteractionLinks,
+  type RemoteInteractionOptions,
+  type RemoteInteractionLink,
+} from "./remote-interaction.js";
+export {
   createCommunitySyndicationTargets,
   type CommunityTarget,
   type CommunityTargetsOptions,

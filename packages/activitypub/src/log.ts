@@ -129,6 +129,14 @@ export const ActivityPubLogEvent = {
    */
   PublishRejected: "activitypub.publish.rejected",
   /**
+   * The owner used the remote-interaction page (see `remote-interaction.ts`).
+   * Fields: `outcome`: `followed` (a `Follow` was handed to the delivery
+   * queue), `failed` (the Durable Object refused it), `refused` (the form's
+   * token was wrong or old, or another site sent it), or `unreachable` (no
+   * account could be read at the address); and `host`, except for `refused`.
+   */
+  RemoteInteraction: "activitypub.remote_interaction",
+  /**
    * A pending counter delta could not be recorded under its own `(event,
    * fields)` key because the DO's pending-metrics table hit its cardinality
    * cap, and was tallied here instead. A non-zero count means delivery

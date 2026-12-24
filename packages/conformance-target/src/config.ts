@@ -12,7 +12,11 @@
  * @see docs/superpowers/specs/2026-07-04-conformance-target-design.md
  */
 
-import type { ActivityPubConfig, ActivityPubEnv } from "@dwk/activitypub";
+import {
+  remoteInteractionLinks,
+  type ActivityPubConfig,
+  type ActivityPubEnv,
+} from "@dwk/activitypub";
 import type { AtprotoPdsConfig, AtprotoPdsEnv } from "@dwk/atproto-pds";
 import type { HostMetaConfig, HostMetaEnv } from "@dwk/host-meta";
 import type { IndieAuthConfig, IndieAuthEnv } from "@dwk/indieauth";
@@ -35,6 +39,9 @@ import { timingSafeEqual } from "./timing-safe-equal.js";
 
 /** The local part of the test identity's `acct:` handle and AP username. */
 export const USERNAME = "conformance";
+
+/** Where other fediverse sites send their visitors; Mastodon's own path. */
+export const REMOTE_INTERACTION_PATH = "/authorize_interaction";
 
 /** The scopes micropub.rocks requests; the only ones a Bearer token may carry. */
 const MICROPUB_BEARER_SCOPES = [
@@ -158,6 +165,7 @@ export function configsFor(env: ConformanceEnv): TargetConfigs {
               type: "application/activity+json",
               href: `${base}/users/${USERNAME}`,
             },
+            ...remoteInteractionLinks(`${base}${REMOTE_INTERACTION_PATH}`),
           ],
         },
       },
