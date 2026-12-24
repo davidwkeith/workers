@@ -3044,7 +3044,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       .flatMap((handle) => {
         const [user, host] = handle.toLowerCase().split("@");
         const rows = this.#sql
-          .exec<{ actor: string; url: JsonValue }>(
+          .exec<{ actor: string; url: string | number | null }>(
             `SELECT actor, json_extract(json, '$.url') AS url FROM actor_cache
                WHERE instr(actor, ?) = 1
                  AND lower(json_extract(json, '$.preferredUsername')) = ?`,
