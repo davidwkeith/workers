@@ -234,19 +234,14 @@ export async function handleAccountStatuses(
 }
 
 /**
- * `GET /api/v1/accounts/:id/{followers,following,featured_tags}` — the
- * valid-but-empty answer (Decision 3): clients render an empty list, and the
- * follower/following IRIs are not exposed through the client API in v1. Mastodon
- * asks for no scope on `featured_tags`.
+ * `GET /api/v1/accounts/:id/featured_tags` — the valid-but-empty answer
+ * (Decision 3). Mastodon asks for no scope here.
  */
-export async function handleAccountCompanionStub(
+export async function handleFeaturedTags(
   ctx: RouteContext,
   id: string,
-  kind: "followers" | "following" | "featured_tags",
 ): Promise<Response> {
-  const refusal = await (kind === "featured_tags"
-    ? refuseUnlessToken(ctx)
-    : refuseUnlessToken(ctx, "read:accounts"));
+  const refusal = await refuseUnlessToken(ctx);
   if (refusal) return refusal;
   if (id !== OWNER_ACCOUNT_ID && !decodeRemoteAccountId(id)) {
     return recordNotFound();

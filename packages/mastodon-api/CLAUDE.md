@@ -42,6 +42,9 @@ removed from `conformance/mastodon-client-api/calls.json`; else CI fails. Run
   manage pending follow requests
   (`POST /api/v1/follow_requests/:id/authorize`/`reject`). See
   `spec/packages/mastodon-api.md` § Write surface.
+- **Only the owner's token may ask another server.** Any app gets an app-level
+  token with no approval. The search and `follows.ts` (the lists of followers)
+  can make the backend send requests, so they check for the owner first.
 - **Profile edits have their own opt-in.** `PATCH
 /api/v1/accounts/update_credentials` exists only when the backend has
   `updateProfile`, not with `allowWrites`. `source` must hold the owner's real

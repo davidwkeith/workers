@@ -115,6 +115,10 @@ Also contributes a read-only `@dwk/mcp` tool (`createActivitypubMcpTools` →
   never let a reply be wider than the post. Keep
   `Referrer-Policy: same-origin`: with `no-referrer`, browsers send
   `Origin: null` with the form and the page refuses it.
+- **Lists of other accounts' followers.** `remote-list.ts` reads what another
+  server says about who follows whom, for the owner's app only. Keep it in the
+  front door, on the origin of the account and within its limits. Never use such
+  a list for a decision: nothing in it is proof.
 - **Hosting `Group` actors (#376).** `actor.type: "Group"` hosts a FEP-1b12
   community: members are `followers` (a `Follow`, or a `Join`/`Leave` targeting
   the Group actor itself rather than one of its owned events, is the same

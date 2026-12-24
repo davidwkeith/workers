@@ -3,21 +3,15 @@
   "calls": {
     "accounts": {
       "POST /api/v1/accounts": "planned",
-      "GET /api/v1/accounts": "planned (new in 4.3.0)",
       "POST /api/v1/accounts/{id}/endorse": "planned (new in 4.4.0)",
       "GET /api/v1/accounts/{id}/endorsements": "planned (new in 4.4.0)",
       "GET /api/v1/accounts/{id}/featured_tags": "stub",
-      "GET /api/v1/accounts/{id}/followers": "stub",
-      "GET /api/v1/accounts/{id}/following": "stub",
       "GET /api/v1/accounts/{id}/identity_proofs": "planned",
       "GET /api/v1/accounts/{id}/lists": "planned",
-      "POST /api/v1/accounts/{id}/note": "planned",
       "POST /api/v1/accounts/{id}/pin": "planned",
-      "POST /api/v1/accounts/{id}/remove_from_followers": "planned",
       "POST /api/v1/accounts/{id}/unendorse": "planned (new in 4.4.0)",
       "POST /api/v1/accounts/{id}/unpin": "planned",
-      "GET /api/v1/accounts/familiar_followers": "planned",
-      "GET /api/v1/accounts/lookup": "planned"
+      "GET /api/v1/accounts/familiar_followers": "stub"
     },
     "announcements": {
       "GET /api/v1/announcements": "stub",

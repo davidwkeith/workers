@@ -209,6 +209,9 @@ const STALE_PROFILE = "A previous version of the site answered. Try again.";
 const ACTOR_COUNTS_TTL_MS = 6 * 60 * 60 * 1000;
 /** Most actors whose counts (three fetches each) one alarm run refreshes. */
 const ACTOR_COUNTS_BATCH = 5;
+/** How long a list that another server gave stands, and how long it is kept. */
+const REMOTE_LIST_FRESH_MS = 10 * 60_000;
+const REMOTE_LIST_KEPT_MS = 24 * 60 * 60 * 1000;
 /** SQL for an inbox row's actor IRI, bare or embedded (indexed). */
 const INBOX_ACTOR =
   "COALESCE(json_extract(json, '$.actor.id'), json_extract(json, '$.actor'))";
@@ -594,6 +597,19 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       `CREATE TABLE IF NOT EXISTS actor_profile_queue (
          actor TEXT PRIMARY KEY, attempts INTEGER NOT NULL DEFAULT 0,
          next_at INTEGER NOT NULL)`,
+    );
+    // Who follows another account, or whom it follows, as its own server lists
+    // them for the owner's app. `json` is a `RemoteList`: what was read so far.
+    // A row goes after `REMOTE_LIST_KEPT_MS`.
+    this.#sql.exec(
+      `CREATE TABLE IF NOT EXISTS remote_list (
+         actor TEXT NOT NULL, kind TEXT NOT NULL, json TEXT NOT NULL,
+         read_at INTEGER NOT NULL, PRIMARY KEY (actor, kind))`,
+    );
+    // The owner's private notes about accounts. Never sent to anyone.
+    this.#sql.exec(
+      `CREATE TABLE IF NOT EXISTS account_note (
+         actor TEXT PRIMARY KEY, note TEXT NOT NULL)`,
     );
     this.#sql.exec(
       `CREATE INDEX IF NOT EXISTS idx_actor_profile_queue_next_at
@@ -1063,6 +1079,32 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         return text(404, "not found");
       }
       return this.#clientHidden(request);
+    }
+    if (path === `${pathOf(iris.id)}/__client/note`) {
+      if (request.headers.get(INTERNAL_HEADERS.internal) !== "1") {
+        return text(404, "not found");
+      }
+      return this.#clientNote(request);
+    }
+    if (path === `${pathOf(iris.id)}/__client/follows`) {
+      if (request.headers.get(INTERNAL_HEADERS.internal) !== "1") {
+        return text(404, "not found");
+      }
+      return this.#clientFollows(request);
+    }
+    if (path === `${pathOf(iris.id)}/__client/remote_list`) {
+      if (request.headers.get(INTERNAL_HEADERS.internal) !== "1") {
+        return text(404, "not found");
+      }
+      return method === "POST"
+        ? this.#keepRemoteList(request)
+        : this.#clientRemoteList(request);
+    }
+    if (path === `${pathOf(iris.id)}/__client/profiles`) {
+      if (request.headers.get(INTERNAL_HEADERS.internal) !== "1") {
+        return text(404, "not found");
+      }
+      return this.#clientProfiles(request);
     }
     if (path === `${pathOf(iris.id)}/__client/interacted`) {
       if (request.headers.get(INTERNAL_HEADERS.internal) !== "1") {
@@ -2294,8 +2336,8 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
   }
 
   /**
-   * What to publish for an owner's `Follow`, `Block` or `Undo` of one that must
-   * act once, or `null` when there is nothing to change. `Undo(Follow)` names
+   * What to publish for an owner's `Follow`, `Block`, `Undo` of one or `Reject`
+   * of a follower that must act once, or `null` when there is nothing to change. `Undo(Follow)` names
    * the address that is really followed and, when we know it, the id of the
    * `Follow` we sent, because some servers find the follow only by that id.
    */
@@ -2314,6 +2356,12 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       if (!target || target === iris.id || !isSafeTarget(target)) return null;
       const now = this.#relationship(target);
       return now.following || now.requested || now.blocking ? null : input;
+    }
+    if (input.type === "Reject") {
+      const target = this.#singleFollowTarget(
+        input as Record<string, JsonValue>,
+      );
+      return target && this.#relationship(target).followedBy ? input : null;
     }
     const object = input.object as JsonValue;
     if (input.type === "Undo" && objectType(object) === "Block") {
@@ -3779,6 +3827,128 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       })),
       first: rows[0]?.seq ?? null,
       last: rows.at(-1)?.seq ?? null,
+    } as unknown as JsonValue);
+  }
+
+  /**
+   * `__client/note?actor=…` — keep the owner's note about an account, the body
+   * of the request; an empty one deletes it. Known to nobody but the owner.
+   */
+  async #clientNote(request: Request): Promise<Response> {
+    if (request.headers.get(INTERNAL_HEADERS.publish) !== "1") {
+      return text(403, "Publishing is not enabled");
+    }
+    const actor = new URL(request.url).searchParams.get("actor") ?? "";
+    if (!isSafeTarget(actor) || actor === this.#config!.iris.id) {
+      return json(404, { error: "not found" } as JsonValue);
+    }
+    const note = await request.text();
+    if (note) {
+      this.#sql.exec(
+        `INSERT INTO account_note (actor, note) VALUES (?, ?)
+           ON CONFLICT(actor) DO UPDATE SET note = excluded.note`,
+        actor,
+        note,
+      );
+    } else {
+      this.#sql.exec(`DELETE FROM account_note WHERE actor = ?`, actor);
+    }
+    return json(200, this.#relationship(actor));
+  }
+
+  /**
+   * `__client/follows?kind=followers|following&limit=…` — the accounts that
+   * follow the owner, or that the owner follows, the latest first, with the
+   * cursors of `__client/interacted`. One that still waits for an answer is in
+   * neither. A profile that is not cached is queued for the alarm.
+   */
+  async #clientFollows(request: Request): Promise<Response> {
+    const { searchParams } = new URL(request.url);
+    const rows = this.#cursorPage<{ actor: string }>(
+      searchParams.get("kind") === "following"
+        ? `(SELECT rowid AS seq, actor FROM following WHERE state = 'accepted')`
+        : `(SELECT rowid AS seq, actor FROM followers
+              WHERE accepted_at IS NOT NULL)`,
+      searchParams,
+    );
+    let isQueued = false;
+    const items = rows.map(({ actor }) => {
+      const profile = this.#cachedActorProfile(actor);
+      if (profile) return profile;
+      this.#queueActorProfile(actor);
+      isQueued = true;
+      return { actor };
+    });
+    if (isQueued) await this.#armAlarm();
+    return json(200, {
+      items,
+      first: rows[0]?.seq ?? null,
+      last: rows.at(-1)?.seq ?? null,
+    } as unknown as JsonValue);
+  }
+
+  /**
+   * `__client/remote_list?actor=…&kind=…` — the kept list of another account's
+   * followers or followed accounts, and the address of the list in the cached
+   * actor document. Each can be `null`. The front door does the reading, so that
+   * a slow server does not hold this object.
+   */
+  #clientRemoteList(request: Request): Response {
+    const { searchParams } = new URL(request.url);
+    const actor = searchParams.get("actor") ?? "";
+    const kind = searchParams.get("kind") ?? "";
+    const row = this.#sql
+      .exec<{ json: string; read_at: number }>(
+        `SELECT json, read_at FROM remote_list WHERE actor = ? AND kind = ?`,
+        actor,
+        kind,
+      )
+      .toArray()[0];
+    const [cached] = this.#sql
+      .exec<{ address: SqlStorageValue }>(
+        `SELECT json_extract(json, ?) AS address FROM actor_cache
+           WHERE actor = ?`,
+        kind === "following" ? "$.following" : "$.followers",
+        actor,
+      )
+      .toArray();
+    return json(200, {
+      list: row ? (JSON.parse(row.json) as JsonValue) : null,
+      isFresh: !!row && row.read_at > Date.now() - REMOTE_LIST_FRESH_MS,
+      address: typeof cached?.address === "string" ? cached.address : null,
+    });
+  }
+
+  /** `POST __client/remote_list` — keep what the front door read of a list. */
+  async #keepRemoteList(request: Request): Promise<Response> {
+    const { searchParams } = new URL(request.url);
+    const body = await request.text();
+    const now = Date.now();
+    this.#sql.exec(
+      `DELETE FROM remote_list WHERE read_at <= ?`,
+      now - REMOTE_LIST_KEPT_MS,
+    );
+    // More of the same list keeps its time, so that the list is read again from
+    // its start when that is due.
+    this.#sql.exec(
+      `INSERT INTO remote_list (actor, kind, json, read_at) VALUES (?, ?, ?, ?)
+         ON CONFLICT(actor, kind) DO UPDATE SET json = excluded.json,
+           read_at = CASE WHEN ? THEN excluded.read_at ELSE read_at END`,
+      searchParams.get("actor") ?? "",
+      searchParams.get("kind") ?? "",
+      body,
+      now,
+      searchParams.get("restarted") === "1" ? 1 : 0,
+    );
+    return new Response(null, { status: 204 });
+  }
+
+  /** `__client/profiles?actor=…&actor=…` — each cached profile, or `null`. */
+  #clientProfiles(request: Request): Response {
+    return json(200, {
+      items: new URL(request.url).searchParams
+        .getAll("actor")
+        .map((actor) => this.#cachedActorProfile(actor)),
     } as unknown as JsonValue);
   }
 
@@ -5532,7 +5702,9 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
   /**
    * `POST __client/actor` — keep the actor document that the owner's search
    * found, so the account opens with its name and picture. The front door read
-   * it from the server that owns its id. The alarm then reads the counts.
+   * it from the server that owns its id. The alarm then reads the counts, but not
+   * with `counts=0`: for a page of a list, that would be three requests for each
+   * account. They are read when the owner opens the account.
    */
   async #cacheFoundActor(request: Request): Promise<Response> {
     const body = await request.text();
@@ -5550,7 +5722,8 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       body,
       Date.now(),
     );
-    if (this.#countsDue(id)) {
+    const wantsCounts = new URL(request.url).searchParams.get("counts") !== "0";
+    if (wantsCounts && this.#countsDue(id)) {
       this.#queueActorProfile(id);
       await this.#armAlarm();
     }
@@ -5810,11 +5983,13 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         delivery: string | null;
         follower: number;
         accepted_at: number | null;
+        note: string | null;
       }>(
         `SELECT (SELECT state FROM following WHERE actor = ?2) AS follow_state,
                 (SELECT delivery FROM following WHERE actor = ?2) AS delivery,
                 (SELECT COUNT(*) FROM followers WHERE actor = ?1) AS follower,
-                (SELECT accepted_at FROM followers WHERE actor = ?1) AS accepted_at`,
+                (SELECT accepted_at FROM followers WHERE actor = ?1) AS accepted_at,
+                (SELECT note FROM account_note WHERE actor = ?1) AS note`,
         actor,
         followed,
       )
@@ -5832,6 +6007,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       blocking: this.#isBlocked(actor),
       muting: !!mute,
       mutingNotifications: mute?.notifications === 1,
+      note: row.note ?? "",
     };
   }
 

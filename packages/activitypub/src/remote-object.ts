@@ -3,8 +3,8 @@
  * object id. The name is a stranger's choice, so every request goes through
  * `safeFetch`, and a document counts only when the server that owns its id is
  * the one that sent it. Shared by the remote-interaction page and the Mastodon
- * client API's search; both run in the front door, never in the Durable Object,
- * so a slow peer holds up nothing else.
+ * client API's search and lists of followers (`remote-list.ts`); all run in the
+ * front door, never in the Durable Object, so a slow peer holds up nothing else.
  *
  * @see spec/packages/activitypub.md § Remote interactions
  */
@@ -75,20 +75,37 @@ export async function fetchObject(
 ): Promise<ObjectDocument | null> {
   const first = await fetchDocument(url, config);
   if (!first) return null;
+  if (!hasId(first.doc)) return null;
   const { id } = first.doc;
   if ((id === url || id === first.url) && sameOrigin(id, first.url)) {
     return first.doc;
   }
   const second = await fetchDocument(id, config);
-  return second && second.doc.id === id && sameOrigin(id, second.url)
+  return second &&
+    hasId(second.doc) &&
+    second.doc.id === id &&
+    sameOrigin(id, second.url)
     ? second.doc
     : null;
 }
 
-async function fetchDocument(
+/** Whether a document has an id. */
+export function hasId(doc: Record<string, unknown>): doc is ObjectDocument {
+  return typeof doc.id === "string";
+}
+
+/**
+ * The AS2 document that answers at `url`, and the address that it came from
+ * after redirects, or `null`. The caller decides whose document it can be.
+ */
+export async function fetchDocument(
   url: string,
   config: ResolvedConfig,
-): Promise<{ doc: ObjectDocument; url: string } | null> {
+  {
+    timeoutMs = FETCH_TIMEOUT_MS,
+    maxBytes = MAX_DOCUMENT_BYTES,
+  }: { readonly timeoutMs?: number; readonly maxBytes?: number } = {},
+): Promise<{ doc: Record<string, unknown>; url: string } | null> {
   try {
     const { response, url: finalUrl } = await safeFetch(
       config.fetch,
@@ -106,7 +123,7 @@ async function fetchDocument(
           "user-agent": config.userAgent,
         },
       },
-      { allowedSchemes: ["https:"], timeoutMs: FETCH_TIMEOUT_MS },
+      { allowedSchemes: ["https:"], timeoutMs },
     );
     // Not `application/json`: a file that someone uploaded to the server must
     // not pass for a document of the server's own.
@@ -118,11 +135,10 @@ async function fetchDocument(
       await response.body?.cancel();
       return null;
     }
-    const body = await readBodyCapped(response, MAX_DOCUMENT_BYTES);
+    const body = await readBodyCapped(response, maxBytes);
     const doc: unknown = body === null ? null : JSON.parse(body);
-    if (!doc || typeof doc !== "object" || Array.isArray(doc)) return null;
-    return typeof (doc as Record<string, unknown>).id === "string"
-      ? { doc: doc as ObjectDocument, url: finalUrl }
+    return doc && typeof doc === "object" && !Array.isArray(doc)
+      ? { doc: doc as Record<string, unknown>, url: finalUrl }
       : null;
   } catch {
     return null;
