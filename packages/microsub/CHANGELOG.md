@@ -1,5 +1,12 @@
 # @dwk/microsub
 
+## 1.0.0-beta.7
+
+### Patch Changes
+
+- Updated dependencies [7d49dd0]
+  - @dwk/mf2@1.0.0-beta.2
+
 ## 1.0.0-beta.6
 
 ### Patch Changes

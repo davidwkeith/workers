@@ -1,6 +1,6 @@
 {
   "name": "@dwk/mastodon-api",
-  "version": "1.0.0-beta.9",
+  "version": "1.0.0-beta.10",
   "description": "Mastodon-compatible client API subset: app OAuth login, instance metadata, account/timeline endpoints, and opt-in owner writes for off-the-shelf fediverse clients.",
   "keywords": [
     "mastodon",

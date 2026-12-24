@@ -1,5 +1,12 @@
 # @dwk/solid-pod
 
+## 1.0.0-beta.7
+
+### Patch Changes
+
+- 28e73a6: Answer `400` when the RDF body of an LDP `PUT` or `POST` does not parse. Before,
+  the pod answered `500`. The WebDAV door does not change.
+
 ## 1.0.0-beta.6
 
 ### Patch Changes
