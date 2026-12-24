@@ -43,3 +43,7 @@ assumptions so future `@dwk` packages can adopt it unchanged.
 - Crafted signatures: happy path, tampered component, stale `created`/`expires`,
   wrong key, `Content-Digest` mismatch, and round-trip across both the RFC 9421
   and `draft-cavage` profiles.
+- **RFC 9421 Appendix B.2** (`rfc9421-examples` in `conformance/status.json`): the
+  published request examples, in `src/rfc9421-vectors.test.ts`. Component
+  parameters (`@query-param`, `;req`, `;sf`, …) are not supported, so B.2.2 MUST be
+  refused, not verified without the component.

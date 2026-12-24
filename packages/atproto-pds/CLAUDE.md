@@ -29,7 +29,8 @@ expression of "there are no instances in atproto".
   so the tree is a pure function of its entries. The MST is **rebuilt from the
   full record set** on each commit and CAR export — do not add incremental
   node-splitting unless a real scale need appears; the rebuild is correct and
-  far simpler.
+  far simpler. An empty layer between two others still gets a node; the interop
+  test files in `interop.test.ts` pin the roots.
 - **DAG-CBOR is canonical.** Deterministic encoding (minimal ints, length-first
   then bytewise map-key sort, tag-42 CID links). The bytes are content-addressed,
   so any nondeterminism is a correctness bug.

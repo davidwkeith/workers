@@ -88,13 +88,19 @@ export function compressPublicKey(raw: Uint8Array): Uint8Array {
   return concatBytes([Uint8Array.from([yIsOdd ? 0x03 : 0x02]), x]);
 }
 
+/** The S value of a raw 64-byte `r‖s` signature. */
+function signatureS(signature: Uint8Array): bigint {
+  let s = 0n;
+  for (let i = 32; i < 64; i++) s = (s << 8n) | BigInt(signature[i] as number);
+  return s;
+}
+
 /** Re-serialise a raw `r‖s` signature with its S value low-S normalised. */
 function normalizeLowS(signature: Uint8Array): Uint8Array {
   if (signature.length !== 64) {
     throw new Error("crypto: expected a 64-byte r‖s signature");
   }
-  let s = 0n;
-  for (let i = 32; i < 64; i++) s = (s << 8n) | BigInt(signature[i] as number);
+  const s = signatureS(signature);
   if (s <= P256_HALF_ORDER) return signature;
   // S is in the upper half of the group; replace it with n - S.
   let low = P256_ORDER - s;
@@ -233,7 +239,7 @@ export function decodeMultikey(multibase: string): DecodedMultikey {
 /**
  * Verify a 64-byte `r‖s` signature against a raw uncompressed public key on the
  * named curve (defaults to P-256). Both paths require low-S, matching what the
- * signers emit.
+ * signers emit; WebCrypto accepts high-S, so the P-256 path checks it first.
  */
 export async function verifyData(
   publicKeyRaw: Uint8Array,
@@ -241,11 +247,13 @@ export async function verifyData(
   signature: Uint8Array,
   curve: SigningCurve = "p256",
 ): Promise<boolean> {
+  if (signature.length !== 64) return false;
   if (curve === "secp256k1") {
     return secp256k1.verify(signature, await sha256(data), publicKeyRaw, {
       lowS: true,
     });
   }
+  if (signatureS(signature) > P256_HALF_ORDER) return false;
   const key = await crypto.subtle.importKey(
     "raw",
     publicKeyRaw as BufferSource,

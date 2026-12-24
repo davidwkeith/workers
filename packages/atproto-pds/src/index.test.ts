@@ -600,6 +600,76 @@ describe("AT Protocol PDS", () => {
     expect(car.blocks.some((b) => b.cid.equals(commit.data))).toBe(true);
   });
 
+  it("signs a new commit on export when the stored head has an outdated root", async () => {
+    const host = "staleroot.example";
+    const handler = pds(host);
+    const token = await login(handler, host);
+    await call(handler, host, "/xrpc/com.atproto.repo.createRecord", {
+      body: {
+        collection: "app.bsky.feed.post",
+        rkey: "x",
+        record: { $type: "app.bsky.feed.post", text: "kept" },
+      },
+      token,
+    });
+
+    // An older version signed a root that this version does not compute.
+    const staleRoot = await CID.create(
+      DAG_CBOR_CODEC,
+      encodeCbor({ l: null, e: [] }),
+    );
+    const stub = testEnv.REPO.get(testEnv.REPO.idFromName(host));
+    const staleHead = await runInDurableObject(
+      stub,
+      async (_instance, state) => {
+        const { cid, bytes } = await formatCommit(
+          {
+            did: `did:web:${host}`,
+            version: 3,
+            data: staleRoot,
+            rev: "2222222222222",
+            prev: null,
+          },
+          async () => new Uint8Array(64),
+        );
+        const set = "UPDATE kv SET v = ? WHERE k = ?";
+        state.storage.sql.exec(set, cid.toString(), "head_cid");
+        state.storage.sql.exec(
+          set,
+          btoa(String.fromCharCode(...bytes)),
+          "head_bytes",
+        );
+        return cid;
+      },
+    );
+
+    const exportRepo = async () => {
+      const res = await call(
+        handler,
+        host,
+        "/xrpc/com.atproto.sync.getRepo?did=" + host,
+      );
+      return readCar(new Uint8Array(await res.arrayBuffer()));
+    };
+    const car = await exportRepo();
+    const rootBlock = car.blocks.find((b) => b.cid.equals(car.roots[0]!))!;
+    const commit = decodeCbor(rootBlock.bytes) as unknown as SignedCommit;
+    expect(commit.prev?.equals(staleHead)).toBe(true);
+    expect(commit.data.equals(staleRoot)).toBe(false);
+    expect(car.blocks.some((b) => b.cid.equals(commit.data))).toBe(true);
+
+    const didDoc = (await (
+      await call(handler, host, "/.well-known/did.json")
+    ).json()) as { verificationMethod: { publicKeyMultibase: string }[] };
+    const raw = decompressP256(
+      didDoc.verificationMethod[0]!.publicKeyMultibase,
+    );
+    expect(await verifyCommit(commit, raw)).toBe(true);
+
+    // The repair happens once: the next export has the same head.
+    expect((await exportRepo()).roots[0]!.equals(car.roots[0]!)).toBe(true);
+  });
+
   it("streams a multi-record getRepo export as a real ReadableStream, containing every record", async () => {
     const host = "carstream.example";
     const handler = pds(host);

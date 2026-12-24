@@ -67,7 +67,7 @@ import {
   recordPath,
   type JsonValue,
 } from "./record.js";
-import { formatCommit } from "./repo.js";
+import { formatCommit, type SignedCommit } from "./repo.js";
 import { TidClock } from "./tid.js";
 import {
   authRequired,
@@ -1647,13 +1647,20 @@ export class AtprotoRepoObject extends DurableObject<AtprotoPdsEnv> {
   }
 
   async #getRepo(): Promise<Response> {
-    const headCid = this.#kvGet("head_cid");
-    const headBytes = this.#kvGet("head_bytes");
-    if (!headCid || !headBytes)
-      throw namedError(404, "RepoNotFound", "Empty repo");
-    const { blocks: nodeBlocks } = await buildMst(this.#mstEntries());
-    const cid = CID.parse(headCid);
-    const bytes = unbase64(headBytes);
+    let head = await this.#headWithTree();
+    if (!head.current) {
+      // The signed root is not the root of the records. Either a write is in
+      // flight, or an older version of this package signed the head with a
+      // different tree shape. Wait for the write, then sign again if needed, so
+      // that the export always holds the tree its commit points to.
+      head = await this.#enqueueWrite(async () => {
+        const settled = await this.#headWithTree();
+        if (settled.current) return settled;
+        await this.#commit();
+        return this.#headWithTree();
+      });
+    }
+    const { cid, bytes, nodeBlocks } = head;
     // Stream the CAR out rather than materializing it in memory: every
     // Relay/AppView doing a full sync calls this, and it's the `tooBig`
     // firehose fallback, so a large repository must not have to fit in the
@@ -1666,6 +1673,31 @@ export class AtprotoRepoObject extends DurableObject<AtprotoPdsEnv> {
     return new Response(body, {
       headers: { "content-type": CAR_CONTENT_TYPE },
     });
+  }
+
+  /**
+   * The stored head commit with the MST rebuilt from the records. `current` says
+   * whether the commit's signed root is the root of that tree.
+   */
+  async #headWithTree(): Promise<{
+    cid: CID;
+    bytes: Uint8Array;
+    nodeBlocks: Map<string, Uint8Array>;
+    current: boolean;
+  }> {
+    const headCid = this.#kvGet("head_cid");
+    const headBytes = this.#kvGet("head_bytes");
+    if (!headCid || !headBytes)
+      throw namedError(404, "RepoNotFound", "Empty repo");
+    const bytes = unbase64(headBytes);
+    const { root, blocks: nodeBlocks } = await buildMst(this.#mstEntries());
+    const { data } = decodeCbor(bytes) as unknown as SignedCommit;
+    return {
+      cid: CID.parse(headCid),
+      bytes,
+      nodeBlocks,
+      current: data.equals(root),
+    };
   }
 
   #getLatestCommit(): Response {

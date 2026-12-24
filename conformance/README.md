@@ -63,11 +63,10 @@ recorded evidence:
 ```
 
 So stabilising `@dwk/dpop`, `@dwk/rdf`, `@dwk/wac`, `@dwk/log`, `@dwk/oauth`,
-`@dwk/http-signatures`, `@dwk/safe-fetch`, `@dwk/esi`, `@dwk/calendar`, or
-`@dwk/mf2` still needs a deliberate per-package call on the **suites** side —
-naming an external suite and running it (RFC test vectors for
-`@dwk/http-signatures`, the microformats2 parser tests for `@dwk/mf2`, an
-iCalendar validator for `@dwk/calendar`), or recording an explicit
+`@dwk/safe-fetch`, `@dwk/esi`, `@dwk/calendar`, or `@dwk/mf2` still needs a
+deliberate per-package call on the **suites** side — naming an external suite and
+running it (the microformats2 parser tests for `@dwk/mf2`, an iCalendar validator
+for `@dwk/calendar`), or recording an explicit
 `not-applicable` suite entry saying no external suite exists for it. That is a
 judgment call per package, deliberately left to the release owner rather than
 defaulted here.
@@ -124,7 +123,17 @@ without recording its conformance green will fail.
 | `@dwk/webdav`     | WebDAV    | [litmus](http://www.webdav.org/neon/litmus/) (basic, copymove, props, locks) |
 | `@dwk/activitypub`| ActivityPub | Mastodon (manual, target `node`) + [Fedify](https://fedify.dev/) interop peer (target `fedify`) + Pixelfed/Lemmy (manual, targets `pixelfed`/`lemmy`, fediverse interop #273) |
 | `@dwk/indieauth`  | IndieAuth | integration + interop (no hosted "rocks" suite)      |
-| libraries         | —         | unit/integration only                                |
+| `@dwk/webauthn`   | WebAuthn  | the test vectors of [Level 3](https://www.w3.org/TR/webauthn-3/), in the package's tests |
+| `@dwk/vc`         | Verifiable Credentials | the W3C vectors for [`eddsa-jcs-2022`](https://github.com/w3c/vc-di-eddsa) and [`ecdsa-jcs-2019`](https://github.com/w3c/vc-di-ecdsa), in the package's tests |
+| `@dwk/http-signatures` | RFC 9421 | the request examples of Appendix B.2, in the package's tests |
+| other libraries   | —         | unit/integration only                                |
+
+### Vector suites
+
+A suite made of published test vectors runs in-process with `pnpm test`, so CI runs
+it on every PR and it has no deployed target. It is `passing` while those tests are
+in the package and green. The test file names its source and says which vectors the
+package refuses on purpose.
 
 ## Running a hosted suite
 
