@@ -87,6 +87,8 @@ large media; bodies **MUST** stream and **MUST NOT** be buffered in the DO.
   - An `Announce` goes to the author and to whom its visibility names, and is in
     the outbox collection until it is undone. Only a post that names the Public
     collection can be boosted.
+  - The remote-interaction page uses the same route with the address and the
+    author of a post that the actor need not hold.
 - **A deleted post leaves the outbox collection** and `totalItems`; its `Delete`
   stays. The number of posts (`__stats`, NodeInfo `localPosts`) counts the
   public `Create`s that are not deleted, and no other activity.
@@ -617,25 +619,28 @@ design; summary:
 
 ### Remote interactions (`createRemoteInteraction`)
 
-When a visitor to another fediverse site presses Follow and names this site as
-their home server, the browser is sent here with the web address of the account
+When a visitor to another fediverse site presses Follow, Reply, Boost or
+Favourite and names this site as their home server, the browser is sent here with the web address of the account
 or post. `createRemoteInteraction({ config, actor, authenticateOwner,
 signingKey })` is that page. The composer mounts it; its usual path is
 `/authorize_interaction`, because
 [Mastodon uses that path](https://github.com/mastodon/mastodon/blob/main/app/javascript/entrypoints/remote_interaction_helper.ts)
 when the home server's WebFinger answer has no template.
 `remoteInteractionLinks(url)` gives the templates for that answer: OStatus
-`subscribe`, and the `Follow` intent of
+`subscribe`, and the `Follow` and `Object` intents of
 [FEP-3b86](https://w3id.org/fep/3b86).
 
 - **Input.** `uri` (or `acct`): an `https:` web address, an object id, or a
-  handle. Mastodon does not say which button the visitor pressed.
+  handle. Mastodon does not say which button the visitor pressed, so the page
+  for a post offers every action.
 - **Owner only.** `authenticateOwner(request)` MUST answer `true` before
   anything is fetched, shown or changed, on `GET` and on `POST`. Any `Response`
   it returns is sent as it is. The package ships no sign-in.
-- **A `GET` MUST NOT follow.** It shows who would be followed. The follow needs
-  the form, whose token is an HMAC over this actor, the target's id and an
-  expiry (15 minutes). A form that `Sec-Fetch-Site` or `Origin` shows to come
+- **A `GET` MUST NOT change anything.** It shows the account or the post. Each
+  action needs the form, whose token is an HMAC over this actor, the target and
+  an expiry (15 minutes, or 1 hour for a post, whose form holds a text). For a
+  post, the target is all that the page read about it, so the submit asks the
+  other server nothing. A form that `Sec-Fetch-Site` or `Origin` shows to come
   from another site is refused. The page cannot be framed.
 - **Fetches** go through `@dwk/safe-fetch`, `https:` only, signed as this actor.
   Only an AS2 media type is read, and an object counts only when the document
@@ -644,14 +649,33 @@ when the home server's WebFinger answer has no template.
 - **Moved accounts.** When the account names a new address that lists it in
   `alsoKnownAs`, the page shows and follows the new one, as the delivery path
   does (#645).
+- **Posts.** A `Note`, `Article`, `Page`, `Question`, `Event`, `Image`, `Audio`
+  or `Video` whose `attributedTo` names an account on its own origin. The page
+  shows the author and the start of the text, or only the content warning when
+  it has one.
+  - **Like and boost** act and are delivered as from the Mastodon client API,
+    with an undo. The actor need not hold the post. A boost of a post that is
+    not held is delivered, but does not show on the owner's profile in an app.
+  - **Reply:** plain text, 500 characters at most, published as from the Mastodon
+    client API. The owner chooses who can see it, but it MUST NOT be for more
+    people than the post: for a post that is not public or unlisted, only the
+    people it mentions. A reply that is not sent comes back with its text. A
+    content warning of the post goes to the reply too. The
+    same text from one form is published once.
+  - There is no form for a post by an account that the owner blocks, and a
+    submit checks the block again. A poll cannot be voted in.
 - **State.** The page shows no form for an account that is followed, requested
   or blocked, or whose old address is blocked. The Durable Object makes the same
   check together with the insert, so two submits at the same time send one
   `Follow`.
-- **Not covered yet:** reply, `Like` and `Announce`. A post gets a page that
-  says so. They need more than this page: an owner's `Like` or `Announce` goes
-  to the followers and a named `audience`, not to the author of the post. The
-  FEP's `Object`, `Like` and `Announce` intents are not advertised until then.
+- **Waiting for the answer.** While a follow is requested, a script on the page
+  asks for its state (`?check=<account id>`, owner only like the rest) and shows
+  the answer when it comes. The state is read from this site, never from the
+  other server. The time between two questions grows, and a hidden page does not
+  ask. This is the only page here with a script; its CSP allows that one script
+  by nonce. Without scripts, the page says to reload it.
+- The FEP's `Like`, `Announce` and `Create` intents are not advertised, because
+  the page is the same for all of them.
 
 There is no route claim for it in `catalog.json`: it needs an owner sign-in from
 the composer, so a composer that only reads the catalog cannot mount it.
