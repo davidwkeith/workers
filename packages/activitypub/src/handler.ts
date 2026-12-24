@@ -48,10 +48,12 @@ import {
   type PendingMetric,
 } from "./log.js";
 import {
-  profileSource,
+  applyProfileEdit,
+  type ProfileEdit,
   type ProfileReport,
   type ProfileReportAction,
 } from "./profile.js";
+import type { ActivityPubObject } from "./object.js";
 import { verifyInboxSignature, type InboxRequest } from "./signature.js";
 
 /** A `fetch`-compatible Worker handler. */
@@ -117,6 +119,7 @@ export function forwardedConfig(config: ResolvedConfig): ForwardedConfig {
     keyId: config.iris.keyId,
     sharedInbox: config.sharedInbox,
     userAgent: config.userAgent,
+    ...(config.editableProfile ? { editableProfile: true } : {}),
     ...(config.privateKeyPem ? { privateKeyPem: config.privateKeyPem } : {}),
     ...(config.integrityKey ? { integrityKey: config.integrityKey } : {}),
   };
@@ -198,7 +201,10 @@ async function reportGoneActor(
   if (!response.ok) throw new Error(`gone report: ${response.status}`);
 }
 
-/** The actor document, as served at the actor IRI and sent in an `Update` of it. */
+/**
+ * The actor document of the config: what is served at the actor IRI and sent in
+ * an `Update` of it, but for the owner's edit (see `applyProfileEdit`).
+ */
 function actorDocument(config: ResolvedConfig): Record<string, JsonValue> {
   return buildActorDocument(config.iris, config.actor, config.publicKeyPem, {
     sharedInbox: config.sharedInbox,
@@ -241,31 +247,63 @@ const seenProfiles = new WeakMap<
 /** This isolate's record of the current profile, started when it is new. */
 function seenProfile(
   config: ResolvedConfig,
-  env: ActivityPubEnv,
-  source: string,
+  actor: DurableObjectNamespace<ActivityPubObject>,
 ): SeenProfile {
-  let actors = seenProfiles.get(env.ACTOR);
-  if (!actors) seenProfiles.set(env.ACTOR, (actors = new Map()));
+  let actors = seenProfiles.get(actor);
+  if (!actors) seenProfiles.set(actor, (actors = new Map()));
   let seen = actors.get(config.iris.id);
-  if (seen?.source !== source) {
-    seen = { source, since: Date.now(), reportedAt: 0 };
+  if (seen?.source !== config.profileSource) {
+    seen = {
+      source: config.profileSource,
+      since: Date.now(),
+      reportedAt: 0,
+    };
     actors.set(config.iris.id, seen);
   }
   return seen;
+}
+
+/** The configured profile, as this isolate reports it to the actor's DO. */
+export function currentProfile(
+  config: ResolvedConfig,
+  actor: DurableObjectNamespace<ActivityPubObject>,
+): Omit<ProfileReport, "action"> {
+  const { source, since } = seenProfile(config, actor);
+  return { source, since, document: actorDocument(config) };
+}
+
+/**
+ * The owner's stored profile edit, or null without one. Always read from the
+ * DO: a copy kept here could serve the old profile to a peer that asks for it
+ * because of the `Update`. A failure throws, because the configured profile in
+ * its place would look like a change back.
+ */
+export async function readProfileEdit(
+  config: ResolvedConfig,
+  actor: DurableObjectNamespace<ActivityPubObject>,
+): Promise<ProfileEdit | null> {
+  if (!config.editableProfile) return null;
+  const response = await actor.get(actor.idFromName(config.iris.id)).fetch(
+    new Request(`${config.iris.id}/__client/profile`, {
+      headers: {
+        [INTERNAL_HEADERS.config]: JSON.stringify(forwardedConfig(config)),
+        [INTERNAL_HEADERS.internal]: "1",
+      },
+    }),
+  );
+  if (!response.ok) throw new Error(`profile edit: ${response.status}`);
+  return (await response.json()) as ProfileEdit | null;
 }
 
 /** Hand the current profile to the actor's DO (see `object.ts`, `#onProfileReport`). */
 async function reportProfile(
   config: ResolvedConfig,
   env: ActivityPubEnv,
-  seen: SeenProfile,
   action: ProfileReportAction,
 ): Promise<Response> {
   const report: ProfileReport = {
     action,
-    source: seen.source,
-    since: seen.since,
-    document: actorDocument(config),
+    ...currentProfile(config, env.ACTOR),
   };
   return forwardToDo(config, env, `${config.iris.id}/__profile`, {
     method: "POST",
@@ -292,7 +330,7 @@ async function reportProfileOnce(
   // Recorded before the report so that concurrent requests send only one.
   seen.reportedAt = now;
   try {
-    const response = await reportProfile(config, env, seen, "compare");
+    const response = await reportProfile(config, env, "compare");
     await response.body?.cancel();
     if (!response.ok) throw new Error(`profile report: ${response.status}`);
   } catch {
@@ -387,7 +425,6 @@ export function createActivityPub(
 ): ActivityPubHandler {
   const resolved = resolveConfig(config);
   const iris = resolved.iris;
-  const source = profileSource(config);
 
   const actorPath = pathOf(iris.id);
   const inboxPath = pathOf(iris.inbox);
@@ -414,7 +451,7 @@ export function createActivityPub(
     // A changed profile reaches the package only as a new config, so the first
     // request to each isolate tells the DO what the profile is now. In the
     // background where there is one: no peer waits for it.
-    const seen = seenProfile(resolved, env, source);
+    const seen = seenProfile(resolved, env.ACTOR);
     const report = reportProfileOnce(resolved, env, seen);
     if (typeof ctx?.waitUntil === "function") ctx.waitUntil(report);
     else await report;
@@ -435,7 +472,7 @@ export function createActivityPub(
       return jsonResponse(build(resolved.software, usage), JSON_CONTENT_TYPE);
     }
 
-    // --- Actor document (static, served at the edge) ------------------------
+    // --- Actor document (served at the edge; an editable profile adds a read) --
     if (path === actorPath) {
       if (method !== "GET" && method !== "HEAD") {
         return text(405, "Method Not Allowed");
@@ -443,7 +480,21 @@ export function createActivityPub(
       // Serve AS2 to federation peers; an HTML profile page is out of scope.
       // A strict client may still content-negotiate for the JSON-LD profile
       // variant (§3.2), so the response Content-Type honors `Accept`.
-      const body = JSON.stringify(actorDocument(resolved));
+      let edit: ProfileEdit | null;
+      try {
+        edit = await readProfileEdit(resolved, env.ACTOR);
+      } catch {
+        return new Response("Service Unavailable", {
+          status: 503,
+          headers: {
+            "content-type": "text/plain; charset=utf-8",
+            "retry-after": "60",
+          },
+        });
+      }
+      const body = JSON.stringify(
+        applyProfileEdit(actorDocument(resolved), edit),
+      );
       return new Response(method === "HEAD" ? null : body, {
         status: 200,
         headers: {
@@ -630,7 +681,6 @@ export function createActivityPub(
         return reportProfile(
           resolved,
           env,
-          seen,
           skipDelivery === "1" ? "record" : "send",
         );
       }

@@ -87,7 +87,7 @@ describe("applicationEntity", () => {
 describe("credentialAccountEntity", () => {
   it("emits every required field from a full config", () => {
     const counts = { followers: 2, following: 3, statuses: 5 };
-    expect(credentialAccountEntity(config, counts)).toEqual({
+    expect(credentialAccountEntity(config, { counts })).toEqual({
       id: "1",
       username: "owner",
       acct: "owner",
@@ -113,7 +113,7 @@ describe("credentialAccountEntity", () => {
         privacy: "public",
         sensitive: false,
         language: null,
-        note: "<p>hi</p>",
+        note: "hi",
         fields: [],
         follow_requests_count: 0,
       },
@@ -122,15 +122,47 @@ describe("credentialAccountEntity", () => {
 
   it("applies defaults for a minimal config", () => {
     const entity = credentialAccountEntity(minimal, {
-      followers: 0,
-      following: 0,
-      statuses: 0,
+      counts: { followers: 0, following: 0, statuses: 0 },
     });
     expect(entity.display_name).toBe("owner");
     expect(entity.note).toBe("");
     expect(entity.url).toBe("https://owner.example/users/owner");
     expect(entity.avatar).toBe(TRANSPARENT_PIXEL);
     expect(entity.created_at).toBe("1970-01-01T00:00:00.000Z");
+  });
+});
+
+describe("credentialAccountEntity with a backend profile", () => {
+  it("shows the backend's profile, and gives clients the text to edit", () => {
+    const entity = credentialAccountEntity(config, {
+      counts: { followers: 0, following: 0, statuses: 0 },
+      profile: {
+        displayName: "New name",
+        note: "<p><strong>new</strong></p>",
+        fields: [{ name: "Blog", value: '<a href="https://b.example/">b</a>' }],
+        source: {
+          note: "**new**",
+          fields: [{ name: "Blog", value: "https://b.example/" }],
+        },
+      },
+    });
+    expect(entity).toMatchObject({
+      display_name: "New name",
+      note: "<p><strong>new</strong></p>",
+      fields: [
+        {
+          name: "Blog",
+          value: '<a href="https://b.example/">b</a>',
+          verified_at: null,
+        },
+      ],
+      source: {
+        note: "**new**",
+        fields: [
+          { name: "Blog", value: "https://b.example/", verified_at: null },
+        ],
+      },
+    });
   });
 });
 

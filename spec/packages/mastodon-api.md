@@ -130,6 +130,37 @@ That extension is therefore **opt-in and owner-scoped**, not on by default:
   /api/v1/statuses`, and return a `Relationship` entity. Backed by
   `MastodonBackend.followRequests?`/`.respondToFollowRequest?`.
 
+- **`PATCH /api/v1/accounts/update_credentials`** (the owner edits the
+  profile): has its own opt-in, not `allowWrites`, so a deployment can allow it
+  without posting. The route exists only when the backend has
+  `MastodonBackend.updateProfile?`, and `@dwk/activitypub`'s adapter provides
+  that only with its `editableProfile` option. It MUST require the owner's
+  token (`422` for an app-level one) with `write` or `write:accounts` (`403`).
+  - It changes `display_name`, `note` and `fields_attributes`, from JSON or a
+    form. An absent parameter changes nothing. `fields_attributes` replaces all
+    the fields, so `source.fields` MUST hold the real ones: a client sends back
+    what it was given, and an empty list there would delete the owner's
+    `rel="me"` links on the first save.
+  - `note` is Markdown (see below), and a field value is plain text; a URL
+    becomes a `rel="me"` link when it is published.
+  - `locked`, `bot`, `discoverable`, `source[…]` and other settings are ignored,
+    not refused: clients send the whole screen at once. The answer holds the
+    real values. A picture (`avatar`, `header`) is refused with `422`, because a
+    client sends it alone and would take a `200` as done.
+  - Limits: name 100, note 2000, field label and value 255 characters each, 10
+    fields. A field needs both parts, and a URL with credentials is refused.
+
+## Bio text (`markdown.ts`)
+
+`source.note` is what a client puts in its edit box, so it MUST be text and not
+HTML. It is the owner's Markdown, or `htmlToMarkdown` of a bio that is still
+configured as HTML. `markdownToHtml` renders a small subset: paragraphs, a
+line break for each newline, `**bold**`, `*italic*`, `[text](url)`, web
+addresses, `-` and `1.` lists and backslash escapes. The rest stays as typed.
+HTML in the text is escaped, only http(s) addresses without credentials become
+links, and the output holds only tags and attributes that `sanitize.ts` allows,
+because other servers show it.
+
 ## Entity fields emitted (phase 1)
 
 - **`Application`**: `id` (decimal string of `client_id_issued_at`), `name`,
@@ -142,8 +173,10 @@ That extension is therefore **opt-in and owner-scoped**, not on by default:
   `avatar`/`avatar_static`/`header`/`header_static` (transparent-pixel data
   URI fallback), `followers_count`/`following_count`/`statuses_count`
   (backend counts or zeros), `last_status_at:null`, `emojis:[]`,
-  `fields:[]`, `source{privacy,sensitive,language,note,fields,
-  follow_requests_count}`.
+  `fields` (`[]` without a backend profile), `source{privacy,sensitive,language,
+  note,fields,follow_requests_count}`. A backend `profile` wins over the
+  configured `account` for the name, bio and fields, wherever the owner's
+  account is shown.
 - **`Instance` v1**: `uri`, `title`, `short_description`, `description`,
   `email`, `version` (`"4.2.0 (compatible; dwk-workers/<v>)"`), `urls: {}`
   (**no streaming URL**), `stats`, `thumbnail`, `languages`,

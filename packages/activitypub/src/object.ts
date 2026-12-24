@@ -59,7 +59,13 @@ import {
 import { DEFAULT_USER_AGENT } from "./http.js";
 import {
   PROFILE_UPDATE_DELAY_MS,
+  applyProfileEdit,
   buildProfileUpdate,
+  editedProfileSource,
+  mergeProfileEdit,
+  splitProfileSource,
+  type ProfileEdit,
+  type ProfileEditRequest,
   type ProfileReport,
 } from "./profile.js";
 import { signGetRequest } from "./signature.js";
@@ -171,6 +177,9 @@ const VOTE_SWEEP_MS = 10 * 60_000;
 const ACTOR_PROFILE_DEBOUNCE_MS = 1_000;
 /** Actor documents are optional display metadata; keep their cache well below a DO SQLite cell. */
 const ACTOR_PROFILE_MAX_BODY_BYTES = 128 * 1024;
+/** The answer to an isolate of a previous deploy (see `#isStaleProfile`). */
+const STALE_PROFILE = "A previous version of the site answered. Try again.";
+
 /** How long a remote actor's profile counts are used before a refresh. */
 const ACTOR_COUNTS_TTL_MS = 6 * 60 * 60 * 1000;
 /** Most actors whose counts (three fetches each) one alarm run refreshes. */
@@ -731,7 +740,28 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         return text(404, "not found");
       }
       if (method !== "POST") return text(405, "Method Not Allowed");
-      return this.#onProfileReport(request);
+      return this.#onProfileReport(
+        (await request.json()) as ProfileReport,
+        config,
+      );
+    }
+    // The owner's own changes to the profile, made in a client app: read by the
+    // front door and the client API, written by the client API. Internal only.
+    if (path === `${pathOf(iris.id)}/__client/profile`) {
+      if (
+        request.headers.get(INTERNAL_HEADERS.internal) !== "1" ||
+        !config.editableProfile
+      ) {
+        return text(404, "not found");
+      }
+      if (method === "GET") {
+        return json(200, this.#profileEdit(config) as JsonValue);
+      }
+      if (method !== "POST") return text(405, "Method Not Allowed");
+      return this.#onProfileEdit(
+        (await request.json()) as ProfileEditRequest,
+        config,
+      );
     }
     // Owner-only inbox listing for the `@dwk/mcp` tool contribution
     // (`activitypub_list_inbox`). Distinct from `iris.inbox`, which stays
@@ -2521,24 +2551,23 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
    * Isolates of the previous deploy can still answer, and report the profile
    * they were deployed with. Such a report is out of date, not a change back,
    * so it is ignored (or, for the owner's own request, refused).
+   *
+   * The report names the configured profile. The owner's stored edit goes over
+   * it here, in the one place that has both, so a report never undoes an edit.
    */
-  async #onProfileReport(request: Request): Promise<Response> {
-    const { action, source, since, document } =
-      (await request.json()) as ProfileReport;
+  async #onProfileReport(
+    report: ProfileReport,
+    config: ForwardedConfig,
+  ): Promise<Response> {
+    const { action, since } = report;
+    const edit = this.#profileEdit(config);
+    const source = editedProfileSource(report.source, edit);
+    const document = applyProfileEdit(report.document, edit);
     const sent = this.#kvGet("profileSource");
-    const waiting = this.#sql
-      .exec<{ source: string; since: number }>(
-        `SELECT source, since FROM profile_update`,
-      )
-      .toArray()[0];
-    const current = waiting ?? {
-      source: sent,
-      since: Number(this.#kvGet("profileSince") ?? 0),
-    };
-    if (source !== current.source && since < current.since) {
+    if (this.#isStaleProfile(report, config)) {
       return action === "compare"
         ? new Response(null, { status: 204 })
-        : text(409, "A previous version of the site answered. Try again.");
+        : text(409, STALE_PROFILE);
     }
     if (action === "send") {
       const activity = this.#sendProfileUpdate(
@@ -2574,6 +2603,61 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     );
     await this.#armAlarm();
     return new Response(null, { status: 204 });
+  }
+
+  /**
+   * Whether the reporting isolate is one of a previous deploy: it has another
+   * config than the profile held here, or does not know of the owner's edit,
+   * and it first saw its own before that. The edit itself is not compared:
+   * only this object knows the current one.
+   */
+  #isStaleProfile(
+    { source, since }: Pick<ProfileReport, "source" | "since">,
+    config: ForwardedConfig,
+  ): boolean {
+    const waiting = this.#sql
+      .exec<{ source: string; since: number }>(
+        `SELECT source, since FROM profile_update`,
+      )
+      .toArray()[0];
+    const current = waiting ?? {
+      source: this.#kvGet("profileSource"),
+      since: Number(this.#kvGet("profileSince") ?? 0),
+    };
+    const held = splitProfileSource(current.source);
+    return (
+      (source !== held.config || (held.edited && !config.editableProfile)) &&
+      since < current.since
+    );
+  }
+
+  /** The owner's stored profile edit, while the deployment allows one. */
+  #profileEdit(config: ForwardedConfig): ProfileEdit | null {
+    const raw = config.editableProfile ? this.#kvGet("profileEdit") : null;
+    return raw === null ? null : (JSON.parse(raw) as ProfileEdit);
+  }
+
+  /**
+   * Store what the owner changed in a client app. It then goes the way of any
+   * other profile change: one `Update` to the followers, after the delay, so
+   * several saves in a row send one, and an edit that is undone sends none.
+   */
+  async #onProfileEdit(
+    { change, report }: ProfileEditRequest,
+    config: ForwardedConfig,
+  ): Promise<Response> {
+    if (this.#isStaleProfile(report, config)) return text(409, STALE_PROFILE);
+    // Nothing recorded yet: followers have the profile as it was before this.
+    if (this.#kvGet("profileSource") === null) {
+      this.#recordProfileSent(
+        editedProfileSource(report.source, this.#profileEdit(config)),
+        report.since,
+      );
+    }
+    const edit = mergeProfileEdit(this.#profileEdit(config), change);
+    if (edit) this.#kvPut("profileEdit", JSON.stringify(edit));
+    else this.#sql.exec(`DELETE FROM kv WHERE k = 'profileEdit'`);
+    return this.#onProfileReport({ action: "compare", ...report }, config);
   }
 
   /** Send the waiting profile change, once it is due. */
@@ -2625,7 +2709,8 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
   /** Record the profile followers have, which leaves no change waiting. */
   #recordProfileSent(source: string, since: number): void {
     const known =
-      this.#kvGet("profileSource") === source
+      splitProfileSource(this.#kvGet("profileSource")).config ===
+      splitProfileSource(source).config
         ? Number(this.#kvGet("profileSince") ?? 0)
         : 0;
     this.#kvPut("profileSource", source);

@@ -45,7 +45,8 @@ Implications:
   cannot do DPoP) — scoped, isolated, and mitigated per
   [mastodon-client-api.md](mastodon-client-api.md) Decision 2; no DPoP-bound
   surface accepts them. The exception is **read-only by default**. A deployment
-  MAY opt into an **owner-scoped write** surface (`config.allowWrites`), which
+  MAY opt into an **owner-scoped write** surface (`config.allowWrites`, and
+  separately `editableProfile` of `@dwk/activitypub` for the profile), which
   widens the exception to writes authored by the single owner account under a
   `write`-scoped bearer; the other mitigations (opaque, hashed at rest,
   isolated audience, RFC 7009 revocable) are unchanged. See

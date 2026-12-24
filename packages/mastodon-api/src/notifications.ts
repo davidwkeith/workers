@@ -38,10 +38,7 @@ export async function handleNotifications(
   // synthesized `r_...` id. Fetch it once when any entry on the page calls
   // for it.
   const ownerAccount = page.entries.some(entryNeedsOwnerAccount)
-    ? credentialAccountEntity(
-        ctx.config,
-        (await ctx.config.backend.account()).counts,
-      )
+    ? credentialAccountEntity(ctx.config, await ctx.config.backend.account())
     : undefined;
   const notifications = page.entries
     .map((entry) =>

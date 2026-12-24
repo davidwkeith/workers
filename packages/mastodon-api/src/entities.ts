@@ -12,11 +12,13 @@ import type { MastodonApiConfig } from "./config.js";
 import { OWNER_ACCOUNT_ID } from "./config.js";
 import type { MastodonMarkerRecord } from "./store.js";
 import type {
-  BackendAccountCounts,
+  BackendAccount,
   BackendActorProfile,
   BackendEntry,
+  BackendProfileField,
   BackendRelationship,
 } from "./backend.js";
+import { htmlToMarkdown } from "./markdown.js";
 import { sanitizeStatusHtml } from "./sanitize.js";
 
 /**
@@ -68,23 +70,31 @@ export function applicationEntity(
   };
 }
 
+/** A profile `Field`. This deployment does not check links, so none is verified. */
+function fieldEntity(field: BackendProfileField): Record<string, unknown> {
+  return { name: field.name, value: field.value, verified_at: null };
+}
+
 /**
  * The owner's `CredentialAccount` (`GET /api/v1/accounts/verify_credentials`).
- * Counts come from the phase-2 backend when present, zeros otherwise.
+ * The counts and the published profile come from the backend when present,
+ * zeros and the configured account otherwise. `source` is what a client puts in
+ * its edit screen, so its bio is Markdown and never HTML.
  */
 export function credentialAccountEntity(
   config: MastodonApiConfig,
-  counts: BackendAccountCounts,
+  { counts, profile }: BackendAccount,
 ): Record<string, unknown> {
   const account = config.account;
-  const note = account.note ?? "";
+  const note = profile?.note ?? account.note ?? "";
   const avatar = account.avatar ?? TRANSPARENT_PIXEL;
   const header = account.header ?? TRANSPARENT_PIXEL;
   return {
     id: OWNER_ACCOUNT_ID,
     username: account.username,
     acct: account.username,
-    display_name: account.displayName ?? account.username,
+    display_name:
+      profile?.displayName ?? account.displayName ?? account.username,
     locked: false,
     bot: false,
     discoverable: true,
@@ -101,13 +111,13 @@ export function credentialAccountEntity(
     statuses_count: counts.statuses,
     last_status_at: null,
     emojis: [],
-    fields: [],
+    fields: (profile?.fields ?? []).map(fieldEntity),
     source: {
       privacy: "public",
       sensitive: false,
       language: null,
-      note,
-      fields: [],
+      note: profile?.source.note ?? htmlToMarkdown(note),
+      fields: (profile?.source.fields ?? []).map(fieldEntity),
       follow_requests_count: 0,
     },
   };
@@ -292,11 +302,9 @@ export function remoteAccountEntity(
     statuses_count: profile?.counts?.statuses ?? 0,
     last_status_at: null,
     emojis: [],
-    fields: (profile?.fields ?? []).map((field) => ({
-      name: field.name,
-      value: sanitizeStatusHtml(field.value),
-      verified_at: null,
-    })),
+    fields: (profile?.fields ?? []).map((field) =>
+      fieldEntity({ ...field, value: sanitizeStatusHtml(field.value) }),
+    ),
   };
 }
 

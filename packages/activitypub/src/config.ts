@@ -24,6 +24,7 @@ import { readJsonCapped } from "./discovery.js";
 import { assertIntegrityKey } from "./integrity.js";
 import { DEFAULT_USER_AGENT } from "./http.js";
 import { ActivityPubLogEvent } from "./log.js";
+import { profileSource } from "./profile.js";
 import {
   KEY_GONE,
   keyGone,
@@ -157,6 +158,17 @@ export interface ActivityPubConfig {
    */
   readonly moderators?: readonly string[];
 
+  /**
+   * Let the owner change the display name, the bio and the profile fields from
+   * a Mastodon client app, through `createActivitypubMastodonApi`. Defaults to
+   * `false`. The actor's Durable Object stores the change, and it then wins over
+   * {@link actor} part by part: a part that the owner has not changed still
+   * follows the config. The actor document is then read from the Durable Object
+   * on each request. Set `false` again to go back to the configured profile;
+   * followers are told, and the stored change stays.
+   */
+  readonly editableProfile?: boolean;
+
   /** Members served per `OrderedCollection` page. Defaults to 50. */
   readonly pageSize?: number;
 
@@ -240,6 +252,9 @@ export interface ResolvedConfig {
   readonly privateKeyPem?: string;
   readonly integrityKey?: JsonWebKey;
   readonly publishToken?: string;
+  readonly editableProfile: boolean;
+  /** {@link profileSource} of the config this was resolved from. */
+  readonly profileSource: string;
   readonly pageSize: number;
   readonly deliveryMaxAttempts: number;
   readonly deliveryBaseDelayMs: number;
@@ -304,6 +319,8 @@ export interface ForwardedConfig {
   /** Shared inbox IRI the DO should also accept inbound `POST`s on, if served. */
   readonly sharedInbox?: string;
   readonly manuallyApprovesFollowers: boolean;
+  /** Set while the owner's stored profile edit is in use. */
+  readonly editableProfile?: true;
   /** Whether inbound event RSVPs (`Join`) are held `pending` instead of auto-accepted. */
   readonly manuallyApprovesJoins: boolean;
   /** Origin-verification mode for group-relayed activities (§2.2). */
@@ -661,6 +678,8 @@ export function resolveConfig(config: ActivityPubConfig): ResolvedConfig {
     privateKeyPem: config.privateKeyPem,
     ...(config.integrityKey ? { integrityKey: config.integrityKey } : {}),
     publishToken: config.publishToken,
+    editableProfile: config.editableProfile ?? false,
+    profileSource: profileSource(config),
     pageSize: config.pageSize ?? DEFAULT_PAGE_SIZE,
     deliveryMaxAttempts: config.deliveryMaxAttempts ?? DEFAULT_MAX_ATTEMPTS,
     deliveryBaseDelayMs: config.deliveryBaseDelayMs ?? DEFAULT_BASE_DELAY_MS,

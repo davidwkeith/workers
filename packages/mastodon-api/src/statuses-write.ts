@@ -107,7 +107,7 @@ export async function handleCreateStatus(ctx: RouteContext): Promise<Response> {
   const entry = await ctx.config.backend.publishStatus(input);
   const ownerAccount = credentialAccountEntity(
     ctx.config,
-    (await ctx.config.backend.account()).counts,
+    await ctx.config.backend.account(),
   );
   return Response.json(
     statusEntity(entry, { baseUrl: ctx.config.baseUrl, ownerAccount }),
