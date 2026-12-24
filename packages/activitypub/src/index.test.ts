@@ -2722,8 +2722,8 @@ describe("owner Follow of a moved account", () => {
     deliveryMaxAttempts?: number;
     /** Changes the stored state before the Follow is published. */
     seed?: (sql: SqlStorage, me: string) => void;
-    /** Runs after the pass that reads the old account's document. */
-    afterFirstPass?: (sql: SqlStorage) => void;
+    /** Runs before the alarm reads the old account's document. */
+    beforeAlarm?: (sql: SqlStorage) => void;
     /** Runs while the new account's document is being fetched. */
     duringTargetFetch?: (sql: SqlStorage) => void;
     /** Builds the old account's `movedTo` from this actor's IRI. */
@@ -2735,9 +2735,8 @@ describe("owner Follow of a moved account", () => {
     posts: { url: string; body: Record<string, unknown> }[];
     gets: string[];
     reasons: unknown[];
-    /** The published `Follow`s' ids, in order. */
-    followIds: string[];
     pending: number;
+    queued: { kind: string; actor: string; attempts: number }[];
     me: string;
   }> {
     const username = `bob-${crypto.randomUUID().slice(0, 8)}`;
@@ -2812,7 +2811,6 @@ describe("owner Follow of a moved account", () => {
         // A first request lets the DO create its schema.
         await instance.fetch(new Request(`${iris.id}/__stats`, { headers }));
         opts.seed?.(sql, iris.id);
-        const followIds: string[] = [];
         for (let i = 0; i < (opts.follows ?? 1); i++) {
           const published = await instance.fetch(
             new Request(iris.outbox, {
@@ -2826,12 +2824,17 @@ describe("owner Follow of a moved account", () => {
             }),
           );
           expect(published.status).toBe(201);
-          followIds.push(((await published.json()) as { id: string }).id);
         }
         expect(alarmAt).toBeLessThanOrEqual(Date.now());
-        await runAlarm();
-        opts.afterFirstPass?.(sql);
+        opts.beforeAlarm?.(sql);
         for (let i = 0; i < 6 && alarmAt <= Date.now(); i++) await runAlarm();
+        const queued = sql
+          .exec<{
+            kind: string;
+            actor: string;
+            attempts: number;
+          }>("SELECT kind, actor, attempts FROM pending_accept")
+          .toArray();
         out = {
           following: sql
             .exec<Row>("SELECT actor, state FROM following ORDER BY actor")
@@ -2839,10 +2842,8 @@ describe("owner Follow of a moved account", () => {
           posts,
           gets,
           reasons,
-          followIds,
-          pending: sql
-            .exec<{ n: number }>("SELECT COUNT(*) AS n FROM pending_accept")
-            .one().n,
+          pending: queued.length,
+          queued,
           me: iris.id,
         };
       } finally {
@@ -2964,30 +2965,11 @@ describe("owner Follow of a moved account", () => {
     expect(out.reasons).toEqual(["target_unreachable"]);
   });
 
-  it("holds back only the newest of repeated Follows", async () => {
-    const out = await runFollow({
-      follows: 2,
-      target: { alsoKnownAs: [] },
-    });
-    expectOldFollowOnly(out);
-    expect(out.reasons).toEqual(["alias_missing"]);
-    expect(out.gets.filter((url) => url === NEW)).toHaveLength(1);
-    expect(out.posts[0]?.body.id).toBe(out.followIds[1]);
-  });
-
-  it("keeps the owner's Follow when an inbound Move is queued too", async () => {
-    const out = await runFollow({
-      target: { alsoKnownAs: [] },
-      seed: (sql) =>
-        sql.exec(
-          `INSERT INTO pending_accept (kind, actor, event, json, attempts, next_at)
-             VALUES ('move', ?, ?, '{"follow":{},"undo":{}}', 0, ?)`,
-          NEW,
-          REMOTE,
-          Date.now() + 1,
-        ),
-    });
-    expectOldFollowOnly(out);
+  it("follows the new address once when the owner repeats the Follow", async () => {
+    const { following, posts, pending } = await runFollow({ follows: 2 });
+    expect(following).toEqual([{ actor: NEW, state: "pending" }]);
+    expect(posts.filter((p) => p.body.type === "Follow")).toHaveLength(1);
+    expect(pending).toBe(0);
   });
 
   it("retries an unreachable new address before it gives up", async () => {
@@ -2995,10 +2977,13 @@ describe("owner Follow of a moved account", () => {
     expect(out.following).toEqual([{ actor: REMOTE, state: "pending" }]);
     expect(out.posts).toEqual([]);
     expect(out.reasons).toEqual([]);
-    expect(out.pending).toBe(1);
+    // The `Follow` itself stays queued, so it still reads as one that waits.
+    expect(out.queued).toMatchObject([
+      { kind: "deliver", actor: REMOTE, attempts: 1 },
+    ]);
   });
 
-  it.each(["afterFirstPass", "duringTargetFetch"] as const)(
+  it.each(["beforeAlarm", "duringTargetFetch"] as const)(
     "sends nothing when the owner unfollows first (%s)",
     async (when) => {
       const { following, posts, pending } = await runFollow({
