@@ -4,7 +4,7 @@
  * tested in `@dwk/mastodon-api`.
  */
 import { env, runInDurableObject } from "cloudflare:test";
-import type { MastodonApiEnv, WebPushConfig } from "@dwk/mastodon-api";
+import type { WebPushConfig } from "@dwk/mastodon-api";
 import { decodeSnowflake } from "@dwk/mastodon-api";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
@@ -19,13 +19,13 @@ import {
   INTERNAL_HEADERS,
   resolveConfig,
   type ActivityPubConfig,
-  type ActivityPubEnv,
   type ResolvedConfig,
+  type WebPushEnv,
 } from "./config.js";
 import { createActivityPub, forwardedConfig } from "./handler.js";
 import { createActivitypubMastodonApi } from "./mastodon-api.js";
 
-const testEnv = env as unknown as ActivityPubEnv & MastodonApiEnv;
+const testEnv = env as unknown as WebPushEnv;
 const ctx = {} as ExecutionContext;
 const ALICE = "https://remote.example/users/alice";
 const GROUP = "https://group.example/c/cats";

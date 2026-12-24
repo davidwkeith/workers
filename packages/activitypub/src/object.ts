@@ -91,7 +91,7 @@ import {
   signOwnActivity,
   type IntegritySigner,
 } from "./integrity.js";
-import type { ActivityPubEnv } from "./config.js";
+import type { ActivityPubEnv, WebPushEnv } from "./config.js";
 
 /**
  * The tables whose `next_at` the actor alarm is armed from (`#armAlarm`). Add a
@@ -6559,7 +6559,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
             sender ??= createPushSender({
               webPush: JSON.parse(stored) as WebPushConfig,
               // `createMastodonStore` throws when the binding is missing.
-              env: this.env as { AUTH_DB: D1Database },
+              env: this.env as WebPushEnv,
               fetch,
               userAgent: this.#deliveryUserAgent(),
             });

@@ -37,6 +37,7 @@ import {
   type ActivityPubEnv,
   type ForwardedConfig,
   type ResolvedConfig,
+  type WebPushEnv,
 } from "./config.js";
 import {
   ActivityPubLogEvent,
@@ -72,7 +73,7 @@ function assertBindings(env: ActivityPubEnv, config: ResolvedConfig): void {
       "@dwk/activitypub: missing required Durable Object binding `ACTOR`",
     );
   }
-  if (config.webPush && !env.AUTH_DB) {
+  if (config.webPush && !(env as Partial<WebPushEnv>).AUTH_DB) {
     throw new Error(
       "@dwk/activitypub: `webPush` needs the D1 binding `AUTH_DB`",
     );

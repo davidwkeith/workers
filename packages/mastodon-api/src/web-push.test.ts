@@ -183,7 +183,7 @@ describe("assertWebPushConfig", () => {
       publicOnly,
       { ...privateKey, crv: "P-384" },
       { ...privateKey, d: "short" },
-      {},
+      {} as JsonWebKey,
       undefined as unknown as JsonWebKey,
     ]) {
       expect(() => assertWebPushConfig({ privateKey: bad, contact })).toThrow(

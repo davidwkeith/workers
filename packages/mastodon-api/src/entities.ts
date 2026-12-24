@@ -309,6 +309,25 @@ function usernameFromIri(actorIri: string): string {
   }
 }
 
+/** What an app shows for a remote account: `Alice`, and `alice@host`. */
+export function remoteAccountName(
+  actorIri: string,
+  profile?: BackendActorProfile | null,
+): { username: string; acct: string; displayName: string } {
+  const username = profile?.preferredUsername ?? usernameFromIri(actorIri);
+  let host = actorIri;
+  try {
+    host = new URL(actorIri).hostname;
+  } catch {
+    /* fall through with the raw IRI as a last resort */
+  }
+  return {
+    username,
+    acct: `${username}@${host}`,
+    displayName: profile?.name ?? username,
+  };
+}
+
 /**
  * Best-effort remote `Account`, synthesized purely from the actor IRI — no
  * backend call, no outbound fetch (design doc: "no enumeration"). Embedded
@@ -318,18 +337,12 @@ export function remoteAccountEntity(
   actorIri: string,
   profile?: BackendActorProfile | null,
 ): Record<string, unknown> {
-  const username = profile?.preferredUsername ?? usernameFromIri(actorIri);
-  let host = actorIri;
-  try {
-    host = new URL(actorIri).hostname;
-  } catch {
-    /* fall through with the raw IRI as a last resort */
-  }
+  const { username, acct, displayName } = remoteAccountName(actorIri, profile);
   return {
     id: encodeRemoteAccountId(actorIri),
     username,
-    acct: `${username}@${host}`,
-    display_name: profile?.name ?? username,
+    acct,
+    display_name: displayName,
     locked: profile?.locked ?? false,
     bot: profile?.bot ?? false,
     discoverable: false,

@@ -17,7 +17,11 @@ import {
   type Metrics,
 } from "@dwk/log";
 
-import { assertWebPushConfig, type WebPushConfig } from "@dwk/mastodon-api";
+import {
+  assertWebPushConfig,
+  type MastodonApiEnv,
+  type WebPushConfig,
+} from "@dwk/mastodon-api";
 import { safeFetch, SsrfError } from "@dwk/safe-fetch";
 
 import type { ActorIris, ActorProfile } from "./as2.js";
@@ -51,12 +55,15 @@ export interface ActivityPubEnv {
    * delivery queue.
    */
   readonly ACTOR: DurableObjectNamespace<ActivityPubObject>;
-  /**
-   * The D1 database of `@dwk/mastodon-api`, where the Durable Object finds the
-   * push subscriptions. Required with {@link ActivityPubConfig.webPush}.
-   */
-  readonly AUTH_DB?: D1Database;
 }
+
+/**
+ * The bindings with {@link ActivityPubConfig.webPush}: also `AUTH_DB`, where the
+ * Durable Object finds the push subscriptions. It is not in
+ * {@link ActivityPubEnv}, not even as an optional one: a Worker's `Env` that
+ * extends that type and another package's required `AUTH_DB` would not compile.
+ */
+export type WebPushEnv = ActivityPubEnv & MastodonApiEnv;
 
 /** How group-relayed (`Announce`-unwrapped) activities are origin-verified. */
 export type RelayVerificationMode = "tiered" | "immediate" | "off";
@@ -179,7 +186,8 @@ export interface ActivityPubConfig {
    * Send Web Push to the owner's Mastodon apps, which subscribe through
    * `createActivitypubMastodonApi`: a mention, a like, a boost or a new follower
    * then reaches an app that is closed. The key is a secret binding's value,
-   * parsed. Without this, apps cannot subscribe. A malformed key fails at
+   * parsed. It needs `@dwk/mastodon-api`'s D1 binding `AUTH_DB` in the Worker
+   * that has the Durable Object. Without this, apps cannot subscribe. A malformed key fails at
    * startup.
    */
   readonly webPush?: WebPushConfig;

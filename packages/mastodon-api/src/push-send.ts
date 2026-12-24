@@ -15,7 +15,7 @@ import { safeFetch } from "@dwk/safe-fetch";
 
 import type { BackendActorProfile, NOTIFICATION_TYPES } from "./backend.js";
 import type { MastodonApiEnv } from "./config.js";
-import { remoteAccountEntity } from "./entities.js";
+import { remoteAccountName } from "./entities.js";
 import { htmlToText } from "./markdown.js";
 import { createMastodonStore, type PushSubscriptionRecord } from "./store.js";
 import {
@@ -117,11 +117,8 @@ export function pushMessage(
 ): string {
   const { id, type, actor, profile, post } = notification;
   if (!/^\d+$/.test(id)) throw new Error("not a snowflake id");
-  const account = remoteAccountEntity(actor, profile);
-  const name = htmlToText(String(account["display_name"] ?? "")).replace(
-    /\s+/g,
-    " ",
-  );
+  const { acct, displayName } = remoteAccountName(actor, profile);
+  const name = htmlToText(displayName).replace(/\s+/g, " ");
   const { summary, content } = (
     post && typeof post === "object" ? post : {}
   ) as Record<string, unknown>;
@@ -129,9 +126,7 @@ export function pushMessage(
     access_token: accessToken,
     preferred_locale: "en",
     notification_type: type,
-    title: TITLES[type](
-      truncate(name || String(account["acct"]), MAX_NAME_CHARS),
-    ),
+    title: TITLES[type](truncate(name || acct, MAX_NAME_CHARS)),
     body:
       type === "follow"
         ? excerpt(profile?.summary)
