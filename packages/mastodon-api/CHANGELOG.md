@@ -1,5 +1,18 @@
 # @dwk/mastodon-api
 
+## 1.0.0-beta.7
+
+### Minor Changes
+
+- d287340: Add `GET /api/v2/search` and `GET /api/v1/accounts/search` for the owner, over a new optional `MastodonBackend.search`. Both answered `404`, and Ice Cubes then waits without end. `GET /api/v1/accounts/relationships` now also answers the owner's own id, as Mastodon does.
+
+### Patch Changes
+
+- 1676dfb: Answer the requests behind the Trending, Explore and Metrics views of Ice Cubes, which got a `404`:
+
+  - `GET /api/v1/trends/tags`, `/api/v1/trends/statuses` and `/api/v1/trends/links`, and `GET /api/v1/suggestions` and `/api/v2/suggestions`, answer an empty list. A single-owner server has nothing to rank.
+  - `GET /api/v2/notifications` answers `GroupedNotificationsResults`, with each notification as a group of one. It applies `types[]`, `exclude_types[]` and `account_id`.
+
 ## 1.0.0-beta.6
 
 ### Patch Changes
