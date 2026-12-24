@@ -149,6 +149,31 @@ describe("home", () => {
 });
 
 describe("discovery", () => {
+  it("names the remote-interaction page in webfinger, and asks there for the password", async () => {
+    const jrd = (await (
+      await call(
+        "/.well-known/webfinger?resource=acct:conformance@conformance.test",
+      )
+    ).json()) as { links: { rel: string; template?: string }[] };
+    expect(
+      jrd.links.find((l) => l.rel === "http://ostatus.org/schema/1.0/subscribe")
+        ?.template,
+    ).toBe(`${BASE}/authorize_interaction?uri={uri}`);
+
+    const path = `/authorize_interaction?uri=${encodeURIComponent(`${BASE}/`)}`;
+    const basic = (password: string) => ({
+      headers: { authorization: `Basic ${btoa(`owner:${password}`)}` },
+    });
+    for (const init of [undefined, basic("wrong"), basic("")]) {
+      const refused = await call(path, init);
+      expect(refused.status).toBe(401);
+      expect(refused.headers.get("www-authenticate")).toMatch(/^Basic /);
+    }
+    const page = await call(path, basic("conformance-test-password"));
+    expect(page.status).toBe(200);
+    expect(await page.text()).toContain("This is your own site");
+  });
+
   it("webfinger resolves the test acct: resource", async () => {
     const res = await call(
       "/.well-known/webfinger?resource=acct:conformance@conformance.test",

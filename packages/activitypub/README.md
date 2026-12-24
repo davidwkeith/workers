@@ -138,6 +138,40 @@ To see the rest, read `GET <actor>/following/pending` with the publish token:
 
 The list is never public.
 
+## Follow from another site
+
+On another Mastodon site, a visitor can press Follow and enter their own server.
+That site then opens `https://<server>/authorize_interaction?uri=<profile>`.
+`createRemoteInteraction` is this page. It shows the account, and follows it
+when the owner presses Follow:
+
+```ts
+import {
+  createRemoteInteraction,
+  remoteInteractionLinks,
+  resolveConfig,
+} from "@dwk/activitypub";
+
+// Mount at /authorize_interaction.
+const interaction = createRemoteInteraction({
+  config: resolveConfig(activitypubConfig),
+  actor: env.ACTOR,
+  signingKey: env.TOKEN_SIGNING_KEY,
+  // `true` for the owner; a sign-in page or a redirect to one for all others.
+  authenticateOwner: async (request) =>
+    (await isOwner(request)) || Response.redirect(signInUrl(request), 302),
+});
+
+// Add to the actor's links in @dwk/webfinger, for software that looks there.
+remoteInteractionLinks("https://example.com/authorize_interaction");
+```
+
+`authenticateOwner` runs on every request, before anything is fetched. The
+address in `uri` comes from a stranger, so never answer `true` for a visitor.
+
+The page can only follow accounts. For a post, it says that reply, like and
+boost are not possible there yet.
+
 ## Profile changes
 
 When you change the profile and deploy, the actor's followers are told. The
@@ -313,6 +347,7 @@ Federation events flow through the injected `@dwk/log` `Logger`/`Metrics` seams
 (default no-op): `activitypub.signature.{accepted,rejected}`,
 `activitypub.inbox.{accepted,duplicate}`,
 `activitypub.delivery.{succeeded,failed,blocked}`,
-`activitypub.profile.update`, and `activitypub.publish.rejected`. Per the redaction policy, only reason codes,
+`activitypub.profile.update`, `activitypub.remote_interaction`, and
+`activitypub.publish.rejected`. Per the redaction policy, only reason codes,
 activity types, and sanitized hosts are recorded — never key material, tokens,
 or bodies.

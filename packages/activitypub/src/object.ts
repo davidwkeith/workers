@@ -1842,6 +1842,19 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       );
     }
 
+    // No `await` between this check and the insert below, so two requests that
+    // arrive together cannot both pass it.
+    if (
+      input.type === "Follow" &&
+      request.headers.get(INTERNAL_HEADERS.followOnce) === "1"
+    ) {
+      const target = objectId(input.object as JsonValue);
+      const now = target === undefined ? null : this.#relationship(target);
+      if (now && (now.following || now.requested || now.blocking)) {
+        return json(200, now);
+      }
+    }
+
     const activity = this.#asOutboxActivity(input, config.iris);
     const id = activity.id as string;
     const skipDelivery =
@@ -4325,37 +4338,40 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
    */
   #clientRelationships(request: Request): Response {
     let queued: Set<string> | undefined;
+    const queuedFollows = () => (queued ??= this.#queuedFollows());
     const items = new URL(request.url).searchParams
       .getAll("actor")
-      .map((actor) => {
-        const row = this.#sql
-          .exec<{
-            follow_state: string | null;
-            delivery: string | null;
-            follower: number;
-            accepted_at: number | null;
-          }>(
-            `SELECT (SELECT state FROM following WHERE actor = ?1) AS follow_state,
-                    (SELECT delivery FROM following WHERE actor = ?1) AS delivery,
-                    (SELECT COUNT(*) FROM followers WHERE actor = ?1) AS follower,
-                    (SELECT accepted_at FROM followers WHERE actor = ?1) AS accepted_at`,
-            actor,
-          )
-          .one();
-        return {
-          actor,
-          following: row.follow_state === "accepted",
-          // A follow whose delivery was given up (#646) waits for nobody.
-          requested:
-            row.follow_state === "pending" &&
-            (row.delivery !== "undelivered" ||
-              (queued ??= this.#queuedFollows()).has(actor)),
-          followedBy: row.follower > 0 && row.accepted_at !== null,
-          requestedBy: row.follower > 0 && row.accepted_at === null,
-          blocking: this.#isBlocked(actor),
-        };
-      });
+      .map((actor) => this.#relationship(actor, queuedFollows));
     return json(200, { items });
+  }
+
+  /** The owner's follow and block state for one actor. */
+  #relationship(actor: string, queuedFollows = () => this.#queuedFollows()) {
+    const row = this.#sql
+      .exec<{
+        follow_state: string | null;
+        delivery: string | null;
+        follower: number;
+        accepted_at: number | null;
+      }>(
+        `SELECT (SELECT state FROM following WHERE actor = ?1) AS follow_state,
+                (SELECT delivery FROM following WHERE actor = ?1) AS delivery,
+                (SELECT COUNT(*) FROM followers WHERE actor = ?1) AS follower,
+                (SELECT accepted_at FROM followers WHERE actor = ?1) AS accepted_at`,
+        actor,
+      )
+      .one();
+    return {
+      actor,
+      following: row.follow_state === "accepted",
+      // A follow whose delivery was given up (#646) waits for nobody.
+      requested:
+        row.follow_state === "pending" &&
+        (row.delivery !== "undelivered" || queuedFollows().has(actor)),
+      followedBy: row.follower > 0 && row.accepted_at !== null,
+      requestedBy: row.follower > 0 && row.accepted_at === null,
+      blocking: this.#isBlocked(actor),
+    };
   }
 
   // -- dedup -----------------------------------------------------------------
