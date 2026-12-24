@@ -180,7 +180,9 @@ node scripts/conformance/run-suite.mjs activitypub \
 `scripts/conformance/fedify-peer.mjs` can also be run standalone (see its own
 usage comment) for
 `--case webfinger,follow,activities,page,announce-unwrap,fanout,rsvp`;
-`rsvp` is reported `skipped`, not silently dropped, without `--event`, and
+`rsvp` is reported `skipped`, not silently dropped, without `--event` (an
+event of the target that accepts replies automatically; the workflow gives the
+test event of `conformance.dwk.io`), and
 `fanout` + `announce-unwrap` (the FEP-1b12 group-relay lifecycle: the target
 follows the peer's `Group`, receives the `Accept`, then accepts the group's
 `Announce(Create(Page))`) are likewise `skipped` without the owner publish
