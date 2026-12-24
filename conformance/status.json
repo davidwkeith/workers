@@ -537,7 +537,13 @@
     },
     "@dwk/mf2": {
       "standard": "Microformats2",
-      "suites": {},
+      "suites": {
+        "microformats-tests": {
+          "status": "passing",
+          "report": "https://github.com/davidwkeith/workers/actions/runs/51653746305",
+          "lastRun": "2026-12-24T19:36:59Z"
+        }
+      },
       "integration": {
         "status": "not-applicable",
         "cases": []

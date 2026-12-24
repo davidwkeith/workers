@@ -33,6 +33,23 @@ global.
   response-post URLs `u-in-reply-to`, `u-like-of`, `u-repost-of`,
   `u-bookmark-of` — together covering all five received-interaction kinds
   (reply / like / repost / bookmark / mention).
+- An element can have several property classes (`p-name u-url`), and each one
+  counts. Text inside a nested property is also part of the outer one, apart from
+  `script`, `style` and `template`. `p-summary` is the content only of an entry
+  that has no content.
+- **A nested microformat keeps its own properties.** An `h-cite` reply context, or
+  any other nested root, MUST NOT set the name, URL, content or author of the entry
+  around it. The entry gets the URL of the nested root for a `u-*` property, and
+  its name for a `p-*` one. If the root has no `u-url`, the entry gets the link of
+  the element itself (`<a class="u-in-reply-to h-cite" href>`): that is the one
+  implied property. The roots are a fixed list, because utility classes such as
+  `h-full` look the same.
+- **Author:** the first `p-author`. Without one, the first `h-card` with no property
+  class that is outside `e-content`. A tagged or mentioned person is never the
+  author.
+- **Omitted end tags:** `HTMLRewriter` does not add them, so the extractor closes
+  `p`, `li`, `dt`, `dd`, `td`, `th` and `tr` where
+  [HTML allows it](https://html.spec.whatwg.org/multipage/syntax.html#optional-tags).
 - `e-content` is captured **both** as plain text and as its inner HTML
   (reconstructed from the stream, entities preserved as written, capped so an
   attacker-sized page cannot balloon memory). The HTML is **unsanitized** —
@@ -87,7 +104,7 @@ global.
 
 ## Non-requirements
 
-- A full microformats2 parser (implied properties, `value-class`, `e-*`
+- A full microformats2 parser (implied properties apart from the one above, `value-class`, `e-*`
   vocabularies beyond `e-content`, rel parsing). The runtime budget rules a
   full engine out of the Worker bundle; consumers needing full fidelity parse
   off-worker.
@@ -98,5 +115,8 @@ global.
 ## Testing
 
 Colocated tests under the Workers pool (`HTMLRewriter` is a workerd global; no
-bindings). `@dwk/microsub`'s pre-extraction `hfeed` tests were ported here
+bindings). `src/microformats-suite.test.ts` has the h-entry part of the
+[microformats test suite](https://github.com/microformats/tests), and pins each
+result that differs from it because of a non-requirement above.
+`@dwk/microsub`'s pre-extraction `hfeed` tests were ported here
 verbatim and must keep passing, alongside microsub's own unchanged suite.

@@ -124,4 +124,135 @@ describe("parseHEntries", () => {
     expect(second?.content?.text).toBe("other entry");
     expect(second?.content?.html).toBe("other entry");
   });
+
+  it("reads every property class of an element", async () => {
+    const html = `
+      <div class="h-entry">
+        <a class="p-name u-url" href="/note/1">A note</a>
+        <img class="u-photo u-featured" src="/pic.jpg">
+      </div>`;
+    const [entry] = await parseHEntries(html, "https://x.example/");
+    expect(entry?.name).toBe("A note");
+    expect(entry?.url).toBe("https://x.example/note/1");
+    expect(entry?.photo).toEqual(["https://x.example/pic.jpg"]);
+  });
+
+  it("keeps the properties of a reply context out of the entry", async () => {
+    const html = `
+      <div class="h-entry">
+        <div class="u-in-reply-to h-cite">
+          <a class="p-author h-card" href="https://other.example/">Other</a>
+          <a class="p-name u-url" href="https://other.example/post">Their post</a>
+          <blockquote class="e-content">Their words</blockquote>
+        </div>
+        <p class="e-content">My reply</p>
+        <a class="u-url" href="/reply/1">permalink</a>
+      </div>`;
+    const [entry, ...rest] = await parseHEntries(html, "https://x.example/");
+    expect(rest).toEqual([]);
+    expect(entry?.["in-reply-to"]).toBe("https://other.example/post");
+    expect(entry?.url).toBe("https://x.example/reply/1");
+    expect(entry?.content?.text).toBe("My reply");
+    expect(entry?.name).toBeUndefined();
+    expect(entry?.author).toBeUndefined();
+  });
+
+  it("does not take a tagged person for the author", async () => {
+    const html = `
+      <div class="h-entry">
+        <p class="e-content">With
+          <span class="u-category h-card"><a class="p-name u-url"
+            href="https://friend.example/">Friend</a></span></p>
+        <div class="p-author h-card"><span class="p-name">Me</span></div>
+      </div>`;
+    const [entry] = await parseHEntries(html, "https://x.example/");
+    expect(entry?.author?.name).toBe("Me");
+    expect(entry?.category).toEqual(["https://friend.example/"]);
+    expect(entry?.content?.text).toMatch(/^With\s+Friend$/);
+  });
+
+  it("credits the p-author, not a person that the content mentions", async () => {
+    const mention = `<div class="e-content">Hi <span class="h-card">
+      <a class="p-name u-url" href="https://bob.example/">Bob</a></span></div>`;
+    const bare = `<span class="h-card"><b class="p-name">Bare</b></span>`;
+    const author = `<div class="p-author h-card"><b class="p-name">Me</b></div>`;
+    const names = async (body: string) =>
+      (
+        await parseHEntries(
+          `<div class="h-entry">${body}</div>`,
+          "https://x.example/",
+        )
+      ).map((entry) => entry.author?.name);
+    expect(await names(mention + author)).toEqual(["Me"]);
+    expect(await names(mention)).toEqual([undefined]);
+    expect(await names(mention + bare)).toEqual(["Bare"]);
+    expect(await names(bare + author)).toEqual(["Me"]);
+    expect(await names(author + author.replace("Me", "Two"))).toEqual(["Me"]);
+  });
+
+  it("takes the URL of a cited post from its own link", async () => {
+    for (const property of ["in-reply-to", "like-of"] as const) {
+      const cite = (extra: string, content: string) =>
+        parseHEntries(
+          `<div class="h-entry"><a class="u-${property} h-cite${extra}"
+            href="https://o.example/1?a=1&amp;b=2">${content}</a></div>`,
+          "https://x.example/",
+        );
+      for (const extra of ["", " u-url"]) {
+        const [entry] = await cite(extra, "Orig");
+        expect(entry?.[property]).toBe("https://o.example/1?a=1&b=2");
+        expect(entry?.name).toBeUndefined();
+      }
+      // A `u-url` of its own is more exact than the link.
+      const [own] = await cite(
+        "",
+        `<data class="u-url" value="">https://o.example/2</data>`,
+      );
+      expect(own?.[property]).toBe("https://o.example/2");
+    }
+  });
+
+  it("does not take a utility class such as h-full for a root", async () => {
+    const html = `
+      <div class="h-entry"><div class="h-auto">
+        <p class="p-name h-6">T</p>
+        <a class="u-url h-auto" href="/p">link</a>
+        <div class="e-content h-full">Hello</div>
+      </div></div>`;
+    const [entry] = await parseHEntries(html, "https://x.example/");
+    expect(entry?.name).toBe("T");
+    expect(entry?.url).toBe("https://x.example/p");
+    expect(entry?.content?.text).toBe("Hello");
+  });
+
+  it("closes an element whose end tag is omitted", async () => {
+    const html = `
+      <div class="h-entry">
+        <p class="p-name">T
+        <div class="e-content"><p>One<p>Two
+          <ul><li>a<ul><li>b<li>c</ul>d<li>e</ul></div>
+        <ul><li class="p-category">x<li class="p-category">y</ul>
+        <dl><dt>When<dd class="dt-published">2026-01-02<dt>Other<dd>z</dl>
+        <table><tr><td class="p-category">z<td>no<tr><td>no</table>
+      </div>`;
+    const [entry] = await parseHEntries(html, "https://x.example/");
+    expect(entry?.name).toBe("T");
+    expect(entry?.category).toEqual(["x", "y", "z"]);
+    expect(entry?.published).toBe("2026-01-02");
+    expect(entry?.content?.html?.replace(/\s+/g, "")).toBe(
+      "<p>One</p><p>Two</p>" +
+        "<ul><li>a<ul><li>b</li><li>c</li></ul>d</li><li>e</li></ul>",
+    );
+  });
+
+  it("uses p-summary as content only when there is no content", async () => {
+    const html = `
+      <div class="h-entry">
+        <div class="e-content"><p class="p-summary">Short.</p> Long.</div>
+      </div>
+      <div class="h-entry"><p class="p-summary">Only this.</p></div>`;
+    const [both, summary] = await parseHEntries(html, "https://x.example/");
+    expect(both?.content?.text).toBe("Short. Long.");
+    expect(summary?.content).toEqual({ text: "Only this." });
+  });
 });
