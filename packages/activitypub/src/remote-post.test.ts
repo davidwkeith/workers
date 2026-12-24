@@ -13,6 +13,10 @@ describe("toPost", () => {
     expect(post({ cc: [PUBLIC] })?.widest).toBe("unlisted");
     expect(post({ to: [`${BOB}/followers`] })?.widest).toBe("direct");
     expect(post()?.widest).toBe("direct");
+    expect(post({ to: ["as:Public"], audience: "Public" })).toEqual(
+      post({ to: PUBLIC }),
+    );
+    expect(post({ cc: "Public" })?.widest).toBe("unlisted");
   });
 
   it("takes the first author on the post's own server", () => {
@@ -32,11 +36,14 @@ describe("toPost", () => {
       post({
         type: ["Question"],
         audience: group,
-        sensitive: true,
         summary: "Food",
       }),
     ).toMatchObject({ audience: group, isPoll: true, warning: "Food" });
-    expect(post({ summary: "In short" })?.warning).toBeUndefined();
+    expect(post({ summary: "Food" })?.warning).toBe("Food");
+    expect(post({ summary: "" })?.warning).toBeUndefined();
+    const article = { type: "Article", summary: "In short" };
+    expect(post(article)?.warning).toBeUndefined();
+    expect(post({ ...article, sensitive: true })?.warning).toBe("In short");
   });
 
   it("is not for an activity, a list or a deleted post", () => {

@@ -638,8 +638,9 @@ when the home server's WebFinger answer has no template.
   it returns is sent as it is. The package ships no sign-in.
 - **A `GET` MUST NOT change anything.** It shows the account or the post. Each
   action needs the form, whose token is an HMAC over this actor, the target and
-  an expiry (15 minutes). For a post, the target is all that the page read about
-  it, so the submit asks the other server nothing. A form that `Sec-Fetch-Site` or `Origin` shows to come
+  an expiry (15 minutes, or 1 hour for a post, whose form holds a text). For a
+  post, the target is all that the page read about it, so the submit asks the
+  other server nothing. A form that `Sec-Fetch-Site` or `Origin` shows to come
   from another site is refused. The page cannot be framed.
 - **Fetches** go through `@dwk/safe-fetch`, `https:` only, signed as this actor.
   Only an AS2 media type is read, and an object counts only when the document
@@ -658,7 +659,8 @@ when the home server's WebFinger answer has no template.
   - **Reply:** plain text, 500 characters at most, published as from the Mastodon
     client API. The owner chooses who can see it, but it MUST NOT be for more
     people than the post: for a post that is not public or unlisted, only the
-    people it mentions. A content warning of the post goes to the reply too. The
+    people it mentions. A reply that is not sent comes back with its text. A
+    content warning of the post goes to the reply too. The
     same text from one form is published once.
   - There is no form for a post by an account that the owner blocks, and a
     submit checks the block again. A poll cannot be voted in.

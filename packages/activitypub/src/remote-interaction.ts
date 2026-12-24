@@ -99,8 +99,6 @@ export function remoteInteractionLinks(
   ];
 }
 
-/** Long enough to read the page and decide; short enough to bound a leak. */
-const FORM_TTL_SECONDS = 900;
 const MAX_NAME_LENGTH = 100;
 /** As in Mastodon, and as for a post from an app. */
 const MAX_REPLY_LENGTH = 500;
@@ -435,7 +433,7 @@ ${signed}
       return page(
         403,
         "This page expired",
-        "<p>Nothing was sent. Start again from the other site.</p>",
+        `<p>Nothing was sent. Start again from the other site.</p>${isCrossSite(request, url) ? "" : unsentText(form)}`,
       );
     }
     if (post !== null) {
@@ -466,7 +464,7 @@ ${signed}
       return page(
         500,
         "Something went wrong",
-        "<p>Nothing was sent. Go back and try again.</p>",
+        `<p>Nothing was sent. Go back and try again.</p>${unsentText(form)}`,
       );
     };
     const state = (await relationships([facts.author]))?.[0];
@@ -586,6 +584,15 @@ const POST_ACTIONS: Readonly<
   unboost: ["reblog", false],
 };
 
+/** The reply in a form that cannot be sent, for the owner to copy. */
+function unsentText(form: URLSearchParams): string {
+  const text = form.get("text");
+  return form.get("action") === "reply" && text
+    ? `\n<p><label for="text">Your reply</label><br>
+<textarea id="text" rows="6" cols="40" readonly>${escapeHtml(text)}</textarea></p>`
+    : "";
+}
+
 /** A reply is never for more people than the post that it answers. */
 function replyAudiences({ widest }: PostFacts) {
   return REPLY_AUDIENCES.slice(
@@ -701,10 +708,14 @@ function isCrossSite(request: Request, url: URL): boolean {
   return !URL.canParse(origin) || new URL(origin).host !== url.host;
 }
 
-/** Kept apart, so that the token of one form never fits the other. */
+/**
+ * The name keeps the forms apart, so that the token of one never fits the other.
+ * The time is long enough to decide, or to write a reply; short enough to bound
+ * a leak. A repeat of a reply is known for one hour, so not longer than that.
+ */
 const FORMS = {
-  follow: "dwk-remote-follow:v1",
-  post: "dwk-remote-post:v1",
+  follow: { name: "dwk-remote-follow:v1", seconds: 900 },
+  post: { name: "dwk-remote-post:v1", seconds: 3600 },
 } as const;
 
 async function formMac(
@@ -726,7 +737,7 @@ async function formMac(
     "HMAC",
     hmac,
     // JSON keeps the fields apart whatever they contain.
-    encoder.encode(JSON.stringify([FORMS[form], me, subject, expires])),
+    encoder.encode(JSON.stringify([FORMS[form].name, me, subject, expires])),
   );
   return [...new Uint8Array(mac)]
     .map((byte) => byte.toString(16).padStart(2, "0"))
@@ -739,7 +750,7 @@ async function signForm(
   me: string,
   subject: string,
 ): Promise<string> {
-  const expires = String(Math.floor(Date.now() / 1000) + FORM_TTL_SECONDS);
+  const expires = String(Math.floor(Date.now() / 1000) + FORMS[form].seconds);
   return `${expires}.${await formMac(form, key, me, subject, expires)}`;
 }
 

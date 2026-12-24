@@ -759,6 +759,40 @@ describe("a post from another site", () => {
     expect(await page.outbox()).toEqual([]);
   });
 
+  it("shows the text of a reply that comes too late, to copy it", async () => {
+    const page = makePage();
+    const form = await page.postForm();
+    const text = "Yes <b>& no";
+    const now = Date.now();
+    vi.spyOn(Date, "now").mockReturnValue(now + 59 * 60_000);
+    expect((await act(page, { ...form, ...reply })).status).toBe(200);
+    vi.spyOn(Date, "now").mockReturnValue(now + 61 * 60_000);
+    const late = await act(page, { ...form, ...reply, text });
+    expect(late.status).toBe(403);
+    const html = await late.text();
+    expect(html).toContain(" readonly>Yes &lt;b&gt;&amp; no</textarea>");
+    expect(html).not.toContain("<form");
+
+    // Not for another site, which could put words there.
+    const forged = await page.post(
+      { ...reply, text },
+      { "sec-fetch-site": "cross-site" },
+    );
+    expect(await forged.text()).not.toContain("<textarea");
+    expect(await page.outbox()).toHaveLength(1);
+  });
+
+  it("shows the text of a reply when something goes wrong", async () => {
+    const page = makePage();
+    const form = await page.postForm();
+    await page.sql((db) => db.exec(`DROP TABLE client_post`));
+    const response = await act(page, { ...form, ...reply });
+    expect(response.status).toBe(500);
+    expect(await response.text()).toContain(
+      " readonly>@bob@friend.example Yes!",
+    );
+  });
+
   it("counts a line break of the form as one character", async () => {
     const page = makePage();
     const response = await act(page, {

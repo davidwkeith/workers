@@ -27,6 +27,9 @@ const POST_TYPES: ReadonlySet<unknown> = new Set([
   "Video",
 ]);
 
+/** Types whose `summary` is a content warning, with or without `sensitive`. */
+const SHORT_TYPES: ReadonlySet<unknown> = new Set(["Note", "Question"]);
+
 const MAX_TEXT_LENGTH = 500;
 
 /** A post, by its own server. */
@@ -56,12 +59,19 @@ export function toPost(doc: ObjectDocument): PostDocument | null {
     // A server can speak only for its own accounts.
     .find((id) => id !== undefined && sameOrigin(id, doc.id));
   if (!author) return null;
-  const record = doc as Record<string, JsonValue>;
+  const record = {
+    ...doc,
+    to: fullIris(doc.to),
+    cc: fullIris(doc.cc),
+    audience: fullIris(doc.audience),
+  } as Record<string, JsonValue>;
   const to = addressees({ to: record.to ?? null });
   const { audience } = classifyActivity({ type: "Create", object: record });
-  // On an `Article` without the mark, `summary` is only a summary.
+  // On an `Article`, say, `summary` is only a summary when it is not marked.
+  const isWarning =
+    doc.sensitive === true || types.some((type) => SHORT_TYPES.has(type));
   const warning =
-    doc.sensitive === true && typeof doc.summary === "string"
+    isWarning && typeof doc.summary === "string"
       ? htmlToLines(doc.summary).join(" ")
       : "";
   return {
@@ -81,6 +91,15 @@ export function toPost(doc: ObjectDocument): PostDocument | null {
     ),
     isPoll: types.includes("Question"),
   };
+}
+
+/** An addressing field, with the short names of the Public collection expanded. */
+function fullIris(value: unknown): unknown[] {
+  return (Array.isArray(value) ? value : [value])
+    .filter((entry) => entry !== undefined)
+    .map((entry: unknown) =>
+      entry === "as:Public" || entry === "Public" ? PUBLIC_AUDIENCE : entry,
+    );
 }
 
 const ENTITIES: Readonly<Record<string, string>> = {
