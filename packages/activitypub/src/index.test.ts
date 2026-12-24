@@ -1,5 +1,5 @@
 import { env, runInDurableObject } from "cloudflare:test";
-import { beforeAll, describe, expect, it, vi } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   createActivityPub,
@@ -9,6 +9,7 @@ import {
 import { INTERNAL_HEADERS, type ForwardedConfig } from "./config.js";
 import { deriveIris } from "./config.js";
 import { ActivityPubLogEvent } from "./log.js";
+import { clearActorAlarms } from "../test/actor-alarms.js";
 
 /**
  * End-to-end tests over the real ActivityPub front door + per-actor Durable
@@ -2493,6 +2494,8 @@ describe("FEP-8b32 integrity proofs", () => {
 describe("inbound Move", () => {
   const NEW = "https://new.example/users/alice";
 
+  beforeEach(clearActorAlarms);
+
   /** Drive Move(s) into a fresh actor that follows REMOTE (when `follows`). */
   async function runMove(opts: {
     follows?: boolean;
@@ -2689,6 +2692,9 @@ describe("inbound Move", () => {
 describe("owner Follow of a moved account", () => {
   const NEW = "https://new.example/users/alice";
   const THIRD = "https://third.example/users/alice";
+
+  // These tests compare the full list of requests.
+  beforeEach(clearActorAlarms);
 
   function mastodonActor(id: string, extra: Record<string, unknown> = {}) {
     const origin = new URL(id).origin;
