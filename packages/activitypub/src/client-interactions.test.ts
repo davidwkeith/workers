@@ -122,6 +122,26 @@ describe("like", () => {
     expect(await owner.deliverAll()).toEqual([]);
   });
 
+  it("answers the id that the app asked about, also for an edited post", async () => {
+    const owner = await makeReader();
+    const [row] = await owner.sql<{ json: string }>(`SELECT json FROM inbox`);
+    await owner.sql(
+      `INSERT INTO inbox (id, json, received_at, object_type)
+         VALUES ('edit', json_set(?, '$.type', 'Update'), 1790000000001, 'Note')`,
+      row!.json,
+    );
+    expect(await owner.like()).toMatchObject({ id: owner.post.status });
+    const { entries } = await owner.backend.timeline({ limit: 20 });
+    expect(entries).toHaveLength(2);
+    for (const entry of entries) {
+      expect(await owner.unlike(entry.id)).toMatchObject({ id: entry.id });
+      expect(await owner.like(entry.id)).toMatchObject({
+        id: entry.id,
+        viewer: { favourited: true },
+      });
+    }
+  });
+
   it("answers null for a post that is not held", async () => {
     const owner = await makeReader();
     expect(await owner.like("12345678")).toBeNull();
@@ -290,6 +310,28 @@ describe("boost", () => {
     expect(await page.text()).not.toContain(id as string);
     const [sent] = await owner.deliverAll();
     expect(sent!.activity.to).toEqual([owner.config.iris.followers]);
+  });
+
+  it("goes away when the author deletes the post, and only then", async () => {
+    const owner = await makeReader();
+    await owner.boost();
+    await owner.like();
+    await owner.deliverAll();
+    const left = () =>
+      owner.sql<{ kind: string }>(`SELECT kind FROM client_interaction`);
+    const receiveDelete = (actor: string) =>
+      owner.receive({
+        id: `${actor}/${crypto.randomUUID()}`,
+        type: "Delete",
+        actor,
+        object: { id: owner.post.iri, type: "Tombstone" },
+      });
+    await receiveDelete(FOLLOWER);
+    expect(await left()).toHaveLength(2);
+    expect(await owner.outbox()).toHaveLength(1);
+    await receiveDelete(ALICE);
+    expect(await left()).toEqual([]);
+    expect(await owner.outbox()).toEqual([]);
   });
 
   it("goes away with the owner's own post", async () => {
