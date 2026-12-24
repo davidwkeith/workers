@@ -336,6 +336,9 @@ export class SolidPodObject extends DurableObject<SolidPodEnv> {
       if (error instanceof LengthRequiredError) {
         return text(411, "Length Required");
       }
+      if (error instanceof MalformedBodyError) {
+        return text(400, "The body is not valid RDF of its Content-Type");
+      }
       // A `jti` collision surfaces from inside the write transaction (the row
       // and the write commit or roll back together — see `#consumeJti`).
       if (error instanceof DpopReplayError) {
@@ -1521,9 +1524,14 @@ export class SolidPodObject extends DurableObject<SolidPodEnv> {
     }
 
     const bodyText = new TextDecoder().decode(inlineBytes);
-    const quads = await parseRdf(bodyText, contentType, {
-      baseIRI: toIri(origin, path),
-    });
+    let quads: Quad[];
+    try {
+      quads = await parseRdf(bodyText, contentType, {
+        baseIRI: toIri(origin, path),
+      });
+    } catch (cause) {
+      throw new MalformedBodyError("Malformed RDF body", { cause });
+    }
     const stored = quads.map(quadToStored);
     // A container's `ldp:contains` listing is server-managed; clients never
     // send it, so a PUT that replaced all quads would orphan every child. Rather
@@ -1884,6 +1892,9 @@ function webdavPreconditions(
 
 /** Thrown by `#writeBody` when an unsized body is too large to buffer or stream (→ 411). */
 class LengthRequiredError extends Error {}
+
+/** Thrown by `#writeBody` when an RDF body does not parse (→ 400). */
+class MalformedBodyError extends Error {}
 
 /**
  * Thrown from a write's replay guard when its DPoP `jti` was already seen. It

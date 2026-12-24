@@ -38,7 +38,9 @@ import type { ConformanceEnv } from "./config.js";
 import { configsFor, REMOTE_INTERACTION_PATH, USERNAME } from "./config.js";
 import { createTestEvent, TEST_EVENT_PATH } from "./event.js";
 import { createHome } from "./home.js";
+import { createInbox, INBOX_PATH } from "./inbox.js";
 import { createPostPermalinks } from "./posts.js";
+import { createStorageTokens, STORAGE_TOKENS_PATH } from "./storage-tokens.js";
 import { createWebmentionSendTrigger } from "./webmention-send.js";
 
 export type Handler = (
@@ -176,6 +178,18 @@ export function buildMounts(env: ConformanceEnv): readonly Mount[] {
       name: "@dwk/remotestorage",
       matches: (u) => u.pathname.startsWith("/storage/"),
       handler: createRemoteStorage(c.remotestorage),
+    },
+    {
+      // Owner-gated tokens for the remoteStorage suite (storage-tokens.ts).
+      name: "@dwk/remotestorage (suite tokens)",
+      matches: (u) => u.pathname === STORAGE_TOKENS_PATH,
+      handler: createStorageTokens(env),
+    },
+    {
+      // Its own pod, open to everybody (inbox.ts).
+      name: "@dwk/ldn",
+      matches: (u) => u.pathname.startsWith(INBOX_PATH),
+      handler: createInbox(env),
     },
     {
       name: "@dwk/solid-pod",

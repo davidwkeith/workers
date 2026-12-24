@@ -420,6 +420,40 @@ describe("IndieWeb endpoints", () => {
     expect(body.delivered).toBe(false);
   });
 
+  const subscribe = (topic: string): Promise<Response> =>
+    call("/websub", {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        "hub.mode": "subscribe",
+        "hub.topic": topic,
+        "hub.callback": "https://subscriber.example/cb",
+      }).toString(),
+    });
+
+  it("websub accepts the home page and the websub.rocks hub tests as topics", async () => {
+    for (const topic of [
+      `${BASE}/`,
+      BASE,
+      "https://websub.rocks/hub/100/pub/Xa3_9k2LmQ",
+    ]) {
+      expect((await subscribe(topic)).status, topic).toBe(202);
+    }
+  });
+
+  it("websub rejects a topic that only looks like one of websub.rocks", async () => {
+    for (const topic of [
+      "http://websub.rocks/hub/100/pub/abc",
+      "https://websub.rocks.evil.example/hub/100/pub/abc",
+      "https://evil.example/https://websub.rocks/hub/100/pub/abc",
+      "https://websub.rocks/hub/100/pub/abc?next=https://evil.example",
+      "https://websub.rocks/hub/100/pub/../../../blog",
+      "https://websub.rocks/blog/100/abc",
+    ]) {
+      expect((await subscribe(topic)).status, topic).toBe(400);
+    }
+  });
+
   it("websub rejects a subscription for a foreign topic", async () => {
     const res = await call("/websub", {
       method: "POST",
@@ -569,6 +603,93 @@ describe("storage and identity endpoints", () => {
     expect(res.status).toBe(401);
   });
 
+  describe("tokens for the remoteStorage suite", () => {
+    const mint = (init: RequestInit = {}): Promise<Response> =>
+      call("/storage-tokens", {
+        method: "POST",
+        headers: { authorization: "Bearer conformance-test-admin-token" },
+        ...init,
+      });
+    const settings = async (): Promise<Record<string, string>> => {
+      const res = await mint();
+      expect(res.status).toBe(200);
+      expect(res.headers.get("cache-control")).toBe("no-store");
+      return (await res.json()) as Record<string, string>;
+    };
+    const status = async (
+      method: string,
+      path: string,
+      token = "",
+    ): Promise<number> => {
+      const res = await call(path, {
+        method,
+        headers: {
+          authorization: `Bearer ${token}`,
+          ...(method === "PUT" ? { "content-type": "text/plain" } : {}),
+        },
+        ...(method === "PUT" ? { body: "hello" } : {}),
+      });
+      await res.body?.cancel();
+      return res.status;
+    };
+
+    it("are only for the owner", async () => {
+      expect((await mint({ headers: {} })).status).toBe(401);
+      expect(
+        (await mint({ headers: { authorization: "Bearer wrong" } })).status,
+      ).toBe(401);
+      expect((await mint({ method: "GET" })).status).toBe(405);
+    });
+
+    it("give each token its own access, in one account", async () => {
+      const config = await settings();
+      expect(config.storage_base_url).toBe(`${BASE}/storage/conformance`);
+      const own = "/storage/conformance";
+      const other = new URL(config.storage_base_url_other ?? "").pathname;
+
+      expect([200, 201]).toContain(
+        await status("PUT", `${own}/api-test/a`, config.token),
+      );
+      expect(await status("GET", `${own}/api-test/a`, config.token)).toBe(200);
+      expect(
+        await status("GET", `${own}/api-test/a`, config.read_only_token),
+      ).toBe(200);
+      expect(await status("GET", `${own}/`, config.root_token)).toBe(200);
+
+      for (const refused of [
+        status("PUT", `${own}/api-test/b`, config.read_only_token),
+        status("PUT", `${own}/elsewhere/b`, config.token),
+        status("GET", `${own}/`, config.token),
+        status("GET", `${other}/api-test/a`, config.token),
+        status("GET", `${other}/api-test/a`, config.root_token),
+      ]) {
+        expect([401, 403]).toContain(await refused);
+      }
+    });
+
+    it("do not work when they are changed or too old", async () => {
+      const { root_token: token = "" } = await settings();
+      const path = "/storage/conformance/api-test/";
+      const [payload = "", signature = ""] = token.split(".");
+      const forged = btoa(
+        atob(payload.replaceAll("-", "+").replaceAll("_", "/")).replace(
+          '"exp":1',
+          '"exp":9',
+        ),
+      ).replaceAll("=", "");
+      expect(forged).not.toBe(payload);
+      expect(await status("GET", path, `${forged}.${signature}`)).toBe(401);
+      expect(await status("GET", path, "not.a-token")).toBe(401);
+
+      vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 61 * 60 * 1000 });
+      try {
+        expect(await status("GET", path, token)).toBe(401);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  });
+
   it("webauthn registration options endpoint is mounted", async () => {
     const res = await call("/webauthn/register/options", {
       method: "POST",
@@ -608,6 +729,141 @@ describe("storage and identity endpoints", () => {
     expect(res.status).toBe(200);
     expect(await res.text()).toContain("did:web:conformance.test");
   });
+});
+
+// The receiver checks of https://github.com/csarven/ldn-tests, and the limits
+// that let an open inbox stand on the internet.
+describe("public LDN inbox", () => {
+  const INBOX = "/ldn/inbox/";
+  const NOTE = JSON.stringify({
+    "@id": "http://example.net/note#foo",
+    "http://schema.org/citation": {
+      "@id": "http://example.org/article#results",
+    },
+  });
+  const post = (
+    body = NOTE,
+    headers: Record<string, string> = {},
+    path = INBOX,
+  ): Promise<Response> =>
+    call(path, {
+      method: "POST",
+      headers: { "content-type": "application/ld+json", ...headers },
+      body,
+    });
+
+  it("says which notifications it takes", async () => {
+    const res = await call(INBOX, { method: "OPTIONS" });
+    expect(res.status).toBeLessThan(300);
+    expect(res.headers.get("accept-post")).toContain("application/ld+json");
+  });
+
+  it("takes a notification from anybody, and lists and serves it", async () => {
+    const created = await post(NOTE, {
+      "content-type":
+        'application/ld+json; profile="https://www.w3.org/ns/activitystreams"',
+      slug: "hello",
+    });
+    expect(created.status, await created.clone().text()).toBe(201);
+    const location = created.headers.get("location") ?? "";
+    expect(location).toMatch(`${BASE}${INBOX}`);
+    const path = new URL(location).pathname;
+
+    const listing = await call(INBOX, {
+      headers: { accept: "application/ld+json" },
+    });
+    expect(listing.status).toBe(200);
+    expect(listing.headers.get("content-type")).toContain(
+      "application/ld+json",
+    );
+    const text = await listing.text();
+    expect(text).toContain("http://www.w3.org/ns/ldp#contains");
+    expect(text).toContain(location);
+
+    for (const accept of ["application/ld+json", "*/*"]) {
+      const note = await call(path, { headers: { accept } });
+      expect(note.status, accept).toBe(200);
+      expect(note.headers.get("content-type"), accept).toMatch(
+        /^(application\/ld\+json|text\/turtle)/,
+      );
+      expect(await note.text(), accept).toContain(
+        "http://example.org/article#results",
+      );
+    }
+  });
+
+  it("does not let anybody change a notification or the access rule", async () => {
+    const path = new URL((await post()).headers.get("location") ?? "").pathname;
+    for (const method of ["PUT", "PATCH", "DELETE"]) {
+      for (const target of [path, INBOX, `${INBOX}.acl`]) {
+        const res = await call(target, {
+          method,
+          headers: {
+            "content-type": "text/turtle",
+            authorization: "Bearer conformance-test-admin-token",
+          },
+          ...(method === "DELETE" ? {} : { body: "<#a> <#b> <#c> ." }),
+        });
+        expect(res.status, `${method} ${target}`).toBe(405);
+      }
+    }
+    expect((await call(`${INBOX}.acl`)).status).toBe(401);
+    expect((await post(NOTE, {}, path)).status).toBe(405);
+    expect((await call(path)).status).toBe(200);
+  });
+
+  it("refuses what is not a small RDF document", async () => {
+    const html = await post("<script>1</script>", {
+      "content-type": "text/html",
+    });
+    expect(html.status).toBe(415);
+    expect((await post("{ not JSON")).status).toBe(400);
+    const long = JSON.stringify({ "http://example.org/p": "x".repeat(70_000) });
+    expect((await post(long)).status).toBe(413);
+  });
+
+  it("is full after 100 notifications, and empty again after the daily run", async () => {
+    // In parallel: the limit holds for requests that arrive at the same time.
+    let full = 0;
+    for (let batch = 0; batch < 6; batch++) {
+      const statuses = await Promise.all(
+        Array.from({ length: 20 }, async () => (await post()).status),
+      );
+      full += statuses.filter((status) => status === 429).length;
+    }
+    expect(full).toBeGreaterThan(0);
+    const listing = await (
+      await call(INBOX, { headers: { accept: "application/ld+json" } })
+    ).json<Record<string, { "@id": string }[]>[]>();
+    expect(
+      listing.flatMap(
+        (node) => node["http://www.w3.org/ns/ldp#contains"] ?? [],
+      ),
+    ).toHaveLength(100);
+
+    const run = (time: string, runEnv = testEnv): Promise<void> =>
+      Promise.resolve(
+        worker.scheduled(
+          {
+            scheduledTime: Date.parse(time),
+            cron: "*/15 * * * *",
+            noRetry() {},
+          } as unknown as ScheduledController,
+          runEnv,
+          createExecutionContext(),
+        ),
+      );
+    await run("2026-12-24T03:45:00Z");
+    expect((await post()).status).toBe(429);
+    // The garbage collector fails here, and the inbox must be emptied anyway.
+    await expect(
+      run("2026-12-24T04:00:00Z", {
+        ...testEnv,
+        GC_DB: undefined as unknown as D1Database,
+      }),
+    ).rejects.toThrow("A scheduled job failed");
+    expect((await post()).status).toBe(201);
+  }, 60_000);
 });
 
 describe("queue and scheduled handlers", () => {

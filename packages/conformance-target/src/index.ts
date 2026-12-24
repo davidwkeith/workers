@@ -17,6 +17,7 @@ import { createWebSubQueueConsumer } from "@dwk/websub";
 
 import type { ConformanceEnv } from "./config.js";
 import { configsFor } from "./config.js";
+import { emptyInbox } from "./inbox.js";
 import type { Mount } from "./mounts.js";
 import { buildMounts, routeRequest } from "./mounts.js";
 
@@ -94,6 +95,18 @@ export default {
   async scheduled(event, env, ctx): Promise<void> {
     // solid-pod and remotestorage share the @dwk/store GC schema and the same
     // BLOBS/GC_DB bindings, so one collector pass covers both packages.
-    await createSolidPodGc(configsFor(env).solidPod)(event, env, ctx);
+    const jobs = [createSolidPodGc(configsFor(env).solidPod)(event, env, ctx)];
+    // Once a day (the cron runs every 15 minutes): the public LDN inbox.
+    const time = new Date(event.scheduledTime);
+    if (time.getUTCHours() === 4 && time.getUTCMinutes() < 15) {
+      jobs.push(emptyInbox(env, ctx));
+    }
+    // One that fails must not stop the other.
+    const errors = (await Promise.allSettled(jobs)).flatMap((job) =>
+      job.status === "rejected" ? [job.reason as unknown] : [],
+    );
+    if (errors.length > 0) {
+      throw new AggregateError(errors, "A scheduled job failed");
+    }
   },
 } satisfies ExportedHandler<ConformanceEnv, AnyJob>;
