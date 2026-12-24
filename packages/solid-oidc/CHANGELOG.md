@@ -1,5 +1,49 @@
 # @dwk/solid-oidc
 
+## 1.0.0
+
+### Minor Changes
+
+- 48ef265: New package `@dwk/solid-oidc`: a Solid-OIDC OpenID Provider so a site owner can run their own identity provider instead of delegating token issuance to a third party. First increment implements the authorization-code + PKCE (S256) + DPoP flow, minting ES256-signed access tokens whose claims (`iss`, `webid`, `aud`, `cnf.jkt`, `typ: at+jwt`) are exactly what `@dwk/solid-pod` validates, plus OIDC ID tokens, an OIDC discovery document (`solid_oidc_supported`), and a JWKS endpoint. Codes are single-use (D1, conditional `UPDATE … RETURNING`, hashed at rest); the DPoP proof at the token endpoint binds `cnf.jkt`; the injected `approveAuthorization` hook keeps owner login/consent out of the library; the ES256 signing key is a composer-injected secret. This resolves `spec/open-questions.md` §1 toward a separate package composing `@dwk/oauth`'s primitives. Deferred to follow-ups: client-identifier document validation, refresh tokens, DCR/PAR/introspection wiring, DPoP server nonce, and UserInfo.
+
+### Patch Changes
+
+- 4cd36af: Add a `bugs` field to every publishable package manifest, so the npm package
+  page links to the repository issue tracker instead of omitting the "report
+  issues" link entirely. Metadata only — no runtime or API change.
+- 7f28713: Accept a bare-origin `redirect_uri` at the token endpoint. `/authorize` stores the code's redirect in its WHATWG URL serialization (`https://app.example` becomes `https://app.example/`), but `/token` compared the raw form value, so a client that sent the same bare origin at both endpoints (for example Penny) got `invalid_grant`. The token request's `redirect_uri` is now serialized the same way before the comparison; a value that does not parse never matches.
+- ec0f4a2: Call the injected `logger`/`metrics` seam at the token endpoint's
+  security-relevant rejection points (DPoP proof rejected, invalid/replayed
+  code, PKCE mismatch) — previously wired but never invoked anywhere in the
+  package.
+- ec0f4a2: Construct `CodeStore` once per Worker isolate instead of once per request,
+  avoiding a redundant D1 schema-check round trip on every `/authorize` and
+  `/token` call (and skipping it entirely for discovery/JWKS requests, which
+  never touch it).
+- ec0f4a2: Cap the token endpoint's form-body read at 8 KiB before PKCE/code/DPoP
+  validation runs, instead of buffering an unbounded body on this public,
+  unauthenticated endpoint.
+- Updated dependencies [dc59912]
+- Updated dependencies [cdda653]
+- Updated dependencies [171749e]
+- Updated dependencies [28a1693]
+- Updated dependencies [6d14fc3]
+- Updated dependencies [65cab2c]
+- Updated dependencies [78f1a6f]
+- Updated dependencies [3e505be]
+- Updated dependencies [6963674]
+- Updated dependencies [25d9cec]
+- Updated dependencies [7b4349c]
+- Updated dependencies [3e505be]
+- Updated dependencies [bde0341]
+- Updated dependencies [36a3be1]
+- Updated dependencies [99a90b3]
+- Updated dependencies [4cd36af]
+- Updated dependencies [ac90fce]
+  - @dwk/dpop@1.0.0
+  - @dwk/log@1.0.0
+  - @dwk/oauth@1.0.0
+
 ## 1.0.0-beta.3
 
 ### Patch Changes
