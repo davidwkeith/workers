@@ -408,6 +408,19 @@ describe("GET /api/v1/accounts/relationships", () => {
     ]);
   });
 
+  it("answers the owner's own id too, with every state false", async () => {
+    const token = await obtainAccessToken();
+    const res = await api(withBackend)(get(`${path}&id[]=1`, token));
+    const body = (await res.json()) as Record<string, unknown>[];
+    expect(body).toHaveLength(3);
+    expect(body.find(({ id }) => id === "1")).toMatchObject({
+      following: false,
+      followed_by: false,
+      requested: false,
+      blocking: false,
+    });
+  });
+
   it("returns [] without a backend (not a 404 account id)", async () => {
     const token = await obtainAccessToken();
     const res = await api()(get(path, token));
