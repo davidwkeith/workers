@@ -18,6 +18,9 @@ importers:
 
   .:
     devDependencies:
+      '@cfworker/json-schema':
+        specifier: 4.1.1
+        version: 4.1.1
       '@changesets/cli':
         specifier: 3.2.0
         version: 3.2.0

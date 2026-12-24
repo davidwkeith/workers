@@ -156,7 +156,8 @@ That extension is therefore **opt-in and owner-scoped**, not on by default:
   response. **No `vapid_key`.**
 - **`CredentialAccount`**: `id` (constant `"1"` — single owner), `username`,
   `acct` (local), `display_name`, `locked:false`, `bot:false`,
-  `discoverable:true`, `group:false`, `created_at`, `note`, `url`,
+  `discoverable:true`, `group:false`, `created_at`, `note`, `url`, `uri` (the
+  actor IRI),
   `avatar`/`avatar_static`/`header`/`header_static` (transparent-pixel data
   URI fallback), `followers_count`/`following_count`/`statuses_count`
   (backend counts or zeros), `last_status_at:null`, `emojis:[]`,
@@ -166,10 +167,11 @@ That extension is therefore **opt-in and owner-scoped**, not on by default:
   `email`, `version` (`"4.2.0 (compatible; dwk-workers/<v>)"`), `urls: {}`
   (**no streaming URL**), `stats`, `thumbnail`, `languages`,
   `registrations:false`, `approval_required:true`, `invites_enabled:false`,
-  `contact_account:null`.
+  `contact_account:null`, `rules:[]`.
 - **`Instance` v2**: `domain`, `title`, `version`, `source_url`,
-  `description`, `usage.users.active_month`, `thumbnail.url`, `languages`,
-  `configuration{accounts,statuses,media_attachments,polls}`,
+  `description`, `usage.users.active_month`, `thumbnail.url`
+  (transparent-pixel data URI fallback), `languages`,
+  `configuration{accounts,statuses,media_attachments,polls,translation}`,
   `registrations{enabled:false,approval_required,message}`,
   `contact{email,account}`, `rules:[]`.
 - **`Marker`**: `last_read_id`, `version` (incremented per save),
@@ -313,7 +315,9 @@ for the full cursor contract (`max_received_at`/`since_received_at`/
   when it is missing or invalid), `in_reply_to_id: null`, `in_reply_to_account_id: null`
   (reply-threading to a local snowflake is a known v1 gap — see below),
   `sensitive`, `spoiler_text`, `visibility: "public"`, `language: null`,
-  `uri`/`url` (the embedded object's `id`, falling back to the entry id),
+  `uri` (the embedded object's `id`, then the activity's `id`, which a
+  bare-IRI boost needs, then the entry id) and `url` (the same in serialized form,
+  or `null` when that is not an http(s) URL),
   `replies_count`/`reblogs_count`/`favourites_count: 0`, `content`
   (sanitized HTML — see below), `reblog` (non-null only for a
   `relayed_by` row — FEP-1b12 group-relay provenance, wrapped as a boost

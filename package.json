@@ -18,8 +18,10 @@
     "test:integration": "vitest run --project @dwk/solid-pod",
     "test:gate": "node --test scripts/release-gate.test.mjs",
     "test:catalog": "node --test scripts/catalog-gate.test.mjs",
+    "test:mastodon-schema": "node --test scripts/mastodon-schema/lib.test.mjs",
     "test:triage": "node --test scripts/anglesite-triage.test.mjs",
     "catalog:check": "node scripts/catalog-gate.mjs",
+    "mastodon-schema:check": "node scripts/mastodon-schema/check.mjs",
     "lint": "eslint .",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
@@ -45,6 +47,7 @@
     }
   },
   "devDependencies": {
+    "@cfworker/json-schema": "4.1.1",
     "@changesets/cli": "3.2.0",
     "@cloudflare/vitest-pool-workers": "0.23.0",
     "@cloudflare/workers-types": "5.20261214.1",
