@@ -17,6 +17,8 @@ import {
   type RemoteInteractionOptions,
 } from "./index.js";
 
+import { INTERNAL_HEADERS } from "./config.js";
+import { forwardedConfig } from "./handler.js";
 import { buildMastodonBackend } from "./mastodon-api.js";
 
 /**
@@ -965,10 +967,71 @@ describe("the owner's own post on another site", () => {
     });
   });
 
-  it("does not take a handle for words of a post", async () => {
-    const page = await withPost({ status: "kim home example" });
-    const { html } = await page.get("@kim@home.example");
+  /** Publish `input` as the site itself does, and give the id of its post. */
+  const publish = async (
+    page: ReturnType<typeof makePage>,
+    input: Record<string, unknown>,
+  ) => {
+    const { config } = page;
+    const response = await testEnv.ACTOR.get(
+      testEnv.ACTOR.idFromName(config.iris.id),
+    ).fetch(
+      new Request(config.iris.outbox, {
+        method: "POST",
+        headers: {
+          "content-type": "application/activity+json",
+          [INTERNAL_HEADERS.config]: JSON.stringify(forwardedConfig(config)),
+          [INTERNAL_HEADERS.internal]: "1",
+          [INTERNAL_HEADERS.publish]: "1",
+        },
+        body: JSON.stringify(input),
+      }),
+    );
+    expect(response.status).toBeLessThan(300);
+    const { object } = (await page.outbox()).at(-1) as {
+      object: { id: string };
+    };
+    return object.id;
+  };
+
+  it.each(["Note", "Article", "Question", "Event", "Image", "Audio", "Video"])(
+    "offers everything for a public %s without addressing of its own",
+    async (type) => {
+      const page = makePage();
+      const id = await publish(page, { type, content: "x" });
+      const { html } = await page.get(id);
+      expect(html).toContain('value="boost"');
+      expect(html).toContain('<option value="public">');
+    },
+  );
+
+  it("shows the last version, by its web address too, until it is deleted", async () => {
+    const page = makePage();
+    const url = `${BASE}/notes/1`;
+    const id = await publish(page, { type: "Note", content: "Old", url });
+    const object = { id, type: "Note", content: "New", url };
+    await publish(page, { type: "Update", object });
+    for (const address of [id, url]) {
+      const { html } = await page.get(address);
+      expect(html).toContain("<blockquote>New</blockquote>");
+      // The edit has no addressing.
+      expect(html).toContain('value="boost"');
+    }
+    await publish(page, { type: "Delete", object: id });
+    const { html } = await page.get(id);
     expect(html).toContain("<h1>This is your own site</h1>");
+  });
+
+  it("says that this site failed when it cannot read its own post", async () => {
+    const page = makePage({
+      actor: {
+        idFromName: () => testEnv.ACTOR.idFromName("x"),
+        get: () => ({ fetch: async () => new Response(null, { status: 500 }) }),
+      } as unknown as RemoteInteractionOptions["actor"],
+    });
+    const { response, html } = await page.get(`${BASE}/notes/1`);
+    expect(response.status).toBe(500);
+    expect(html).not.toContain("other server");
   });
 });
 

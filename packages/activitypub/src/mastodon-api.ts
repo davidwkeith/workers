@@ -262,6 +262,8 @@ export interface NamedPost extends ReplyTarget {
  * id, for the remote-interaction page.
  */
 export interface NamedPostBackend {
+  /** The owner's own post at this address, as it is now; `null` for none. */
+  own(address: string): Promise<Record<string, unknown> | null>;
   /** What the owner did with the post. */
   viewer(object: string): Promise<ClientViewer>;
   /** `false` when the post cannot be boosted. */
@@ -815,6 +817,18 @@ export function buildMastodonBackend(options: {
     },
 
     named: {
+      async own(address) {
+        const url = new URL(`${config.iris.id}/__client/own_post`);
+        url.searchParams.set("object", address);
+        const response = await stub().fetch(
+          new Request(url.toString(), { headers: internalHeaders() }),
+        );
+        if (!response.ok) {
+          throw new Error(`__client/own_post failed (${response.status})`);
+        }
+        return (await response.json()) as Record<string, unknown> | null;
+      },
+
       async viewer(object) {
         const url = new URL(`${config.iris.id}/__client/interact`);
         url.searchParams.set("object", object);

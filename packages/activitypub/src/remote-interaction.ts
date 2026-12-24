@@ -191,14 +191,7 @@ export function createRemoteInteraction(
    * fetch its own hostname, so it is read from the Durable Object.
    */
   const ownTarget = async (uri: string): Promise<Target> => {
-    // Anything else would be a search for words.
-    if (!/^https:\/\//i.test(uri)) return { kind: "self" };
-    const found = await backend
-      .search?.({ q: uri, statuses: { limit: 1, offset: 0, author: "owner" } })
-      .catch(() => null);
-    if (!found) return { kind: "unreachable" };
-    const doc = found.statuses[0]?.activity.object as
-      ObjectDocument | undefined;
+    const doc = (await backend.named.own(uri)) as ObjectDocument | null;
     const post = doc && toPost(doc, config.iris.followers);
     if (!post || post.author !== me) return { kind: "self" };
     return {
@@ -342,7 +335,18 @@ ${signed}
       );
     }
     const resolved = await resolveTarget(uri, config);
-    const target = resolved.kind === "self" ? await ownTarget(uri) : resolved;
+    const target =
+      resolved.kind === "self"
+        ? await ownTarget(uri).catch(() => null)
+        : resolved;
+    if (!target) {
+      emit("warn", { outcome: "failed", host: hostOf(uri) });
+      return page(
+        500,
+        "Something went wrong",
+        "<p>This site could not read your post. Reload the page to try again.</p>",
+      );
+    }
     if (target.kind === "unreachable") {
       emit("warn", { outcome: "unreachable", host: hostOf(uri) });
       return page(
