@@ -36,6 +36,7 @@ import {
   approveAuthorization,
   approveMastodonAuthorization,
 } from "./approval.js";
+import { storageAuthenticate } from "./storage-tokens.js";
 import { timingSafeEqual } from "./timing-safe-equal.js";
 
 /** The local part of the test identity's `acct:` handle and AP username. */
@@ -43,6 +44,13 @@ export const USERNAME = "conformance";
 
 /** Where other fediverse sites send their visitors; Mastodon's own path. */
 export const REMOTE_INTERACTION_PATH = "/authorize_interaction";
+
+/**
+ * The topics that websub.rocks makes for its hub tests: it publishes them
+ * itself and checks what this hub sends on. The own home page is the only other
+ * topic, so the target does not work as a hub for everybody.
+ */
+const WEBSUB_ROCKS_TOPIC = /^https:\/\/websub\.rocks\/hub\/\d+\/pub\/\w+$/;
 
 /** The scopes micropub.rocks requests; the only ones a Bearer token may carry. */
 const MICROPUB_BEARER_SCOPES = [
@@ -127,6 +135,15 @@ function adminAuthenticate(
   };
 }
 
+/** `/storage/<account>/<path>` → the account and the path in its storage. */
+function parseStoragePath(
+  pathname: string,
+): { account: string; path: string } | null {
+  const match = /^\/storage\/([^/]+)(\/.*)?$/.exec(pathname);
+  if (!match || match[1] === undefined) return null;
+  return { account: decodeURIComponent(match[1]), path: match[2] ?? "/" };
+}
+
 export interface TargetConfigs {
   readonly webfinger: WebfingerConfig;
   readonly hostMeta: HostMetaConfig;
@@ -206,7 +223,8 @@ export function configsFor(env: ConformanceEnv): TargetConfigs {
     websub: {
       baseUrl: base,
       hubUrl: `${base}/websub`,
-      allowedTopics: [me],
+      isAllowedTopic: (topic) =>
+        topic === me || topic === base || WEBSUB_ROCKS_TOPIC.test(topic),
     },
     activitypub: {
       baseUrl: base,
@@ -222,14 +240,11 @@ export function configsFor(env: ConformanceEnv): TargetConfigs {
     },
     remotestorage: {
       baseUrl: base,
-      parsePath: (pathname) => {
-        const match = /^\/storage\/([^/]+)(\/.*)?$/.exec(pathname);
-        if (!match || match[1] === undefined) return null;
-        return {
-          account: decodeURIComponent(match[1]),
-          path: match[2] ?? "/",
-        };
-      },
+      parsePath: parseStoragePath,
+      authenticate: storageAuthenticate(
+        env,
+        (pathname) => parseStoragePath(pathname)?.account,
+      ),
     },
     solidPod: {
       baseUrl: `${base}/pod`,

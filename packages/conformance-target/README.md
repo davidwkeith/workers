@@ -23,6 +23,8 @@ Worker".
 | `/users/conformance/events/rsvp-test`                                            | test event for the hosted `rsvp` case, not a real event        |
 | `/users/conformance*`, `/inbox`, `/.well-known/nodeinfo`, `/nodeinfo/*`          | `@dwk/activitypub`                                             |
 | `/storage/<account>/*`                                                           | `@dwk/remotestorage`                                           |
+| `/storage-tokens`                                                                | tokens for the remoteStorage suite (owner-gated, see below)    |
+| `/ldn/inbox/*`                                                                   | `@dwk/solid-pod` as a public LDN inbox — **its own pod** (see below) |
 | `/pod/*`                                                                         | `@dwk/solid-pod` (LDP door)                                    |
 | `/dav/*`                                                                         | `@dwk/solid-pod` WebDAV door — **its own pod** (litmus target) |
 | `/dav-credentials`                                                               | app-password mint/list/revoke (owner-gated)                    |
@@ -269,6 +271,38 @@ issue #457).
    curl -sS -X DELETE "https://conformance.dwk.io/dav-credentials?id=<credentialId>" \
      -H "Authorization: Bearer $CONFORMANCE_ADMIN_TOKEN"
    ```
+
+## Running websub.rocks (hub)
+
+The hub tests of [websub.rocks](https://websub.rocks/hub) publish their own
+topics and check what this hub sends on. So `/websub` takes the topics
+`https://websub.rocks/hub/<number>/pub/<token>` and the home page, and refuses
+all others. Give the suite the hub URL `https://conformance.dwk.io/websub`.
+
+## Running the remoteStorage API suite
+
+The [suite](https://github.com/remotestorage/api-test-suite) needs three access
+tokens for one account. The answer of this command is its `config.yml` (JSON is
+YAML). The tokens stop working after one hour:
+
+```bash
+curl -sS -X POST https://conformance.dwk.io/storage-tokens \
+  -H "Authorization: Bearer $CONFORMANCE_ADMIN_TOKEN" > config.yml
+```
+
+Do not commit that file: until the tokens expire, they give access to the test
+storage.
+
+## Running the LDN receiver tests
+
+Give the [suite](https://github.com/csarven/ldn-tests) the inbox
+`https://conformance.dwk.io/ldn/inbox/`. It has no sign-in: everybody can add a
+notification and read them all, because the suite cannot send a DPoP proof.
+Never put anything private in it.
+
+The inbox takes only JSON-LD and Turtle, 64 KiB for each notification and 100
+notifications in all. The scheduled handler empties it at 04:00 UTC. The `/pod`
+inbox is a different one and stays closed.
 
 ## Resetting suite data
 

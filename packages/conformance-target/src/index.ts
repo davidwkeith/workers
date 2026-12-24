@@ -17,6 +17,7 @@ import { createWebSubQueueConsumer } from "@dwk/websub";
 
 import type { ConformanceEnv } from "./config.js";
 import { configsFor } from "./config.js";
+import { emptyInbox } from "./inbox.js";
 import type { Mount } from "./mounts.js";
 import { buildMounts, routeRequest } from "./mounts.js";
 
@@ -95,5 +96,10 @@ export default {
     // solid-pod and remotestorage share the @dwk/store GC schema and the same
     // BLOBS/GC_DB bindings, so one collector pass covers both packages.
     await createSolidPodGc(configsFor(env).solidPod)(event, env, ctx);
+    // Once a day (the cron runs every 15 minutes): the public LDN inbox.
+    const time = new Date(event.scheduledTime);
+    if (time.getUTCHours() === 4 && time.getUTCMinutes() < 15) {
+      await emptyInbox(env, ctx);
+    }
   },
 } satisfies ExportedHandler<ConformanceEnv, AnyJob>;

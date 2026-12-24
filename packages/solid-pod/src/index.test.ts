@@ -1564,6 +1564,30 @@ describe("@dwk/solid-pod LDP", () => {
     expect(res.headers.get("accept-patch")).toContain("text/n3");
   });
 
+  it("refuses an RDF body that does not parse with 400, and stores nothing", async () => {
+    const pod = freshPod();
+    for (const [type, body] of [
+      [TURTLE, "<#a> <#b> ."],
+      ["application/ld+json", "{ not JSON"],
+    ] as const) {
+      const headers = { "content-type": type };
+      const post = await pod.send("POST", "/c/", {
+        webid: OWNER,
+        body,
+        headers: { ...headers, slug: "bad" },
+      });
+      expect(post.status).toBe(400);
+      const put = await pod.send("PUT", "/c/bad", {
+        webid: OWNER,
+        body,
+        headers,
+      });
+      expect(put.status).toBe(400);
+    }
+    const read = await pod.send("GET", "/c/bad", { webid: OWNER });
+    expect(read.status).toBe(404);
+  });
+
   it("OPTIONS on a container advertises concrete Accept-Post types", async () => {
     const pod = freshPod();
     const res = await pod.send("OPTIONS", "/c/");
