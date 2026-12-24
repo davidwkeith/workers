@@ -167,7 +167,7 @@ describe("the lists of an account on another server", () => {
     const second = await owner.list(CAROL, { maxId: first.lastCursor });
     expect(second.actors).toEqual(fans(20, 30));
     expect(second.lastCursor).toBeUndefined();
-    expect(requests.toSorted()).toEqual([
+    expect([...requests].sort()).toEqual([
       ...fans(20, 30),
       `${FOLLOWERS}?page=3`,
     ]);
