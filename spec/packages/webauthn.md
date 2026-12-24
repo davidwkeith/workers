@@ -61,6 +61,15 @@ one.
 - `baseUrl` / domain, RP ID, and expected origin(s).
 - Challenge TTL and supported algorithms.
 
+## Conformance / testing
+
+- **W3C test vectors** (`webauthn-l3` in `conformance/status.json`): the "Test
+  Vectors" section of [Web Authentication Level 3](https://www.w3.org/TR/webauthn-3/),
+  in `src/w3c-vectors.test.ts`. The `none` and packed self-attestation vectors
+  MUST verify. The vectors with a certificate chain, or with a key type that the
+  relying party does not offer, MUST be refused with their stated reason. They run
+  in-process with every `pnpm test`, so they have no deployed target.
+
 ## Open questions
 
 - Does an authentication method belong in this scope at all, or is it an

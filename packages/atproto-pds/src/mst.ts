@@ -96,6 +96,12 @@ async function persist(
   return cid;
 }
 
+/**
+ * Build the node at `layer` for `entries` (none above `layer`), and every node
+ * below it. When no entry sits at `layer`, the node still exists, with only a
+ * left link: a subtree link always goes down exactly one layer. Leaving that
+ * node out would give a root that no other implementation computes.
+ */
 async function buildNode(
   entries: Enriched[],
   layer: number,
@@ -108,7 +114,7 @@ async function buildNode(
 
   const flush = async (): Promise<CID | null> => {
     if (pending.length === 0) return null;
-    const sub = await buildSubtree(pending, blocks);
+    const sub = await buildNode(pending, layer - 1, blocks);
     pending = [];
     return sub;
   };
@@ -130,15 +136,6 @@ async function buildNode(
   else (e[e.length - 1] as MutableTreeEntry).t = trailing;
 
   return persist(serializeNode(left, e), blocks);
-}
-
-async function buildSubtree(
-  entries: Enriched[],
-  blocks: Map<string, Uint8Array>,
-): Promise<CID> {
-  let max = 0;
-  for (const entry of entries) if (entry.layer > max) max = entry.layer;
-  return buildNode(entries, max, blocks);
 }
 
 /** Rebuild the canonical MST for a set of entries, returning root + node blocks. */

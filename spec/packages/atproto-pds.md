@@ -68,7 +68,12 @@ secp256k1 signing curve):
 - **The MST is rebuilt from the full entry set on each commit.** Because an MST's
   shape is a pure function of its `{key → value}` entries (a key's layer is fixed
   by `SHA-256(key)`), rebuilding the canonical tree is far simpler than
-  incremental node splitting and is trivially correct/interoperable. Records live
+  incremental node splitting. A subtree link goes down exactly one layer, so a
+  layer with no key of its own still has a node, with only a left link; without it
+  the root differs from every other implementation. The Durable Object
+  signs the head of a repository from an earlier version again, once, before it
+  serves the first request (`head_format` in its key-value table), and announces
+  the new head with a `#sync` event. Records live
   in DO SQLite; node blocks are recomputed for commits and CAR export.
   **Known scaling boundary** (#219): `buildMst` returns every MST node block in
   memory (both `#commit()` and `#getRepo()` call it), so the node-rebuild memory
@@ -92,7 +97,7 @@ secp256k1 signing curve):
   authenticate the one owner via a configured password → HS256 access/refresh
   JWTs. The firehose (`subscribeRepos` over hibernatable WebSockets) is complete
   (#184): the pure **frame encoder** (`firehose.ts` — the DAG-CBOR header +
-  `#commit`/`#account`/`#identity`/`#info`/error body framing) plus the Durable
+  `#commit`/`#sync`/`#account`/`#identity`/`#info`/error body framing) plus the Durable
   Object WebSocket endpoint — a hibernatable `acceptWebSocket`, a monotonic
   **persisted `seq`** cursor, a per-commit broadcast on every write/delete/import,
   and a bounded `?cursor=` backfill ring (an `OutdatedCursor` info frame past the
@@ -227,6 +232,11 @@ below, now tracked with concrete cost in
 
 ## Conformance / testing
 
+- The published [interop test files](https://github.com/bluesky-social/atproto-interop-tests)
+  for the MST, commit roots, data model, signatures, TIDs and handles, in
+  `src/interop.test.ts`. The files for invalid records and Lexicons are not
+  covered: this package does not validate the content of a record. So
+  `atproto-interop` stays `pending`.
 - Interop against the reference PDS / Relay / App View and the published
-  Lexicon/repo/sync specs; there is no frozen conformance suite. See
+  Lexicon/repo/sync specs. See
   [conformance-and-testing.md](../conformance-and-testing.md).

@@ -1,15 +1,17 @@
-import { env } from "cloudflare:test";
+import { env, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 
 import { readCar } from "./car.js";
-import { decodeCbor } from "./cbor.js";
-import { CID, RAW_CODEC } from "./cid.js";
+import { decodeCbor, encodeCbor } from "./cbor.js";
+import { CID, DAG_CBOR_CODEC, RAW_CODEC } from "./cid.js";
+import { createRepoKeypair } from "./crypto.js";
 import { encodeErrorFrame, encodeFrameHeader } from "./firehose.js";
 import {
   createAtprotoPds,
   type AtprotoPdsConfig,
   type AtprotoPdsEnv,
 } from "./index.js";
+import { formatCommit, verifyCommit, type SignedCommit } from "./repo.js";
 
 /**
  * The repository firehose (`com.atproto.sync.subscribeRepos`) over the real
@@ -527,5 +529,89 @@ describe("subscribeRepos firehose", () => {
     expect(up.body.active).toBe(true);
     expect(up.body.status).toBeUndefined();
     expect(up.body.seq).toBe(down.body.seq + 1);
+  });
+
+  it("repairs the head that an earlier version signed, once, and announces it", async () => {
+    const host = "fh-repair.example";
+    const did = `did:web:${host}`;
+    const keypair = await createRepoKeypair("secp256k1");
+    // The state that an earlier version left: a head with a root that this
+    // version does not compute and a signature that does not verify.
+    const stale = await formatCommit(
+      {
+        did,
+        version: 3,
+        data: await CID.create(DAG_CBOR_CODEC, encodeCbor({ old: true })),
+        rev: "2222222222222",
+        prev: null,
+      },
+      async () => new Uint8Array(64),
+    );
+    const toBase64 = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes));
+    const stub = testEnv.REPO.get(testEnv.REPO.idFromName(host));
+    await runInDurableObject(stub, (_instance, state) => {
+      const rows = {
+        signing_curve: keypair.curve,
+        signing_key: keypair.privateKeyExport,
+        pubkey_raw: toBase64(keypair.publicKeyRaw),
+        account_did: did,
+        head_cid: stale.cid.toString(),
+        head_rev: "2222222222222",
+        head_bytes: toBase64(stale.bytes),
+      };
+      for (const [k, v] of Object.entries(rows)) {
+        state.storage.sql.exec("INSERT INTO kv (k, v) VALUES (?, ?)", k, v);
+      }
+    });
+
+    const handler = pds(host, { signingCurve: "secp256k1" });
+    const get = (nsid: string) =>
+      handler(
+        new Request(`https://${host}/xrpc/${nsid}?did=${did}`),
+        testEnv,
+        ctx,
+      );
+    const head = (await (
+      await get("com.atproto.sync.getLatestCommit")
+    ).json()) as { cid: string; rev: string };
+
+    // The export holds the tree that its signed root points to.
+    const car = readCar(
+      new Uint8Array(
+        await (await get("com.atproto.sync.getRepo")).arrayBuffer(),
+      ),
+    );
+    expect(car.roots.map((root) => root.toString())).toEqual([head.cid]);
+    const block = car.blocks.find((b) => b.cid.equals(car.roots[0]!))!;
+    const commit = decodeCbor(block.bytes) as unknown as SignedCommit;
+    expect(commit.prev?.equals(stale.cid)).toBe(true);
+    expect(car.blocks.some((b) => b.cid.equals(commit.data))).toBe(true);
+    expect(await verifyCommit(commit, keypair.publicKeyRaw, "secp256k1")).toBe(
+      true,
+    );
+
+    // Subscribers hear of the new head, and the next write continues from it.
+    const { reader } = await subscribe(handler, host, "?cursor=0");
+    const frame = await reader.next();
+    const syncHeader = encodeFrameHeader("#sync");
+    expect(decodeCbor(frame.slice(0, syncHeader.length))).toEqual({
+      op: 1,
+      t: "#sync",
+    });
+    const sync = decodeCbor(frame.slice(syncHeader.length)) as unknown as {
+      did: string;
+      rev: string;
+      blocks: Uint8Array;
+    };
+    expect(sync.did).toBe(did);
+    expect(sync.rev).toBe(head.rev);
+    const announced = readCar(sync.blocks);
+    expect(announced.roots.map((root) => root.toString())).toEqual([head.cid]);
+    expect(announced.blocks).toHaveLength(1);
+
+    const token = await login(handler, host);
+    await createRecord(handler, host, token, "x", "after the repair");
+    const { body } = decodeCommit(await reader.next());
+    expect(body.since).toBe(head.rev);
   });
 });

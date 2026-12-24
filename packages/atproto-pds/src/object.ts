@@ -32,6 +32,7 @@ import {
   encodeErrorFrame,
   encodeIdentityFrame,
   encodeInfoFrame,
+  encodeSyncFrame,
   type FirehoseRepoOp,
 } from "./firehose.js";
 import {
@@ -104,6 +105,12 @@ const SAFE_INLINE_BLOB_TYPES = new Set([
 // Pseudo-codes the runtime reports for how a connection ended but that the
 // WebSocket spec forbids sending back to the peer via `ws.close()`.
 const RESERVED_CLOSE_CODES = new Set([1004, 1005, 1006, 1015]);
+
+/**
+ * How the stored head commit was made. Raise it when a fix changes the root or
+ * the signature of a commit; each repository then signs its head again.
+ */
+const HEAD_FORMAT = "2";
 
 // Firehose backfill retention: the most recent N `#commit` frames are buffered
 // in DO SQLite so a reconnecting consumer can replay from a `?cursor=` before
@@ -300,7 +307,7 @@ export class AtprotoRepoObject extends DurableObject<AtprotoPdsEnv> {
 
   async #initRepo(): Promise<void> {
     const existing = this.#kvGet("signing_key");
-    if (existing) return;
+    if (existing) return this.#repairHead();
     // The curve is chosen at genesis from config and then fixed: it is recorded
     // alongside the key so verification and the DID document never have to guess
     // it from raw key bytes (P-256 and secp256k1 keys are both 65 bytes raw).
@@ -316,6 +323,32 @@ export class AtprotoRepoObject extends DurableObject<AtprotoPdsEnv> {
     this.#kvSet("account_did", await this.#resolveAccountDid(keypair));
     await this.#commit();
     await this.#schedulePlcSubmission();
+  }
+
+  /**
+   * Sign the head again when an earlier version of this package signed it:
+   * those versions computed a wrong root for some records, and hashed twice
+   * before a secp256k1 signature. Runs once per repository, before the first
+   * request is served, so every sync endpoint shows the new head. The `#sync`
+   * event tells subscribers that the head changed without a record write.
+   */
+  async #repairHead(): Promise<void> {
+    if (this.#kvGet("head_format") === HEAD_FORMAT) return;
+    if (!this.#kvGet("head_cid")) return;
+    const rev = await this.#commit();
+    const cid = CID.parse(this.#kvGet("head_cid") as string);
+    const bytes = unbase64(this.#kvGet("head_bytes") as string);
+    const seq = this.#nextSeq();
+    this.#appendFrame(
+      seq,
+      encodeSyncFrame({
+        seq,
+        did: this.#accountDid(),
+        blocks: writeCar([cid], [{ cid, bytes }]),
+        rev,
+        time: new Date().toISOString(),
+      }),
+    );
   }
 
   /**
@@ -1374,6 +1407,7 @@ export class AtprotoRepoObject extends DurableObject<AtprotoPdsEnv> {
     this.#kvSet("head_cid", cid.toString());
     this.#kvSet("head_rev", rev);
     this.#kvSet("head_bytes", base64(bytes));
+    this.#kvSet("head_format", HEAD_FORMAT);
     if (ops && ops.length > 0) {
       this.#emitCommit({
         commitCid: cid,

@@ -237,12 +237,25 @@ async function importVerifier(
   cryptosuite: Cryptosuite,
 ): Promise<ImportedVerifier> {
   if (vm.publicKeyMultibase !== undefined) {
-    if (cryptosuite !== "eddsa-jcs-2022") {
+    const { keyType, rawPublicKey } = decodeMultikey(vm.publicKeyMultibase);
+    const required =
+      keyType === "Ed25519" ? "eddsa-jcs-2022" : "ecdsa-jcs-2019";
+    if (cryptosuite !== required) {
       throw new Error(
-        "@dwk/vc: publicKeyMultibase (Multikey) requires the eddsa-jcs-2022 cryptosuite",
+        `@dwk/vc: publicKeyMultibase (Multikey) holds a ${keyType} key, which requires the ${required} cryptosuite`,
       );
     }
-    const { rawPublicKey } = decodeMultikey(vm.publicKeyMultibase);
+    if (keyType !== "Ed25519") {
+      const ec = ecParamsForCurve(keyType);
+      const key = await crypto.subtle.importKey(
+        "raw",
+        rawPublicKey,
+        { name: "ECDSA", namedCurve: keyType },
+        false,
+        ["verify"],
+      );
+      return { key, componentHash: ec.componentHash, params: ec.params };
+    }
     const key = await crypto.subtle.importKey(
       "raw",
       rawPublicKey,
