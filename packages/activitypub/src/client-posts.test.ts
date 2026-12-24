@@ -237,6 +237,30 @@ describe("delete", () => {
     expect((await owner.backend.timeline({ limit: 20 })).entries).toEqual([]);
   });
 
+  it("takes the text out of the public outbox, and the post out of the count", async () => {
+    const owner = await makePoster();
+    const entry = await publish(owner, { status: "regretted text" });
+    await publish(owner, { status: "another" });
+    await owner.follow();
+    expect((await owner.backend.account()).counts.statuses).toBe(2);
+    await owner.backend.deleteStatus!(entry.id);
+    expect((await owner.backend.account()).counts.statuses).toBe(1);
+    const { outbox } = owner.config.iris;
+    const page = (await (await owner.read(`${outbox}?page=1`)).json()) as {
+      orderedItems: Json[];
+      totalItems: number;
+    };
+    expect(JSON.stringify(page)).not.toContain("regretted text");
+    expect(page.orderedItems.map(({ type }) => type)).toEqual([
+      "Delete",
+      "Follow",
+      "Create",
+    ]);
+    expect(page.totalItems).toBe(3);
+    const object = ((entry.activity as Json).object as Json).id as string;
+    expect((await owner.read(object)).status).toBe(410);
+  });
+
   it("keeps the delete of a direct post out of the public outbox", async () => {
     const owner = await makePoster();
     const entry = await publish(owner, {

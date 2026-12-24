@@ -252,6 +252,9 @@ describe("POST /api/v1/statuses", () => {
     const mention = "@bob@a-long-server-name.example";
     expect(await send(`${address} ${mention} ${"x".repeat(471)}`)).toBe(200);
     expect(await send(`${address} ${mention} ${"x".repeat(472)}`)).toBe(422);
+    // Text that follows the server without a space counts too.
+    expect(await send(`${mention}、${"あ".repeat(495)}`)).toBe(200);
+    expect(await send(`${mention}、${"あ".repeat(496)}`)).toBe(422);
   });
 
   it("accepts a client_credentials (app-level) token only up to the account gate", async () => {

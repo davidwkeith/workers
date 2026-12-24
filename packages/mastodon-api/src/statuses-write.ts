@@ -60,7 +60,7 @@ function statusLength(text: string): number {
   return [
     ...text
       .replace(/https?:\/\/\S+/gi, "x".repeat(URL_CHARS))
-      .replace(/(@[a-z0-9_.-]+)@[^\s@]+/gi, "$1"),
+      .replace(/(@[a-z0-9_.-]+)@[\p{L}\p{N}.-]*[\p{L}\p{N}]/giu, "$1"),
   ].length;
 }
 

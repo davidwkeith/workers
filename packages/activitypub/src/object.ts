@@ -310,6 +310,24 @@ function moveBodies(me: string, mover: string, target: string): string {
   });
 }
 
+/**
+ * The `outbox o` rows that anyone may read: not a restricted publish (#496),
+ * and not a post that the owner has since deleted. The `Delete` itself stays.
+ */
+const PUBLIC_OUTBOX = `COALESCE(o.restricted, 0) = 0
+  AND ((json_extract(o.json, '$.type') IS NOT 'Create'
+        AND json_extract(o.json, '$.type') IS NOT 'Update')
+    OR (NOT EXISTS (
+          SELECT 1 FROM outbox d
+           WHERE json_extract(d.json, '$.type') = 'Delete'
+             AND json_extract(d.json, '$.object')
+                 = json_extract(o.json, '$.object.id'))
+        AND NOT EXISTS (
+          SELECT 1 FROM outbox d
+           WHERE json_extract(d.json, '$.object.id')
+                 = json_extract(o.json, '$.object.id')
+             AND json_extract(d.json, '$.type') = 'Delete')))`;
+
 export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
   readonly #sql: SqlStorage;
   #config: ForwardedConfig | null = null;
@@ -3461,16 +3479,24 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         : kind === "followers"
           ? "followers"
           : "following";
-    // Restricted (blind-addressed) publishes are invisible to the public
-    // collection and every count derived from it (#496).
     const where =
       kind === "following"
         ? " WHERE state = 'accepted'"
         : kind === "outbox"
-          ? " WHERE COALESCE(restricted, 0) = 0"
+          ? ` WHERE ${PUBLIC_OUTBOX}`
           : "";
     return this.#sql
-      .exec<{ n: number }>(`SELECT COUNT(*) AS n FROM ${table}${where}`)
+      .exec<{ n: number }>(`SELECT COUNT(*) AS n FROM ${table} o${where}`)
+      .one().n;
+  }
+
+  /** The owner's public posts, without the other activities in the outbox. */
+  #countPosts(): number {
+    return this.#sql
+      .exec<{ n: number }>(
+        `SELECT COUNT(*) AS n FROM outbox o
+           WHERE json_extract(o.json, '$.type') = 'Create' AND ${PUBLIC_OUTBOX}`,
+      )
       .one().n;
   }
 
@@ -3481,11 +3507,10 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
   ): JsonValue[] {
     const offset = (page - 1) * pageSize;
     if (kind === "outbox") {
-      // Restricted rows never appear; a public row that carried `bto` is
-      // served without it — blind addressing is delivery-only (AP §6.1).
+      // A public row that carried `bto` is served without it — blind addressing is delivery-only (AP §6.1).
       return this.#sql
         .exec<{ json: string }>(
-          `SELECT json FROM outbox WHERE COALESCE(restricted, 0) = 0
+          `SELECT json FROM outbox o WHERE ${PUBLIC_OUTBOX}
              ORDER BY published_at DESC, seq DESC LIMIT ? OFFSET ?`,
           pageSize,
           offset,
@@ -3584,18 +3609,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
              FROM outbox o
             WHERE json_extract(o.json, '$.type') = 'Create'
               AND json_extract(o.json, '$.object.id') IS NOT NULL
-              AND COALESCE(o.restricted, 0) = 0
-              -- A post the owner has since deleted no longer counts.
-              AND NOT EXISTS (
-                SELECT 1 FROM outbox d
-                 WHERE json_extract(d.json, '$.type') = 'Delete'
-                   AND json_extract(d.json, '$.object')
-                       = json_extract(o.json, '$.object.id'))
-              AND NOT EXISTS (
-                SELECT 1 FROM outbox d
-                 WHERE json_extract(d.json, '$.object.id')
-                       = json_extract(o.json, '$.object.id')
-                   AND json_extract(d.json, '$.type') = 'Delete')
+              AND ${PUBLIC_OUTBOX}
          ),
          -- CROSS JOIN pins own (the owner's posts) as the outer loop, so
          -- each post is one seek on idx_inbox_target_seq, never an inbox scan.
@@ -5863,7 +5877,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
   // -- helpers ---------------------------------------------------------------
 
   #stats(): Response {
-    const localPosts = this.#count("outbox");
+    const localPosts = this.#countPosts();
     return json(200, {
       users: 1,
       localPosts,

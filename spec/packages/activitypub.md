@@ -65,7 +65,8 @@ large media; bodies **MUST** stream and **MUST NOT** be buffered in the DO.
   `visibility` alone decides whether the post names the Public collection and
   `followers`: `public`, `unlisted` (Public in `cc`), `private` (`followers`
   only) or `direct` (the mentioned accounts only). So a post for a few accounts
-  can never fall back to the public default.
+  can never fall back to the public default. An `audience` with `private` or
+  `direct` is refused, because a community announces what it gets.
 - **A shaped post goes to everyone it is addressed to**: the followers when it
   names them or the public, and each account in `to`/`cc`. One that does not
   name the Public collection is never served in public, not at its own address
@@ -76,6 +77,9 @@ large media; bodies **MUST** stream and **MUST NOT** be buffered in the DO.
   repeat answers the first post. A delete publishes a `Delete` with a
   `Tombstone` to the addressees of the post, drops the deliveries of the post
   that still wait, and hides the post from every client read.
+- **A deleted post leaves the outbox collection** and `totalItems`; its `Delete`
+  stays. The number of posts (`__stats`, NodeInfo `localPosts`) counts the
+  public `Create`s that are not deleted, and no other activity.
 - When the owner sets them, the actor document federates the Mastodon 4.6
   **profile-preference flags** `showFeatured` / `showMedia` /
   `showRepliesInMedia` (toot namespace), advertising which profile tabs are

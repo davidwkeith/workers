@@ -146,7 +146,7 @@ async function seedStatsRows(
       state.storage.sql.exec(
         `INSERT INTO outbox (id, json, published_at) VALUES (?, ?, ?)`,
         `${config.iris.id}/outbox/post-${i}`,
-        "{}",
+        JSON.stringify({ type: "Create", object: { type: "Note" } }),
         Date.now(),
       );
     }

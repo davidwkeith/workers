@@ -400,6 +400,16 @@ export function parsePostInput(value: unknown): ParsedPostInput {
         error: `\`visibility\` must be one of ${VISIBILITIES.join(", ")}`,
       };
     }
+    // A community announces what it gets to all its members.
+    if (
+      input.audience &&
+      (visibility === "private" || visibility === "direct")
+    ) {
+      return {
+        ok: false,
+        error: `a ${visibility} post cannot have an \`audience\``,
+      };
+    }
     input.visibility = visibility;
   }
 

@@ -107,6 +107,16 @@ describe("parsePostInput", () => {
     expect(input.audience).toBe(GROUP);
   });
 
+  it.each(["private", "direct"])(
+    "rejects a community audience on a %s post",
+    (visibility) => {
+      const audience = "https://lemmy.example/c/birds";
+      const post = { kind: "note", content: "hi", audience };
+      expect(parsePostInput({ ...post, visibility }).ok).toBe(false);
+      expect(parsePostInput({ ...post, visibility: "public" }).ok).toBe(true);
+    },
+  );
+
   it("normalizes hashtags and drops empties", () => {
     const input = parsed({
       kind: "note",
