@@ -2606,6 +2606,25 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       // separate `Undo(Follow)` is sent for it. A queued auto-`Accept` for this
       // actor dies with the `followers` row (see `#pendingAcceptStillActive`).
       this.#sql.exec(`DELETE FROM followers WHERE actor = ?`, target);
+      // When the account moved, we follow its new address, which does not get
+      // the block: tell it.
+      const moved = this.#followedAddress(target);
+      if (moved && moved !== target) {
+        const undo = {
+          "@context": AS2_NS,
+          id: `${iris.id}#undos/${crypto.randomUUID()}`,
+          actor: iris.id,
+          ...this.#neededChange(
+            { type: "Undo", object: { type: "Follow", object: moved } },
+            iris,
+          ),
+        };
+        if (deliver) {
+          this.#routeRelationshipActivity(undo, JSON.stringify(undo));
+        } else {
+          this.#sql.exec(`DELETE FROM following WHERE actor = ?`, moved);
+        }
+      }
       this.#sql.exec(`DELETE FROM following WHERE actor = ?`, target);
       this.#forgetRejectedFollow(target);
       this.#sql.exec(
@@ -4899,11 +4918,10 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
 
     const ancestors: ClientRow[] = [];
     let parent = parentOf(object);
-    while (
-      parent &&
-      !seen.has(parent) &&
-      ancestors.length < MAX_CONTEXT_ANCESTORS
-    ) {
+    // Both limits count the posts that are read, also those left out.
+    let above = 0;
+    while (parent && !seen.has(parent) && above < MAX_CONTEXT_ANCESTORS) {
+      above += 1;
       seen.add(parent);
       const held = this.#resolveLocalObject(parent);
       const heldRow = held && this.#clientRowBySeq(held.source, held.seq);
@@ -4916,10 +4934,12 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
 
     // Each reply is followed by its own replies, as in Mastodon.
     const descendants: ClientRow[] = [];
+    let below = 0;
     const addReplies = (target: string): void => {
       for (const reply of this.#repliesTo(target)) {
-        if (descendants.length >= MAX_CONTEXT_DESCENDANTS) return;
+        if (below >= MAX_CONTEXT_DESCENDANTS) return;
         if (seen.has(reply)) continue;
+        below += 1;
         seen.add(reply);
         // By IRI, so an edited reply shows its newest text, once.
         const held = this.#resolveLocalObject(reply);

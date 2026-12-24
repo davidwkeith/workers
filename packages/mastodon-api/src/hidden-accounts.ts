@@ -26,6 +26,9 @@ import { buildLinkHeader, pageQuery } from "./pagination.js";
 import { readFields, refuseWrite } from "./statuses-write.js";
 import { createMastodonStore } from "./store.js";
 
+/** Longest mute with an end, in seconds: a hundred years. */
+const MAX_MUTE_SECONDS = 100 * 365 * 24 * 60 * 60;
+
 /** `POST /api/v1/accounts/:id/{block,unblock,mute,unmute}`. */
 export async function handleSetHidden(
   ctx: RouteContext,
@@ -54,7 +57,11 @@ export async function handleSetHidden(
   const fields = active ? await readFields(ctx.request) : {};
   const duration = Number(fields["duration"] ?? 0);
   // A mute that ends at another time than the owner chose, or never.
-  if (!Number.isSafeInteger(duration) || duration < 0) {
+  if (
+    !Number.isInteger(duration) ||
+    duration < 0 ||
+    duration > MAX_MUTE_SECONDS
+  ) {
     return unprocessable("Validation failed: Duration is invalid");
   }
   const state = await backend.setMuting!(actorIri, active, {

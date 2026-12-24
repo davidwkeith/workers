@@ -124,6 +124,40 @@ describe("block", () => {
     expect(await owner.deliver()).toEqual([]);
   });
 
+  it("ends the follow of the new address when the account moved", async () => {
+    const owner = await makeReader();
+    const docs = {
+      [ALICE]: { movedTo: BOB },
+      [BOB]: { alsoKnownAs: [ALICE] },
+    };
+    await owner.follow();
+    const sent = [
+      ...(await owner.deliver(202, docs)),
+      ...(await owner.deliver(202, docs)),
+    ];
+    const follow = sent.find(({ activity }) => activity.type === "Follow")!;
+    await owner.accept(BOB);
+    expect(await owner.block()).toMatchObject({
+      blocking: true,
+      following: false,
+    });
+    expect(await owner.relationship(BOB)).toMatchObject({ following: false });
+    const left = await owner.deliver(202, docs);
+    expect(left.map(({ inbox }) => inbox).sort()).toEqual([
+      `${ALICE}/in`,
+      `${BOB}/in`,
+    ]);
+    expect(left.find(({ inbox }) => inbox === `${BOB}/in`)).toMatchObject({
+      activity: {
+        type: "Undo",
+        actor: owner.me,
+        object: { id: follow.activity.id, type: "Follow", object: BOB },
+      },
+    });
+    // The owner's blocks stay out of the public outbox.
+    expect(await owner.outbox()).toHaveLength(1);
+  });
+
   it("sends nothing for the owner, an unsafe address or no block", async () => {
     const owner = await makeReader();
     for (const target of [owner.me, "https://127.0.0.1/users/x", "x"]) {
@@ -203,6 +237,29 @@ describe("mute", () => {
     expect(await replies()).toBe(1);
     await owner.mute();
     expect(await replies()).toBe(0);
+  });
+
+  it("reads no more of a thread than its limit, with hidden posts too", async () => {
+    const owner = await makeReader();
+    let parent = owner.bob.iri;
+    let last = owner.bob.status;
+    for (let i = 0; i < 70; i++) {
+      const reply = await owner.hold(i < 69 ? ALICE : BOB, {
+        inReplyTo: parent,
+      });
+      await owner.sql(
+        `UPDATE inbox SET target = ? WHERE json_extract(json, '$.object.id') = ?`,
+        parent,
+        reply.iri,
+      );
+      parent = reply.iri;
+      last = reply.status;
+    }
+    await owner.mute();
+    const below = await owner.backend.context!(owner.bob.status);
+    expect(below!.descendants).toEqual([]);
+    const above = await owner.backend.context!(last);
+    expect(above!.ancestors).toEqual([]);
   });
 
   it("refuses the owner and an unsafe address", async () => {

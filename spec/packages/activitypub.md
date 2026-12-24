@@ -91,7 +91,8 @@ large media; bodies **MUST** stream and **MUST NOT** be buffered in the DO.
 - **The Mastodon client API blocks** through the owner follower control below
   (`Block`, `Undo(Block)`), one time for two presses. The `Undo` carries the id
   of the `Block` that was sent (`blocked.block_id`), and a newer one replaces
-  what still waits.
+  what still waits. When the account moved, the follow of its new address ends
+  too, with an `Undo(Follow)`, because the `Block` goes only to the old one.
 - **It mutes** over the internal `__client/mute` route. A mute is a `muted` row
   and no activity: it only keeps the account out of the owner's home timeline,
   notifications and threads until it ends.

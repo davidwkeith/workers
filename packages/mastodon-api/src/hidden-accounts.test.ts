@@ -139,6 +139,7 @@ describe("POST /api/v1/accounts/:id/{block,mute} and their undos", () => {
     ]);
     expect((await mute({ duration: "soon" })).status).toBe(422);
     expect((await mute({ duration: -1 })).status).toBe(422);
+    expect((await mute({ duration: 10_000_000_000_000 })).status).toBe(422);
     expect(backend.calls).toHaveLength(3);
   });
 });
