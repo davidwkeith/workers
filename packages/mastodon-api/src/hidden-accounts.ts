@@ -7,24 +7,17 @@
  * @see spec/packages/mastodon-api.md § Write surface
  */
 
-import { authenticateBearer } from "./auth.js";
+import { refuseUnlessOwner } from "./authorize.js";
 import { OWNER_ACCOUNT_ID } from "./config.js";
 import {
   decodeRemoteAccountId,
   relationshipEntity,
   remoteAccountEntity,
 } from "./entities.js";
-import {
-  accountRequired,
-  invalidToken,
-  mastodonError,
-  recordNotFound,
-  unprocessable,
-} from "./errors.js";
+import { mastodonError, recordNotFound, unprocessable } from "./errors.js";
 import type { RouteContext } from "./handler.js";
 import { buildLinkHeader, pageQuery } from "./pagination.js";
 import { readFields, refuseWrite } from "./statuses-write.js";
-import { createMastodonStore } from "./store.js";
 
 /** Longest mute with an end, in seconds: a hundred years. */
 const MAX_MUTE_SECONDS = 100 * 365 * 24 * 60 * 60;
@@ -78,12 +71,11 @@ export async function handleHiddenAccounts(
   ctx: RouteContext,
   kind: "blocked" | "muted",
 ): Promise<Response> {
-  const token = await authenticateBearer(
-    ctx.request,
-    createMastodonStore(ctx.env),
+  const refusal = await refuseUnlessOwner(
+    ctx,
+    kind === "blocked" ? "read:blocks" : "read:mutes",
   );
-  if (!token) return invalidToken();
-  if (token.accountId === null) return accountRequired();
+  if (refusal) return refusal;
   const { backend } = ctx.config;
   if (!backend?.hiddenAccounts) return Response.json([]);
 

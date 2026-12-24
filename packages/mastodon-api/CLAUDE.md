@@ -52,7 +52,10 @@ removed from `conformance/mastodon-client-api/calls.json`; else CI fails. Run
   These tokens are accepted only by this package's routes; every DPoP-bound
   surface rejects them structurally.
 - **Scopes echoed, never narrowed.** Real clients treat a narrowed grant as an
-  error; enforcement is that write endpoints simply don't exist (404).
+  error. Each route checks its scope instead: a read route starts with
+  `refuseUnlessOwner` or `refuseUnlessToken` (`authorize.ts`), with the scope from
+  Mastodon's documentation, and needs a row in `authorize.test.ts` and in the
+  spec's Scopes table. Without `allowWrites`, the write routes don't exist (404).
 - **D1 for auth state** (`AUTH_DB`, shared binding name, `mastodon_`-prefixed
   tables) — never KV. Codes are single-use via conditional UPDATE.
 - **No login UI.** Owner authentication/consent is the config-injected

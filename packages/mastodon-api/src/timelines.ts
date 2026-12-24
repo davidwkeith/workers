@@ -1,23 +1,17 @@
 /** `GET /api/v1/timelines/home` — the inbox-derived home timeline. */
 
-import { authenticateBearer } from "./auth.js";
+import { refuseUnlessOwner } from "./authorize.js";
 import { statusEntity, entryNeedsOwnerAccount } from "./entities.js";
 import { credentialAccountEntity } from "./entities.js";
-import { accountRequired, invalidToken } from "./errors.js";
 import type { RouteContext } from "./handler.js";
 import { buildLinkHeader, pageQuery } from "./pagination.js";
-import { createMastodonStore } from "./store.js";
 
 const DEFAULT_LIMIT = 20;
 const MAX_LIMIT = 40;
 
 export async function handleHomeTimeline(ctx: RouteContext): Promise<Response> {
-  const token = await authenticateBearer(
-    ctx.request,
-    createMastodonStore(ctx.env),
-  );
-  if (!token) return invalidToken();
-  if (token.accountId === null) return accountRequired();
+  const refusal = await refuseUnlessOwner(ctx, "read:statuses");
+  if (refusal) return refusal;
   if (!ctx.config.backend) return Response.json([]);
 
   const page = await ctx.config.backend.timeline(

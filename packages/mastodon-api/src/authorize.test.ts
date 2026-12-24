@@ -1,0 +1,143 @@
+import { beforeEach, describe, expect, it } from "vitest";
+
+import type { MastodonBackend } from "./backend.js";
+import { api, obtainAccessToken, resetDb, testConfig } from "./test-harness.js";
+
+/** Each route that needs a scope, and the granular scope in Mastodon's docs. */
+const SCOPED: readonly (readonly [string, string])[] = [
+  ["/api/v1/accounts/verify_credentials", "read:accounts"],
+  ["/api/v1/accounts/1", "read:accounts"],
+  ["/api/v1/accounts/1/statuses", "read:statuses"],
+  ["/api/v1/accounts/1/followers", "read:accounts"],
+  ["/api/v1/accounts/1/following", "read:accounts"],
+  ["/api/v1/accounts/relationships", "read:follows"],
+  ["/api/v1/accounts/search?q=a", "read:accounts"],
+  ["/api/v2/search?q=a", "read:search"],
+  ["/api/v1/timelines/home", "read:statuses"],
+  ["/api/v1/statuses/1", "read:statuses"],
+  ["/api/v1/statuses/1/context", "read:statuses"],
+  ["/api/v1/notifications", "read:notifications"],
+  ["/api/v2/notifications", "read:notifications"],
+  ["/api/v1/markers", "read:statuses"],
+  ["/api/v1/follow_requests", "read:follows"],
+  ["/api/v1/favourites", "read:favourites"],
+  ["/api/v1/bookmarks", "read:bookmarks"],
+  ["/api/v1/blocks", "read:blocks"],
+  ["/api/v1/mutes", "read:mutes"],
+  ["/api/v1/filters", "read:filters"],
+  ["/api/v2/filters", "read:filters"],
+  ["/api/v1/lists", "read:lists"],
+  ["/api/v1/conversations", "read:statuses"],
+  ["/api/v1/preferences", "read:accounts"],
+  ["/api/v1/suggestions", "read:accounts"],
+  ["/api/v2/suggestions", "read:accounts"],
+];
+
+/** Holds one post, and finds nothing. */
+const backend: MastodonBackend = {
+  account: async () => ({
+    counts: { followers: 0, following: 0, statuses: 0 },
+  }),
+  timeline: async () => ({ entries: [] }),
+  notifications: async () => ({ entries: [] }),
+  entry: async (id) => ({
+    id,
+    activity: {
+      type: "Create",
+      actor: "https://remote.example/users/alice",
+      object: { type: "Note", content: "<p>for followers</p>" },
+    },
+    receivedAt: 0,
+    objectType: "Note",
+    relayedBy: null,
+  }),
+  search: async () => ({ accounts: [], statuses: [] }),
+};
+
+function send(
+  path: string,
+  token: string | null,
+  init: RequestInit = {},
+): Promise<Response> {
+  return api({ ...testConfig, backend })(
+    new Request(`https://owner.example${path}`, {
+      ...init,
+      headers: token === null ? {} : { authorization: `Bearer ${token}` },
+    }),
+  );
+}
+
+const ownerToken = (scopes: string): Promise<string> =>
+  obtainAccessToken("authorization_code", scopes);
+
+describe("the scope of a read route", () => {
+  beforeEach(resetDb);
+
+  it.each(SCOPED)("GET %s needs %s", async (path, scope) => {
+    // All that the owner approved, except this one scope.
+    const others = [...new Set(SCOPED.map(([, other]) => other))].filter(
+      (other) => other !== scope,
+    );
+    for (const missing of ["push", "write", others.join(" ")]) {
+      const refused = await send(path, await ownerToken(missing));
+      expect(refused.status, missing).toBe(403);
+      expect(await refused.json()).toEqual({
+        error: "This action is outside the authorized scopes",
+      });
+    }
+    for (const granted of [scope, "read", "read write follow push"]) {
+      const res = await send(path, await ownerToken(granted));
+      expect(res.status, granted).toBe(200);
+    }
+    expect((await send(path, null)).status).toBe(401);
+  });
+
+  it.each([
+    "/api/v1/accounts/relationships",
+    "/api/v1/follow_requests",
+    "/api/v1/blocks",
+    "/api/v1/mutes",
+  ])("GET %s accepts Mastodon's older follow scope", async (path) => {
+    expect((await send(path, await ownerToken("follow"))).status).toBe(200);
+  });
+
+  it("opens only verify_credentials to the profile scope", async () => {
+    const token = await ownerToken("profile");
+    for (const [path] of SCOPED) {
+      expect((await send(path, token)).status, path).toBe(
+        path === "/api/v1/accounts/verify_credentials" ? 200 : 403,
+      );
+    }
+  });
+
+  it.each([
+    "/api/v1/apps/verify_credentials",
+    "/api/v1/accounts/1/featured_tags",
+    "/api/v1/announcements",
+  ])("GET %s needs a token but no scope, as in Mastodon", async (path) => {
+    expect((await send(path, await ownerToken("push"))).status).toBe(200);
+    expect((await send(path, null)).status).toBe(401);
+  });
+
+  it("checks the scope before the owner, as Mastodon does", async () => {
+    const path = "/api/v1/timelines/home";
+    const appToken = (scopes: string) =>
+      obtainAccessToken("client_credentials", scopes);
+    expect((await send(path, await appToken("push"))).status).toBe(403);
+    expect((await send(path, await appToken("read"))).status).toBe(422);
+  });
+
+  it("needs write:statuses to save a read position", async () => {
+    const save = async (scopes: string): Promise<number> =>
+      (
+        await send("/api/v1/markers", await ownerToken(scopes), {
+          method: "POST",
+          body: new URLSearchParams({ "home[last_read_id]": "101" }),
+        })
+      ).status;
+    expect(await save("read push")).toBe(403);
+    expect(await save("write:favourites")).toBe(403);
+    expect(await save("write:statuses")).toBe(200);
+    expect(await save("write")).toBe(200);
+  });
+});

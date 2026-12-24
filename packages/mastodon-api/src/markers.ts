@@ -5,27 +5,16 @@
  * one (spec/mastodon-client-api.md, resolved open question).
  */
 
-import { authenticateBearer } from "./auth.js";
+import { refuseUnlessOwner } from "./authorize.js";
 import { markerEntity } from "./entities.js";
-import { accountRequired, invalidToken } from "./errors.js";
 import type { RouteContext } from "./handler.js";
-import { createMastodonStore, type MastodonStore } from "./store.js";
+import { createMastodonStore } from "./store.js";
 
 const TIMELINES = ["home", "notifications"] as const;
 type Timeline = (typeof TIMELINES)[number];
 
 function isTimeline(value: string): value is Timeline {
   return (TIMELINES as readonly string[]).includes(value);
-}
-
-async function requireAccountToken(
-  ctx: RouteContext,
-  store: MastodonStore,
-): Promise<Response | null> {
-  const token = await authenticateBearer(ctx.request, store);
-  if (!token) return invalidToken();
-  if (token.accountId === null) return accountRequired();
-  return null;
 }
 
 function markersResponse(
@@ -45,9 +34,9 @@ function markersResponse(
 
 /** `GET /api/v1/markers?timeline[]=home&timeline[]=notifications`. */
 export async function handleGetMarkers(ctx: RouteContext): Promise<Response> {
+  const refusal = await refuseUnlessOwner(ctx, "read:statuses");
+  if (refusal) return refusal;
   const store = createMastodonStore(ctx.env);
-  const rejection = await requireAccountToken(ctx, store);
-  if (rejection) return rejection;
 
   const requested = [
     ...ctx.url.searchParams.getAll("timeline[]"),
@@ -103,9 +92,9 @@ async function readMarkerUpdates(
 
 /** `POST /api/v1/markers`. */
 export async function handleSaveMarkers(ctx: RouteContext): Promise<Response> {
+  const refusal = await refuseUnlessOwner(ctx, "write:statuses");
+  if (refusal) return refusal;
   const store = createMastodonStore(ctx.env);
-  const rejection = await requireAccountToken(ctx, store);
-  if (rejection) return rejection;
 
   const updates = await readMarkerUpdates(ctx.request);
   const now = Math.floor(Date.now() / 1000);

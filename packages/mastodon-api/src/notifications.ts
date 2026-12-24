@@ -4,7 +4,7 @@
  * backend stores inbound Follows.
  */
 
-import { authenticateBearer } from "./auth.js";
+import { refuseUnlessOwner } from "./authorize.js";
 import {
   NOTIFICATION_TYPES,
   type BackendEntry,
@@ -16,10 +16,8 @@ import {
   entryNeedsOwnerAccount,
   notificationEntity,
 } from "./entities.js";
-import { accountRequired, invalidToken } from "./errors.js";
 import type { RouteContext } from "./handler.js";
 import { buildLinkHeader, pageQuery } from "./pagination.js";
-import { createMastodonStore } from "./store.js";
 
 const DEFAULT_LIMIT = 15;
 const MAX_LIMIT = 30;
@@ -157,12 +155,8 @@ async function notificationPage(
 export async function handleNotifications(
   ctx: RouteContext,
 ): Promise<Response> {
-  const token = await authenticateBearer(
-    ctx.request,
-    createMastodonStore(ctx.env),
-  );
-  if (!token) return invalidToken();
-  if (token.accountId === null) return accountRequired();
+  const refusal = await refuseUnlessOwner(ctx, "read:notifications");
+  if (refusal) return refusal;
 
   const { notifications, link } = await notificationPage(ctx, {
     limit: DEFAULT_LIMIT,
@@ -208,12 +202,8 @@ function groupJson(notification: Record<string, unknown>): string {
 export async function handleGroupedNotifications(
   ctx: RouteContext,
 ): Promise<Response> {
-  const token = await authenticateBearer(
-    ctx.request,
-    createMastodonStore(ctx.env),
-  );
-  if (!token) return invalidToken();
-  if (token.accountId === null) return accountRequired();
+  const refusal = await refuseUnlessOwner(ctx, "read:notifications");
+  if (refusal) return refusal;
 
   const { notifications, link } = await notificationPage(ctx, {
     limit: GROUPED_DEFAULT_LIMIT,

@@ -36,6 +36,11 @@ describe("createMastodonApi shell", () => {
     expect(preflight.headers.get("access-control-allow-origin")).toBe("*");
     const res = await api()(new Request("https://owner.example/api/v1/nope"));
     expect(res.headers.get("access-control-allow-origin")).toBe("*");
+    // A web app sends this one with a new post, and reads the next page's address.
+    expect(preflight.headers.get("access-control-allow-headers")).toContain(
+      "idempotency-key",
+    );
+    expect(res.headers.get("access-control-expose-headers")).toBe("Link");
   });
 
   it("404s a dynamic-route path with malformed percent-encoding instead of throwing", async () => {

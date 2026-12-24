@@ -114,11 +114,13 @@ const DYNAMIC_ROUTES: readonly [string, RegExp, DynamicRouteHandler][] = [
     /^\/api\/v1\/accounts\/([^/]+)\/statuses$/,
     (ctx, id) => handleAccountStatuses(ctx, id),
   ],
-  [
-    "GET",
-    /^\/api\/v1\/accounts\/([^/]+)\/(?:followers|following|featured_tags)$/,
-    (ctx, id) => handleAccountCompanionStub(ctx, id),
-  ],
+  ...(["followers", "following", "featured_tags"] as const).map(
+    (kind): (typeof DYNAMIC_ROUTES)[number] => [
+      "GET",
+      new RegExp(`^/api/v1/accounts/([^/]+)/${kind}$`),
+      (ctx, id) => handleAccountCompanionStub(ctx, id, kind),
+    ],
+  ),
   [
     "POST",
     /^\/api\/v1\/accounts\/([^/]+)\/follow$/,
@@ -150,8 +152,12 @@ const DYNAMIC_ROUTES: readonly [string, RegExp, DynamicRouteHandler][] = [
 
 const CORS_HEADERS = {
   "access-control-allow-origin": "*",
-  "access-control-allow-headers": "authorization, content-type",
+  // Phanpy sends `Idempotency-Key` with a new post.
+  "access-control-allow-headers":
+    "authorization, content-type, idempotency-key",
   "access-control-allow-methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
+  // Without this, a script in a browser cannot read the address of the next page.
+  "access-control-expose-headers": "Link",
 } as const;
 
 function withCors(response: Response): Response {

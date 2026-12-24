@@ -28,7 +28,9 @@ spec records the implemented surface.
   `@dwk/activitypub` in phase 2): `account()` (profile + live counts),
   `timeline(query)`, `notifications(query)`, `entry(id)` — plain-data,
   promise-returning, no Durable Object knowledge in this package.
-- The whole surface is CORS-open (`*`, with preflight) for web clients.
+- The whole surface is CORS-open (`*`, with preflight) for web clients. A script
+  can read `Link` (the address of the next page) and send `Idempotency-Key`,
+  which Phanpy sends with a new post.
 
 ## Endpoint roster (phase 1)
 
@@ -88,8 +90,44 @@ single owner the empty answer is the true one, not a missing feature. Everything
   isolated audience (no other package accepts them), hashed at rest, RFC 7009
   revocable. Scopes are recorded as requested and **echoed as granted, never
   narrowed**; enforcement of a scope is at the endpoint, not by narrowing the
-  grant. The exception's blast radius is **read-only by default** — see the
+  grant (see [Scopes](#scopes)). The exception's blast radius is **read-only by default** — see the
   Write surface below for how it widens when a deployment opts in.
+
+## Scopes
+
+Each route MUST check the scope that
+[Mastodon's documentation](https://docs.joinmastodon.org/api/oauth-scopes/) gives
+for it, so an app reads only what the owner approved. The token needs the scope
+in the table, or the broad `read` (`write` for a write). The scopes of the write
+routes are in the next section.
+
+| Route (`GET` when no method is given) | Scope |
+| --- | --- |
+| `accounts/verify_credentials` | `read:accounts` or `profile` |
+| `accounts/:id`, `accounts/:id/followers`, `accounts/:id/following`, `accounts/search`, `preferences`, `suggestions` (v1 and v2) | `read:accounts` |
+| `timelines/home`, `statuses/:id`, `statuses/:id/context`, `accounts/:id/statuses`, `conversations`, `markers` | `read:statuses` |
+| `POST markers` | `write:statuses` |
+| `notifications` (v1 and v2) | `read:notifications` |
+| `search` (v2) | `read:search` |
+| `accounts/relationships`, `follow_requests` | `read:follows` or `follow` |
+| `blocks` | `read:blocks` or `follow` |
+| `mutes` | `read:mutes` or `follow` |
+| `favourites` | `read:favourites` |
+| `bookmarks` | `read:bookmarks` |
+| `filters` (v1 and v2) | `read:filters` |
+| `lists` | `read:lists` |
+| `apps/verify_credentials`, `accounts/:id/featured_tags`, `announcements` | any valid token |
+| `instance` (v1 and v2), `custom_emojis`, `trends/*` | no token |
+
+- Without the scope the answer is `403` with Mastodon's text:
+  `{"error": "This action is outside the authorized scopes"}`.
+- The read routes and `POST markers` check in Mastodon's order: `401` without a
+  valid token, then `403`, then `422` for an app-level token on a route that
+  needs the owner. The other write routes check the owner (`422`) before the
+  scope (`403`).
+- `follow` is Mastodon's older scope for relationships. It covers the `follows`,
+  `blocks` and `mutes` scopes, read and write.
+- A new read route MUST get its row here and in `authorize.test.ts`.
 
 ## Write surface (opt-in; `config.allowWrites`)
 

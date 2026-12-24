@@ -7,6 +7,7 @@
  */
 
 import { authenticateBearer, tokenHasScope } from "./auth.js";
+import { refuseUnlessOwner, refuseUnlessToken } from "./authorize.js";
 import type {
   BackendEntry,
   BackendPage,
@@ -53,12 +54,8 @@ export async function ownerCredentialAccount(
 export async function handleVerifyAccountCredentials(
   ctx: RouteContext,
 ): Promise<Response> {
-  const token = await authenticateBearer(
-    ctx.request,
-    createMastodonStore(ctx.env),
-  );
-  if (!token) return invalidToken();
-  if (token.accountId === null) return accountRequired();
+  const refusal = await refuseUnlessOwner(ctx, "profile", "read:accounts");
+  if (refusal) return refusal;
 
   return Response.json(await ownerCredentialAccount(ctx));
 }
@@ -73,11 +70,8 @@ export async function handleGetAccount(
   ctx: RouteContext,
   id: string,
 ): Promise<Response> {
-  const token = await authenticateBearer(
-    ctx.request,
-    createMastodonStore(ctx.env),
-  );
-  if (!token) return invalidToken();
+  const refusal = await refuseUnlessToken(ctx, "read:accounts");
+  if (refusal) return refusal;
 
   if (id === OWNER_ACCOUNT_ID) {
     // /accounts/:id returns a plain Account, not the verify_credentials
@@ -105,13 +99,9 @@ export async function handleGetAccount(
 export async function handleRelationships(
   ctx: RouteContext,
 ): Promise<Response> {
-  const token = await authenticateBearer(
-    ctx.request,
-    createMastodonStore(ctx.env),
-  );
-  if (!token) return invalidToken();
   // An app-level token has no user, so no relationships to show it.
-  if (token.accountId === null) return accountRequired();
+  const refusal = await refuseUnlessOwner(ctx, "read:follows");
+  if (refusal) return refusal;
   const relationships = ctx.config.backend?.relationships;
   if (!relationships) return Response.json([]);
 
@@ -199,16 +189,12 @@ export async function handleAccountStatuses(
   ctx: RouteContext,
   id: string,
 ): Promise<Response> {
-  const token = await authenticateBearer(
-    ctx.request,
-    createMastodonStore(ctx.env),
-  );
-  if (!token) return invalidToken();
   // The owner's own posts and the held posts of a remote account can both be
   // followers-only or direct, and any app can get an app-level token with no
   // approval. So only the owner's token may read them, as for the home
   // timeline.
-  if (token.accountId === null) return accountRequired();
+  const refusal = await refuseUnlessOwner(ctx, "read:statuses");
+  if (refusal) return refusal;
 
   const isOwner = id === OWNER_ACCOUNT_ID;
   const actorIri = isOwner ? null : decodeRemoteAccountId(id);
@@ -250,17 +236,18 @@ export async function handleAccountStatuses(
 /**
  * `GET /api/v1/accounts/:id/{followers,following,featured_tags}` — the
  * valid-but-empty answer (Decision 3): clients render an empty list, and the
- * follower/following IRIs are not exposed through the client API in v1.
+ * follower/following IRIs are not exposed through the client API in v1. Mastodon
+ * asks for no scope on `featured_tags`.
  */
 export async function handleAccountCompanionStub(
   ctx: RouteContext,
   id: string,
+  kind: "followers" | "following" | "featured_tags",
 ): Promise<Response> {
-  const token = await authenticateBearer(
-    ctx.request,
-    createMastodonStore(ctx.env),
-  );
-  if (!token) return invalidToken();
+  const refusal = await (kind === "featured_tags"
+    ? refuseUnlessToken(ctx)
+    : refuseUnlessToken(ctx, "read:accounts"));
+  if (refusal) return refusal;
   if (id !== OWNER_ACCOUNT_ID && !decodeRemoteAccountId(id)) {
     return recordNotFound();
   }
