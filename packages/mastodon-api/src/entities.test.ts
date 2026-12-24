@@ -988,6 +988,49 @@ describe("notificationEntity", () => {
     expect(notificationEntity(entry, { baseUrl })!.type).toBe("reblog");
   });
 
+  it.each(["Like", "EmojiReact", "Announce"])(
+    "gives a notification for a held post the post (%s)",
+    (type) => {
+      const post = `${baseUrl}/users/owner/outbox/1`;
+      const entry: BackendEntry = {
+        id: encodeSnowflake(1_753_000_000_003, 1),
+        receivedAt: 1_753_000_000_003,
+        objectType: null,
+        relayedBy: null,
+        activity: {
+          type,
+          actor: "https://remote.example/users/dave",
+          object: post,
+        },
+      };
+      // The backend does not hold it, or the owner deleted it.
+      expect(notificationEntity(entry, { baseUrl })!.status).toBeNull();
+
+      const ownerAccount = { id: "1", acct: "owner" };
+      const notification = notificationEntity(
+        {
+          ...entry,
+          boost: {
+            id: encodeSnowflake(1_753_000_000_000, 1, 1),
+            authorIri: `${baseUrl}/users/owner`,
+            authorIsOwner: true,
+            object: { id: post, type: "Note", content: "<p>mine</p>" },
+          },
+        },
+        { baseUrl, ownerAccount },
+      );
+      expect(notification!.status).toMatchObject({
+        id: encodeSnowflake(1_753_000_000_000, 1, 1),
+        content: "<p>mine</p>",
+        account: ownerAccount,
+        reblog: null,
+      });
+      expect((notification!.account as { acct: string }).acct).toContain(
+        "dave",
+      );
+    },
+  );
+
   it("maps a reply Create into this actor's namespace to a mention notification", () => {
     const entry: BackendEntry = {
       id: encodeSnowflake(1_753_000_000_004, 1),

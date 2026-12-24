@@ -365,6 +365,59 @@ describe("Web Push", () => {
     expect(await list.json()).toEqual([]);
   });
 
+  it("gives an id with which the app opens the post", async () => {
+    const site = new Site(freshConfig());
+    await site.subscribe();
+    const requests = relay();
+    const post = `${site.iri}/outbox/1`;
+    await site.sql(
+      `INSERT INTO outbox (id, json, published_at) VALUES (?, ?, 1790000000000)`,
+      `${post}#create`,
+      JSON.stringify({
+        type: "Create",
+        object: { id: post, type: "Note", content: "<p>My post</p>" },
+      }),
+    );
+    for (const activity of [
+      { type: "Like", object: post },
+      { type: "Announce", object: post },
+      { type: "Create", object: note({ inReplyTo: post }) },
+    ]) {
+      await site.receive(activity);
+      await site.work();
+      // As Ice Cubes does after a tap. It reads each digit of the number, which
+      // `JSON.parse` does not.
+      const text = await app.decrypt(
+        requests.at(-1)!.headers,
+        requests.at(-1)!.body,
+      );
+      const id = /"notification_id":(\d+)/.exec(text)?.[1];
+      const opened = await site.api("GET", `/api/v1/notifications/${id}`);
+      expect(opened.status).toBe(200);
+      const { status } = (await opened.json()) as {
+        status: { id: string; content: string };
+      };
+      expect(status.content).toBe(
+        activity.type === "Create" ? "<p>Hello</p>" : "<p>My post</p>",
+      );
+      const thread = `/api/v1/statuses/${status.id}`;
+      expect((await site.api("GET", thread)).status).toBe(200);
+      expect((await site.api("GET", `${thread}/context`)).status).toBe(200);
+    }
+  });
+
+  it("sends nothing for what the owner dismissed before the push", async () => {
+    const site = new Site(freshConfig());
+    await site.subscribe();
+    const requests = relay();
+    await site.receive({ type: "Like", object: `${site.iri}/outbox/1` });
+    expect(await site.queue()).toHaveLength(1);
+    await site.internal(`${site.iri}/__client/dismiss?all=1`);
+    await site.work();
+    expect(requests).toEqual([]);
+    expect(await site.queue()).toEqual([]);
+  });
+
   it("sends nothing for a follow that ended before the push", async () => {
     const site = new Site(freshConfig());
     await site.subscribe();

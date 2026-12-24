@@ -216,6 +216,25 @@ const INBOX_ACTOR =
 const INBOX_TYPE = "COALESCE(type, json_extract(json, '$.type'))";
 /** A type in the list of notifications. A request to follow is a `follow` there. */
 type ListedNotification = Exclude<PushNotification["type"], "follow_request">;
+/** SQL for the inbox rows that any client read can show. */
+const READABLE_ROW = "verify_state IS NOT 'failed' AND removed_at IS NULL";
+/** The `kv` key of the last inbox `seq` that `notifications/clear` dismissed. */
+const CLEARED_SEQ = "notificationsClearedSeq";
+/**
+ * SQL for the inbox rows that the owner did not dismiss as a notification. A
+ * dismissed activity stays in `inbox`: threads, counts and the backfeed read it.
+ */
+const NOT_DISMISSED = `inbox.dismissed_at IS NULL AND inbox.seq > COALESCE(
+  (SELECT CAST(v AS INTEGER) FROM kv WHERE k = '${CLEARED_SEQ}'), 0)`;
+/** SQL without the accounts that the owner blocked or muted; takes the time now. */
+const notHidden = (kind: "timeline" | "notifications"): string =>
+  `NOT EXISTS (
+     SELECT 1 FROM (
+       SELECT actor FROM blocked
+       UNION ALL
+       SELECT actor FROM muted WHERE (until IS NULL OR until > ?)
+         ${kind === "notifications" ? "AND notifications = 1" : ""}
+     ) hidden WHERE hidden.actor IN (${INBOX_ACTOR}, relayed_by))`;
 /** The activity types behind each Mastodon notification type. */
 const NOTIFICATION_ACTIVITIES: Readonly<
   Record<ListedNotification, readonly string[]>
@@ -225,6 +244,11 @@ const NOTIFICATION_ACTIVITIES: Readonly<
   reblog: ["Announce"],
   follow: ["Follow", "Join"],
 };
+/** The activity types for a `types=mention,follow` parameter; all without one. */
+const activityTypesOf = (types: string | null): readonly string[] =>
+  (types?.split(",") ?? Object.keys(NOTIFICATION_ACTIVITIES)).flatMap(
+    (type) => NOTIFICATION_ACTIVITIES[type as ListedNotification] ?? [],
+  );
 /** SQL for the types of an `Announce`d object that is an activity, not a post. */
 const ANNOUNCED_ACTIVITY_TYPES = [
   ...RELAYED_ACTIVITY_TYPES,
@@ -256,6 +280,7 @@ const REACTED_TO = `COALESCE(inbox.target,
  */
 const notificationRows = (types: readonly string[]): string =>
   `${INBOX_TYPE} IN (${types.map(() => "?").join(", ")})
+   AND ${NOT_DISMISSED}
    AND ${INBOX_ACTOR} IS NOT ?
    AND (${INBOX_TYPE} <> 'Create' OR instr(json, ?) > 0)
    AND (${INBOX_TYPE} <> 'Announce'
@@ -688,6 +713,9 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     // owner dismissed it via `Ignore` (see `#publish`). Mirrors `removed_at`'s
     // tombstone pattern.
     this.#ensureColumn("inbox", "resolved_at", "INTEGER");
+    // Set when the owner dismissed the notification that this row is, from a
+    // Mastodon app. `clear` moves `CLEARED_SEQ` up instead of writing each row.
+    this.#ensureColumn("inbox", "dismissed_at", "INTEGER");
     // Backs both `#listReports` queries (the `COUNT` and the ordered
     // `LIMIT/OFFSET` read) so the table most exposed to a hostile peer's own
     // storage growth — inbound `Flag`s — never falls back to a full scan
@@ -992,6 +1020,24 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         return text(404, "not found");
       }
       return this.#listClientEntries(request, "notifications");
+    }
+    if (path === `${pathOf(iris.id)}/__client/notification`) {
+      if (request.headers.get(INTERNAL_HEADERS.internal) !== "1") {
+        return text(404, "not found");
+      }
+      return this.#clientNotification(request);
+    }
+    if (path === `${pathOf(iris.id)}/__client/unread`) {
+      if (request.headers.get(INTERNAL_HEADERS.internal) !== "1") {
+        return text(404, "not found");
+      }
+      return this.#clientUnread(request);
+    }
+    if (path === `${pathOf(iris.id)}/__client/dismiss`) {
+      if (request.headers.get(INTERNAL_HEADERS.internal) !== "1") {
+        return text(404, "not found");
+      }
+      return this.#clientDismiss(request);
     }
     if (path === `${pathOf(iris.id)}/__client/entry`) {
       if (request.headers.get(INTERNAL_HEADERS.internal) !== "1") {
@@ -4646,6 +4692,131 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     return n > 0 ? type : null;
   }
 
+  /**
+   * Whether an activity in a row that `notificationRows` chose is a
+   * notification. A post there names the owner's address, but perhaps not as a
+   * reply or a mention.
+   */
+  #isNotification(activity: ActivityObject): boolean {
+    const classification = this.#classifyClientEntry(activity);
+    return classification !== null && classification !== "timeline";
+  }
+
+  /**
+   * The notifications of these types (`activityTypesOf`) that the owner's apps
+   * show, as SQL for a query on `inbox`. Check each row with `#isNotification`.
+   */
+  #shownNotifications(types: string | null): {
+    where: string;
+    params: (string | number)[];
+  } {
+    const activityTypes = activityTypesOf(types);
+    return {
+      where: `${notHidden("notifications")} AND ${notificationRows(activityTypes)}`,
+      params: [
+        Date.now(),
+        ...notificationParams(activityTypes, this.#config!.iris.id),
+      ],
+    };
+  }
+
+  /** The notification that a `received_at`/`seq_low` cursor names. */
+  #findNotification(params: URLSearchParams): ClientRow | null {
+    const shown = this.#shownNotifications(null);
+    // Without the fallback of `#findClientRow` to another row of the same
+    // millisecond: a dismissal must not take the wrong one.
+    const [row] = this.#sql
+      .exec<Omit<ClientRow, "source">>(
+        `SELECT seq, json, received_at, relayed_by FROM inbox
+           WHERE received_at = ? AND seq % 32768 = ?
+             AND ${READABLE_ROW} AND ${shown.where} LIMIT 1`,
+        Number(params.get("received_at")),
+        Number(params.get("seq_low")),
+        ...shown.params,
+      )
+      .toArray();
+    return row &&
+      params.get("source") !== "1" &&
+      this.#isNotification(JSON.parse(row.json) as ActivityObject)
+      ? { ...row, source: 0 }
+      : null;
+  }
+
+  /**
+   * `__client/notification?received_at=…&seq_low=…` — one entry of
+   * `__client/notifications`, by its id. An entry that the list does not show
+   * (dismissed, or from a blocked account) is not found.
+   */
+  #clientNotification(request: Request): Response {
+    const row = this.#findNotification(new URL(request.url).searchParams);
+    return row
+      ? json(200, this.#renderClientRow(row))
+      : json(404, { error: "not found" } as JsonValue);
+  }
+
+  /**
+   * `__client/unread?limit=…` — how many entries `__client/notifications` has
+   * after the `since_received_at`/`tie_seq` cursor, up to `limit`. `types` and
+   * `actor` leave the others out.
+   */
+  #clientUnread(request: Request): Response {
+    const { searchParams } = new URL(request.url);
+    const limit = Number(searchParams.get("limit")) || 0;
+    const since = searchParams.get("since_received_at");
+    const actor = searchParams.get("actor");
+    const shown = this.#shownNotifications(searchParams.get("types"));
+    const rows = this.#sql.exec<{ json: string }>(
+      `SELECT json FROM inbox WHERE ${READABLE_ROW} AND ${shown.where}
+         ${actor === null ? "" : `AND ${INBOX_ACTOR} = ?`}
+         ${since === null ? "" : "AND (received_at > ? OR (received_at = ? AND seq % 32768 > ?))"}`,
+      ...shown.params,
+      ...(actor === null ? [] : [actor]),
+      ...(since === null
+        ? []
+        : [
+            Number(since),
+            Number(since),
+            Number(searchParams.get("tie_seq") ?? 0),
+          ]),
+    );
+    let count = 0;
+    // Row by row, so that a long list is not in memory at once.
+    for (const row of rows) {
+      if (count >= limit) break;
+      if (this.#isNotification(JSON.parse(row.json) as ActivityObject)) {
+        count += 1;
+      }
+    }
+    return json(200, { count });
+  }
+
+  /**
+   * `POST __client/dismiss?received_at=…&seq_low=…` — take one entry out of
+   * `__client/notifications` for good, or with `all=1` every one that is there
+   * now. The activities stay stored.
+   */
+  #clientDismiss(request: Request): Response {
+    if (request.headers.get(INTERNAL_HEADERS.publish) !== "1") {
+      return text(403, "Publishing is not enabled");
+    }
+    const { searchParams } = new URL(request.url);
+    if (searchParams.get("all") === "1") {
+      const { seq } = this.#sql
+        .exec<{ seq: number }>(`SELECT COALESCE(MAX(seq), 0) AS seq FROM inbox`)
+        .one();
+      this.#kvPut(CLEARED_SEQ, String(seq));
+      return json(200, {});
+    }
+    const row = this.#findNotification(searchParams);
+    if (!row) return json(404, { error: "not found" } as JsonValue);
+    this.#sql.exec(
+      `UPDATE inbox SET dismissed_at = ? WHERE seq = ?`,
+      Date.now(),
+      row.seq,
+    );
+    return json(200, {});
+  }
+
   /** Whether the owner follows one of these accounts, and it accepted. */
   #followsAny(...actors: (string | null | undefined)[]): boolean {
     return actors.some(
@@ -4695,14 +4866,6 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     // `author=<iri>` restricts a timeline read to one remote actor's rows
     // (`accounts/:id/statuses` for a remote account); the outbox is skipped.
     const author = kind === "timeline" ? url.searchParams.get("author") : null;
-    // `types=mention,follow` restricts a notifications read to these.
-    const activityTypes = (
-      url.searchParams.get("types")?.split(",") ??
-      Object.keys(NOTIFICATION_ACTIVITIES)
-    ).flatMap(
-      (type) => NOTIFICATION_ACTIVITIES[type as ListedNotification] ?? [],
-    );
-    const ownId = this.#config!.iris.id;
     const passesFilter = clientStatusFilter(
       url.searchParams,
       (activity) =>
@@ -4760,34 +4923,25 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       // `removed_at IS NULL`: a moderator-tombstoned post (#376 remove-post)
       // is excluded from the owner's own client-style reads too, not just
       // from the `Undo(Announce)` fanned out to peers.
-      "verify_state IS NOT 'failed' AND removed_at IS NULL", // defensive; see cursor-contract note
+      READABLE_ROW, // defensive; see cursor-contract note
     );
     // In SQL, not in the classify loop, so that one actor's few posts are found
     // however many other rows there are (the loop stops at MAX_SCAN_BATCHES).
     // A relayed row shows as its author's own post, and on the relaying group's
     // profile as a boost. It counts only once its origin confirmed it.
-    const where = author
-      ? `${boundWhere} AND (${INBOX_ACTOR} = ? OR relayed_by = ?)
-           AND (verify_state IS NULL OR verify_state = 'verified')`
-      : // A blocked or muted account is out of the owner's home and
-        // notifications, but its profile still shows its posts.
-        `${boundWhere} AND NOT EXISTS (
-           SELECT 1 FROM (
-             SELECT actor FROM blocked
-             UNION ALL
-             SELECT actor FROM muted WHERE (until IS NULL OR until > ?)
-               ${kind === "notifications" ? "AND notifications = 1" : ""}
-           ) hidden WHERE hidden.actor IN (${INBOX_ACTOR}, relayed_by))
-         ${kind === "notifications" ? `AND ${notificationRows(activityTypes)}` : ""}`;
-    const params = author
-      ? [...boundParams, author, author]
-      : [
-          ...boundParams,
-          Date.now(),
-          ...(kind === "notifications"
-            ? notificationParams(activityTypes, ownId)
-            : []),
-        ];
+    const shown = author
+      ? {
+          where: `(${INBOX_ACTOR} = ? OR relayed_by = ?)
+             AND (verify_state IS NULL OR verify_state = 'verified')`,
+          params: [author, author],
+        }
+      : kind === "notifications"
+        ? this.#shownNotifications(url.searchParams.get("types"))
+        : // A blocked or muted account is out of the owner's home and
+          // notifications, but its profile still shows its posts.
+          { where: notHidden(kind), params: [Date.now()] };
+    const where = `${boundWhere} AND ${shown.where}`;
+    const params = [...boundParams, ...shown.params];
 
     const order = oldestFirst ? "ASC" : "DESC";
     const matches: {
@@ -4865,9 +5019,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         const classification = this.#classifyClientEntry(activity);
         let wanted: boolean;
         if (kind === "notifications") {
-          // `notificationRows` chose the row. A post in it names the owner's
-          // address, but perhaps not as a reply or a mention.
-          wanted = classification !== null && classification !== "timeline";
+          wanted = this.#isNotification(activity);
         } else if (author) {
           // On a profile, a reply to the owner and a boost are posts too.
           // A boost of a post that is not held has nothing to show.
@@ -5019,9 +5171,9 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
    * locally, so the Mastodon client API can thread replies and render boosts.
    * Pure SQL, never a network fetch (resolving a target we do not hold stays
    * a documented gap): a reply whose `inReplyTo` names a locally-stored post
-   * carries that post's snowflake coordinates + author (`replyTo`), and a
-   * bare-IRI `Announce` of a locally-stored post carries that post's embedded
-   * object so the reblog renders with real content (`boost`).
+   * carries that post's snowflake coordinates + author (`replyTo`), and an
+   * `Announce` or a like of a locally-stored post carries that post's embedded
+   * object (`boost`), so that the reblog and the notification show the post.
    */
   #clientResolved(activity: JsonValue): {
     replyTo?: {
@@ -5098,27 +5250,20 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       }
       return resolved;
     }
-    if (type === "Announce") {
-      // Only a bare-IRI boost needs hydration — an embedded object already
-      // renders. `objectId` returns the IRI for both the bare-string and
-      // embedded-with-id shapes, but we only hydrate when the stored `object`
-      // is the bare string (an embedded object is self-sufficient).
-      const object = record.object;
-      if (typeof object === "string") {
-        const target = this.#resolveLocalObject(object);
-        if (target && target.object !== null) {
-          return {
-            boost: {
-              receivedAt: target.receivedAt,
-              seq: target.seq,
-              source: target.source,
-              authorIri: target.authorIri,
-              object: target.object,
-            },
-          };
-        }
+    if (type === "Announce" || type === "Like" || type === "EmojiReact") {
+      // Also when the activity has the post in it: that copy is the sender's.
+      const target = this.#resolveLocalObject(objectId(record.object) ?? "");
+      if (target && target.object !== null) {
+        return {
+          boost: {
+            receivedAt: target.receivedAt,
+            seq: target.seq,
+            source: target.source,
+            authorIri: target.authorIri,
+            object: target.object,
+          },
+        };
       }
-      return {};
     }
     return {};
   }
@@ -6740,8 +6885,8 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
 
   /**
    * What a queued push says, from the row as it is now. `null` when there is
-   * nothing to say any more: it was undone or removed, it is old, or the owner
-   * blocked or muted the account since. `"unverified"` while its origin has not
+   * nothing to say any more: it was undone, removed or dismissed, it is old, or
+   * the owner blocked or muted the account since. `"unverified"` while its origin has not
    * confirmed a relayed activity: a push cannot be taken back.
    */
   #pushNotification(row: PushRow): PushNotification | "unverified" | null {
@@ -6753,7 +6898,8 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         verify_state: string | null;
       }>(
         `SELECT json, received_at, relayed_by, verify_state FROM inbox
-           WHERE seq = ? AND removed_at IS NULL AND received_at > ?`,
+           WHERE seq = ? AND removed_at IS NULL AND received_at > ?
+             AND ${NOT_DISMISSED}`,
         row.inbox_seq,
         Date.now() - PUSH_TTL_MS,
       )

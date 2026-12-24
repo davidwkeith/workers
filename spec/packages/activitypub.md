@@ -98,6 +98,15 @@ large media; bodies **MUST** stream and **MUST NOT** be buffered in the DO.
 - **It mutes** over the internal `__client/mute` route. A mute is a `muted` row
   and no activity: it only keeps the account out of the owner's home timeline,
   notifications and threads until it ends.
+- **It dismisses notifications** over the internal `__client/dismiss` route. One
+  sets `inbox.dismissed_at`; all of them move the `kv` entry
+  `notificationsClearedSeq` up to the last `inbox` row, and later rows are above
+  it. `notificationRows` leaves both out, so the list, a single entry
+  (`__client/notification`), the unread count (`__client/unread`) and Web Push
+  agree. The rows MUST stay: threads, counts and the backfeed read them.
+- **A like or a boost names the post by an address**, and the client reads add
+  the post from the copy that the actor holds. They never use a copy inside the
+  activity, because that one is the sender's.
 - **A deleted post leaves the outbox collection** and `totalItems`; its `Delete`
   stays. The number of posts (`__stats`, NodeInfo `localPosts`) counts the
   public `Create`s that are not deleted, and no other activity.
@@ -839,7 +848,8 @@ sent, and when.
   send it again. A push service that took a message while the object stopped can
   still get it twice.
 - The alarm reads the row again before each try. It MUST NOT send for an activity
-  that was undone or removed, for a follow that ended, for a request that the
+  that was undone or removed, for a notification that the owner dismissed, for a
+  follow that ended, for a request that the
   owner answered, or for an account that the owner blocked, or muted with its
   notifications.
 - A relayed activity MUST wait until its origin confirmed it, unless

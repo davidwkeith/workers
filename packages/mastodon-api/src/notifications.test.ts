@@ -5,8 +5,10 @@ import type {
   BackendEntry,
   BackendNotificationQuery,
   BackendPageQuery,
+  BackendUnreadQuery,
   MastodonBackend,
 } from "./backend.js";
+import { encodeRemoteAccountId } from "./entities.js";
 import { encodeSnowflake } from "./snowflake.js";
 
 function fakeBackend(entries: unknown[]): MastodonBackend {
@@ -595,5 +597,179 @@ describe("GET /api/v2/notifications", () => {
     await get("?limit=1000", backend, { default: 15, max: 5 });
     await get("", backend);
     expect(queries.map((q) => q.limit)).toEqual([80, 5, 40]);
+  });
+});
+
+describe("one notification, and the calls that change the list", () => {
+  const AT = 1_753_000_000_000;
+  const CAROL = "https://remote.example/users/carol";
+  const likeId = encodeSnowflake(AT + 1, 1);
+  const postId = encodeSnowflake(AT, 1, 1);
+  const post = "https://owner.example/users/owner/outbox/1";
+  const like: BackendEntry = {
+    id: likeId,
+    receivedAt: AT + 1,
+    objectType: null,
+    relayedBy: null,
+    activity: { type: "Like", actor: CAROL, object: post },
+    boost: {
+      id: postId,
+      authorIri: "https://owner.example/users/owner",
+      authorIsOwner: true,
+      object: { id: post, type: "Note", content: "<p>My post</p>" },
+      interactions: { replies: 0, favourites: 1, reblogs: 0 },
+    },
+  };
+
+  /** A site that holds the like, and records what the routes ask. */
+  async function site(
+    scopes?: string,
+    overrides: Partial<Parameters<typeof api>[0]> = {},
+  ) {
+    await resetDb();
+    const token = await obtainAccessToken("authorization_code", scopes);
+    const calls: unknown[] = [];
+    const backend: MastodonBackend = {
+      ...fakeBackend([like]),
+      notification: async (id) => {
+        calls.push(id);
+        return id === likeId ? like : null;
+      },
+      unreadNotifications: async (query) => {
+        calls.push(query);
+        return 3;
+      },
+      dismissNotification: async (id) => {
+        calls.push(id);
+        return id === likeId;
+      },
+      clearNotifications: async () => {
+        calls.push("clear");
+      },
+    };
+    const send = (method: string, path: string, body?: BodyInit) =>
+      api({ ...testConfig, allowWrites: true, backend, ...overrides })(
+        new Request(`https://owner.example/api/v1/${path}`, {
+          method,
+          headers: { authorization: `Bearer ${token}` },
+          body,
+        }),
+      );
+    return { calls, send };
+  }
+
+  it("shows one notification with the post that was liked", async () => {
+    const { send } = await site();
+    const response = await send("GET", `notifications/${likeId}`);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      id: likeId,
+      type: "favourite",
+      account: { acct: "carol@remote.example" },
+      status: {
+        id: postId,
+        content: "<p>My post</p>",
+        favourites_count: 1,
+        // The owner's real account, and not one made from the address.
+        account: { id: "1", acct: "owner" },
+      },
+    });
+  });
+
+  it("answers 404 for a notification that is not there", async () => {
+    const { send, calls } = await site();
+    expect((await send("GET", "notifications/123")).status).toBe(404);
+    expect((await send("POST", "notifications/123/dismiss")).status).toBe(404);
+    expect(calls).toEqual(["123", "123"]);
+    // Other calls in Mastodon, and not ids.
+    for (const path of ["requests", "policy", "-1", "1.5"]) {
+      const response = await send("GET", `notifications/${path}`);
+      expect(response.status, path).toBe(404);
+    }
+    expect(calls).toHaveLength(2);
+  });
+
+  it("counts what is newer than the saved read position", async () => {
+    const { send, calls } = await site();
+    const count = async (query = "") => {
+      const response = await send("GET", `notifications/unread_count${query}`);
+      expect(response.status).toBe(200);
+      return ((await response.json()) as { count: number }).count;
+    };
+    const last = () => calls.at(-1) as BackendUnreadQuery;
+    expect(await count()).toBe(3);
+    expect(last()).toEqual({ limit: 100 });
+
+    await send(
+      "POST",
+      "markers",
+      new URLSearchParams({ "notifications[last_read_id]": likeId }),
+    );
+    await count();
+    expect(last()).toEqual({ limit: 100, sinceId: likeId });
+    await count(
+      `?limit=5000&types[]=mention&types[]=follow&exclude_types[]=follow&account_id=${encodeRemoteAccountId(CAROL)}`,
+    );
+    expect(last()).toEqual({
+      limit: 1000,
+      sinceId: likeId,
+      types: ["mention"],
+      actor: CAROL,
+    });
+
+    // Nothing can match, so there is nothing to ask.
+    const asked = calls.length;
+    expect(await count("?types[]=poll")).toBe(0);
+    expect(await count("?account_id=1")).toBe(0);
+    expect(calls).toHaveLength(asked);
+  });
+
+  it("dismisses one, or all", async () => {
+    const { send, calls } = await site();
+    for (const path of [`${likeId}/dismiss`, "clear"]) {
+      const response = await send("POST", `notifications/${path}`);
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({});
+    }
+    expect(calls).toEqual([likeId, "clear"]);
+  });
+
+  it("needs write:notifications to dismiss", async () => {
+    const paths = [`${likeId}/dismiss`, "clear"];
+    const others = "read push follow write:statuses write:favourites";
+    const refused = await site(others);
+    for (const path of paths) {
+      const response = await refused.send("POST", `notifications/${path}`);
+      expect(response.status, path).toBe(403);
+    }
+    expect(refused.calls).toEqual([]);
+    const granted = await site("write:notifications");
+    for (const path of paths) {
+      const response = await granted.send("POST", `notifications/${path}`);
+      expect(response.status, path).toBe(200);
+    }
+  });
+
+  it("has no route to dismiss without allowWrites", async () => {
+    const { send, calls } = await site(undefined, { allowWrites: false });
+    for (const path of [`${likeId}/dismiss`, "clear"]) {
+      const response = await send("POST", `notifications/${path}`);
+      expect(response.status, path).toBe(404);
+    }
+    expect(calls).toEqual([]);
+    expect((await send("GET", `notifications/${likeId}`)).status).toBe(200);
+  });
+
+  it("answers 404 when the backend has none of these", async () => {
+    const { send } = await site(undefined, { backend: fakeBackend([like]) });
+    for (const [method, path] of [
+      ["GET", likeId],
+      ["GET", "unread_count"],
+      ["POST", `${likeId}/dismiss`],
+      ["POST", "clear"],
+    ] as const) {
+      const response = await send(method, `notifications/${path}`);
+      expect(response.status, path).toBe(404);
+    }
   });
 });
