@@ -80,6 +80,8 @@ describe("postMatches", () => {
   });
 
   it("does not fail on odd input", () => {
+    expect(postMatches(["jam"], { content: "a < b jam" })).toBe(true);
+    expect(postMatches(["jam"], { content: "<p>jam</p><b" })).toBe(true);
     expect(postMatches(["a"], { content: 5, name: null })).toBe(false);
     expect(postMatches(["&#x110000;"], { content: "&#x110000;" })).toBe(true);
   });

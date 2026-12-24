@@ -65,11 +65,27 @@ const ENTITIES: Readonly<Record<string, string>> = {
   nbsp: " ",
 };
 
-/** The text a reader sees in a post's HTML. For matching only, not for output. */
+/** Tags whose end is also the end of a word. */
+const BREAKING_TAG = /^(?:br|\/p|\/li|\/div|\/h\d)\b/i;
+
+/**
+ * The words a reader sees in a post's HTML. Only for matching: the result is
+ * never sent anywhere, so this takes tags out and does not make HTML safe.
+ */
 function visibleText(html: string): string {
-  return html
-    .replace(/<(?:br|\/p|\/li|\/div|\/h\d)\b[^>]*>/gi, " ")
-    .replace(/<[^>]*>/g, "")
+  const parts: string[] = [];
+  let at = 0;
+  while (at < html.length) {
+    const open = html.indexOf("<", at);
+    const close = open < 0 ? -1 : html.indexOf(">", open);
+    if (close < 0) break;
+    parts.push(html.slice(at, open));
+    if (BREAKING_TAG.test(html.slice(open + 1, close))) parts.push(" ");
+    at = close + 1;
+  }
+  parts.push(html.slice(at));
+  return parts
+    .join("")
     .replace(/&(?:#(\d{1,7})|#x([\da-f]{1,6})|([a-z]+));/gi, (all, d, h, n) => {
       if (n) return ENTITIES[String(n).toLowerCase()] ?? all;
       const code = d ? Number(d) : Number.parseInt(String(h), 16);
