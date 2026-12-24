@@ -213,6 +213,7 @@ and the home timeline work. These views failed:
    Added in #661, not yet seen in the app.
 4. **Edit profile** — no route for `PATCH /api/v1/accounts/update_credentials`.
 5. **Unfollow** — no route for `POST /api/v1/accounts/:id/unfollow`.
+   Added in #662, not yet seen in the app.
 
 The procedure above does not open these views, so a client could pass it and
 still fail there. [`mastodon-client-api/`](./mastodon-client-api/README.md) now
