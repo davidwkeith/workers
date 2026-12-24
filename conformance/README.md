@@ -132,6 +132,9 @@ without recording its conformance green will fail.
 | Package           | Standard  | Suite(s)                                             |
 | ----------------- | --------- | ---------------------------------------------------- |
 | `@dwk/micropub`   | Micropub  | [micropub.rocks](https://micropub.rocks/)            |
+| `@dwk/webauthn`   | WebAuthn  | the test vectors of [Level 3](https://www.w3.org/TR/webauthn-3/), in the package's tests |
+| `@dwk/vc`         | Verifiable Credentials | the W3C vectors for [`eddsa-jcs-2022`](https://github.com/w3c/vc-di-eddsa) and [`ecdsa-jcs-2019`](https://github.com/w3c/vc-di-ecdsa), in the package's tests |
+| `@dwk/http-signatures` | RFC 9421 | the request examples of Appendix B.2, in the package's tests |
 | `@dwk/webmention` | Webmention| [webmention.rocks](https://webmention.rocks/) (recv + send) |
 | `@dwk/solid-pod`  | Solid     | Solid conformance test harness + real-client interop |
 | `@dwk/webdav`     | WebDAV    | [litmus](http://www.webdav.org/neon/litmus/) (basic, copymove, props, locks) |
@@ -284,6 +287,13 @@ below is the quick reference:
    Lemmy.
 5. Record `activitypub-federation` -> `targets` -> `lemmy` as `passing` with
    the run date.
+
+## Vector suites
+
+A suite made of published test vectors runs in-process with `pnpm test`, so CI runs
+it on every PR and it has no deployed target. It is `passing` while those tests are
+in the package and green. The test file names its source and says which vectors the
+package refuses on purpose.
 
 ## Central mode (scale-out) live verification
 

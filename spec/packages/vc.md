@@ -56,6 +56,13 @@ signature primitives, making this a low-marginal-cost capability.
 
 ## Conformance / testing
 
+- **W3C test vectors** (`vc-data-integrity-jcs` in `conformance/status.json`): the
+  published vectors for `eddsa-jcs-2022` and `ecdsa-jcs-2019` (P-256 and P-384),
+  in `src/w3c-vectors.test.ts`. They publish each key as a Multikey, so `verifyProof`
+  MUST accept Ed25519, P-256 and P-384 keys in that form. The W3C
+  [VCDM 2.0 suite](https://github.com/w3c/vc-data-model-2.0-test-suite) is not used:
+  it signs its input with `eddsa-rdfc-2022`, and this package ships no RDF
+  canonicalizer (script-size budget).
 - W3C VCDM 2.0, Data Integrity, and did:web. Confirm credential `@context`
   documents fit the `@dwk/rdf` v1 JSON-LD subset
   ([open-questions.md](../open-questions.md) §4). See

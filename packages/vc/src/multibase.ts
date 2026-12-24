@@ -34,6 +34,8 @@ export const MULTIBASE_BASE64URL = "u";
  * Encoded as unsigned LEB128 varints (the on-disk multicodec form).
  */
 export const MULTICODEC_ED25519_PUB = Uint8Array.of(0xed, 0x01);
+const MULTICODEC_P256_PUB = Uint8Array.of(0x80, 0x24);
+const MULTICODEC_P384_PUB = Uint8Array.of(0x81, 0x24);
 
 /** Encode raw bytes as base58-btc (no multibase prefix). */
 export function base58btcEncode(bytes: Uint8Array): string {
@@ -164,26 +166,94 @@ export function encodeEd25519Multikey(rawPublicKey: Uint8Array): string {
 
 /** The raw key bytes and key type recovered from a `publicKeyMultibase`. */
 export interface DecodedMultikey {
-  readonly keyType: "Ed25519";
+  readonly keyType: "Ed25519" | "P-256" | "P-384";
+  /**
+   * The key as Web Crypto's `raw` import takes it: 32 bytes for Ed25519, the
+   * uncompressed point (`0x04 ‖ x ‖ y`) for P-256 and P-384.
+   */
   readonly rawPublicKey: Uint8Array;
+}
+
+/** `y² = x³ - 3x + b (mod p)`; both primes are 3 mod 4. */
+interface Curve {
+  readonly p: bigint;
+  readonly b: bigint;
+}
+
+const P256: Curve = {
+  p: 0xffffffff00000001000000000000000000000000ffffffffffffffffffffffffn,
+  b: 0x5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604bn,
+};
+const P384: Curve = {
+  p: 0xfffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeffffffff0000000000000000ffffffffn,
+  b: 0xb3312fa7e23ee7e4988e056be3f82d19181d9c6efe8141120314088f5013875ac656398d8a2ed19d2a85c8edd3ec2aefn,
+};
+
+function powMod(base: bigint, exponent: bigint, modulus: bigint): bigint {
+  let result = 1n;
+  let factor = base % modulus;
+  for (let e = exponent; e > 0n; e >>= 1n) {
+    if (e & 1n) result = (result * factor) % modulus;
+    factor = (factor * factor) % modulus;
+  }
+  return result;
+}
+
+/**
+ * Expand a compressed SEC1 point (`0x02`/`0x03 ‖ x`), the only EC form a
+ * Multikey holds, to `0x04 ‖ x ‖ y`. Not every runtime imports a compressed
+ * point. The key is public, so the arithmetic need not be constant-time.
+ */
+function decompressPoint(point: Uint8Array, { p, b }: Curve): Uint8Array {
+  const sign = point[0];
+  if (sign !== 0x02 && sign !== 0x03) {
+    throw new Error("@dwk/vc: malformed Multikey: not a compressed EC point");
+  }
+  const size = point.length - 1;
+  let x = 0n;
+  for (const byte of point.subarray(1)) x = (x << 8n) | BigInt(byte);
+  if (x >= p) {
+    throw new Error(
+      "@dwk/vc: malformed Multikey: EC point is not on its curve",
+    );
+  }
+  const square = ((((x * x - 3n) * x + b) % p) + p) % p;
+  let y = powMod(square, (p + 1n) >> 2n, p);
+  if ((y * y) % p !== square) {
+    throw new Error(
+      "@dwk/vc: malformed Multikey: EC point is not on its curve",
+    );
+  }
+  if ((y & 1n) !== BigInt(sign & 1)) y = p - y;
+  const out = new Uint8Array(1 + 2 * size);
+  out[0] = 0x04;
+  out.set(point.subarray(1), 1);
+  for (let i = out.length - 1; i > size; i--) {
+    out[i] = Number(y & 0xffn);
+    y >>= 8n;
+  }
+  return out;
+}
+
+function hasPrefix(bytes: Uint8Array, prefix: Uint8Array): boolean {
+  return prefix.every((byte, i) => bytes[i] === byte);
 }
 
 /**
  * Decode a `Multikey` `publicKeyMultibase` value into its raw key bytes,
- * validating the multicodec prefix. Only Ed25519 is supported as a Multikey;
- * other key types are published as `publicKeyJwk` instead.
+ * validating the multicodec prefix and the length: Ed25519, P-256 or P-384.
  */
 export function decodeMultikey(publicKeyMultibase: string): DecodedMultikey {
   const bytes = decodeMultibase(publicKeyMultibase);
-  if (
-    bytes.length === MULTICODEC_ED25519_PUB.length + 32 &&
-    bytes[0] === MULTICODEC_ED25519_PUB[0] &&
-    bytes[1] === MULTICODEC_ED25519_PUB[1]
-  ) {
-    return {
-      keyType: "Ed25519",
-      rawPublicKey: bytes.slice(MULTICODEC_ED25519_PUB.length),
-    };
+  const key = bytes.slice(2);
+  if (hasPrefix(bytes, MULTICODEC_ED25519_PUB) && key.length === 32) {
+    return { keyType: "Ed25519", rawPublicKey: key };
+  }
+  if (hasPrefix(bytes, MULTICODEC_P256_PUB) && key.length === 33) {
+    return { keyType: "P-256", rawPublicKey: decompressPoint(key, P256) };
+  }
+  if (hasPrefix(bytes, MULTICODEC_P384_PUB) && key.length === 49) {
+    return { keyType: "P-384", rawPublicKey: decompressPoint(key, P384) };
   }
   throw new Error("@dwk/vc: unsupported or malformed Multikey prefix");
 }

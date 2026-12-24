@@ -261,7 +261,7 @@ describe("ecdsa-jcs-2019", () => {
     });
   }
 
-  it("rejects a Multikey verification method for an EC proof", async () => {
+  it("rejects an Ed25519 Multikey for an EC proof", async () => {
     const { privateJwk } = await ecMaterial("P-256");
     const { multikeyVm } = await ed25519Material();
     const signer = await importSigner(privateJwk);
