@@ -337,7 +337,8 @@
         "vc-data-model-2.0": {
           "status": "not-applicable",
           "report": null,
-          "lastRun": null
+          "lastRun": null,
+          "reason": "The W3C suite needs a cryptosuite with RDF canonicalization (eddsa-rdfc-2022), and this package has only the JCS ones. vc-data-integrity-jcs covers proof verification, not the rules of the data model."
         }
       },
       "integration": {
