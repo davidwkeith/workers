@@ -175,8 +175,12 @@ outside the group must be ignored. Changesets refuses a changeset that names
 both an ignored package and one that is not, and `.changeset/pre/` has some. The
 script splits those first.
 
-> These steps come from the source of Changesets 3.2.0. Nobody has done a group
-> release yet, so read the diff of step 4 with care.
+> The version steps were rehearsed with Changesets 3.2.0 in a copy of this
+> repository. Nobody has published a group yet, so read the diff of step 4 with
+> care.
+>
+> Use a full clone. In a shallow one, `changeset version` does not finish:
+> `git fetch --unshallow` corrects that.
 
 1. Publish a beta of everything that is pending (the routine path above). Between
    steps 4 and 7 no other release can go out.

@@ -358,11 +358,13 @@ test("findMissingCases accepts only the title of a real test", () => {
         },
       },
       testsOf: () =>
-        'it("writes (and reads) quads", …);\n it(\n  "a long title", …);\n// "only a comment"',
+        'it("writes (and reads) quads", …);\n it(\n  "a long title", …);\n// "only a comment"\n // it("commented out", …);\n it.skip("skipped", …);',
     });
   assert.deepEqual(run(["writes (and reads) quads", "a long title"]), []);
   assert.match(run(["writes"])[0], /no test has the title "writes"/);
-  assert.equal(run(["only a comment"]).length, 1);
+  for (const title of ["only a comment", "commented out", "skipped"]) {
+    assert.equal(run([title]).length, 1, title);
+  }
   assert.match(run([])[0], /names no test/);
 });
 

@@ -76,8 +76,8 @@ recorded evidence:
 
 So each of these libs needs a deliberate call on the **suites** side:
 
-- `@dwk/rdf`, `@dwk/mcp`, `@dwk/mf2` and `@dwk/http-signatures` have a published
-  suite. See [Library suites](#library-suites).
+- `@dwk/rdf`, `@dwk/mcp` and `@dwk/http-signatures` have a published suite. See
+  [Library suites](#library-suites).
 - `@dwk/dpop`, `@dwk/wac`, `@dwk/log`, `@dwk/oauth`, `@dwk/safe-fetch`,
   `@dwk/esi` and `@dwk/calendar` have an `external` suite entry with the status
   `not-applicable`. Its `reason` says why no published suite fits.
@@ -142,7 +142,6 @@ without recording its conformance green will fail.
 | `@dwk/indieauth`  | IndieAuth | integration, plus a manual run of [indieauth.rocks](https://github.com/aaronpk/indieauth.rocks) (server tests; the gate does not need it) |
 | `@dwk/rdf`        | RDF 1.1   | [W3C RDF tests](https://github.com/w3c/rdf-tests) (Turtle, TriG, N-Triples, N-Quads) |
 | `@dwk/mcp`        | MCP       | [MCP conformance suite](https://github.com/modelcontextprotocol/conformance) (lifecycle, ping and tools) |
-| `@dwk/mf2`        | Microformats2 | [microformats tests](https://github.com/microformats/tests) (h-entry part) |
 | other libraries   | —         | unit/integration only, with a `reason` in `status.json` |
 
 ## Library suites

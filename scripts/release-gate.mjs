@@ -225,6 +225,9 @@ export function readTests(dir, root = ROOT) {
  * Find integration rows that claim "passing" without named tests as evidence.
  * Returns a list of human-readable violation strings.
  *
+ * This reads the source, not a test report. It refuses `it.skip` and a line
+ * comment, but it does not see a `describe.skip` or a block comment around a test.
+ *
  * @param {{ packages: { name: string, dir: string }[], status: any, testsOf?: (dir: string) => string }} input
  * @returns {string[]}
  */
@@ -243,8 +246,10 @@ export function findMissingCases({ packages, status, testsOf = readTests }) {
     const tests = testsOf(pkg.dir);
     for (const title of cases) {
       // The title as the first argument of it(...), on its line or the next.
+      // it( must start the line, so that a commented-out test does not count.
       const call = new RegExp(
-        `\\bit\\(\\s*${escapeRegExp(JSON.stringify(title))}`,
+        `^[ \\t]*it\\(\\s*${escapeRegExp(JSON.stringify(title))}`,
+        "m",
       );
       if (!call.test(tests)) {
         violations.push(
