@@ -58,7 +58,9 @@ export interface ListInteractionsOptions {
 
 /**
  * List the interactions that currently stand on the actor's own public posts,
- * newest first.
+ * newest first. A site can publish the list: a reply that is not for the public
+ * (followers-only, direct, no addressing, or edited to one of these) and a
+ * followers-only boost are left out.
  */
 export async function listInteractions(
   options: ListInteractionsOptions,

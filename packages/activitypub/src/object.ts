@@ -4208,7 +4208,8 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
    * on this actor's own public posts, newest first: inbox rows whose object,
    * or whose reply target, is one of the outbox's `Create`d objects. Undone
    * reactions and boosts and deleted replies are gone from the inbox, so this
-   * is a snapshot a consumer can reconcile against. Authors come from the
+   * is a snapshot a consumer can reconcile against. The consumer publishes it,
+   * so a reply or a boost that is not for the public is left out. Authors come from the
    * actor cache when it has them. Content is the peer's raw HTML: the consumer
    * sanitizes it before display.
    */
@@ -4219,14 +4220,20 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       Number.isFinite(requested) && requested > 0
         ? Math.min(requested, 1000)
         : 500;
-    const rows = this.#sql
-      .exec<{
-        json: string;
-        received_at: number;
-        oid: string;
-        ourl: string | null;
-      }>(
-        `WITH own AS (
+    type InteractionRow = {
+      json: string;
+      received_at: number;
+      oid: string;
+      ourl: string | null;
+    };
+    // The sort holds every match, so it gets no bodies: the loop below reads
+    // them one at a time.
+    const hits = this.#sql.exec<{
+      seq: number;
+      oid: string;
+      ourl: string | null;
+    }>(
+      `WITH own AS (
            SELECT o.id AS aid, json_extract(o.json, '$.object.id') AS oid,
                   json_extract(o.json, '$.object.url') AS ourl
              FROM outbox o
@@ -4237,28 +4244,25 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
          -- CROSS JOIN pins own (the owner's posts) as the outer loop, so
          -- each post is one seek on idx_inbox_target_seq, never an inbox scan.
          hits AS (
-           SELECT i.seq, i.json, i.received_at, i.verify_state, i.removed_at,
+           SELECT i.seq, i.verify_state, i.removed_at,
                   own.oid, own.ourl
              FROM own CROSS JOIN inbox i
             WHERE i.target = own.oid
            UNION ALL
-           SELECT i.seq, i.json, i.received_at, i.verify_state, i.removed_at,
+           SELECT i.seq, i.verify_state, i.removed_at,
                   own.oid, own.ourl
              FROM own CROSS JOIN inbox i
             WHERE i.target = own.aid AND own.aid <> own.oid
          )
-         SELECT json, received_at, oid, ourl FROM hits
+         SELECT seq, oid, ourl FROM hits
           -- Only directly signed or verified rows: a group-relayed activity
           -- stays 'pending' until its origin is verified (§2.2), and the
           -- consumer publishes what this returns.
           WHERE (verify_state IS NULL OR verify_state = 'verified')
             AND removed_at IS NULL
-          ORDER BY seq DESC
-          LIMIT ?`,
-        limit,
-      )
-      .toArray();
-    const items = rows.flatMap((row): JsonValue[] => {
+          ORDER BY seq DESC`,
+    );
+    const toItem = (row: InteractionRow): JsonValue[] => {
       const activity = JSON.parse(row.json) as Record<string, JsonValue>;
       const id = typeof activity.id === "string" ? activity.id : undefined;
       const actor = actorIri(activity.actor);
@@ -4275,9 +4279,27 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         !Array.isArray(activity.object)
           ? (activity.object as Record<string, JsonValue>)
           : undefined;
-      // An edited reply: overlay its author's latest `Update`.
-      if (kind === "reply" && typeof object?.id === "string") {
-        object = { ...object, ...this.#latestUpdate(object.id, actor) };
+      if (kind === "reply") {
+        // An edited reply: overlay its author's latest `Update`. The edit has
+        // its own readers, so what it leaves out is not taken from the `Create`.
+        const update =
+          typeof object?.id === "string"
+            ? this.#latestUpdate(object.id, actor)
+            : undefined;
+        if (!isOpenlyAddressed(activity)) return [];
+        if (update) {
+          if (!isOpenlyAddressed(update)) return [];
+          object = {
+            ...object,
+            ...(update.object as Record<string, JsonValue>),
+          };
+        }
+      } else if (
+        kind === "repost" &&
+        hasAddressing(activity) &&
+        !namesPublic(activity)
+      ) {
+        return [];
       }
       const published =
         (kind === "reply" &&
@@ -4302,13 +4324,26 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         item.content = object.content;
       }
       return [item];
-    });
+    };
+    // The limit counts what is returned: a consumer takes a list that is
+    // shorter as the full one, and removes what is not in it.
+    const items: JsonValue[] = [];
+    for (const { seq, oid, ourl } of hits) {
+      const { json, received_at } = this.#sql
+        .exec<{ json: string; received_at: number }>(
+          `SELECT json, received_at FROM inbox WHERE seq = ?`,
+          seq,
+        )
+        .one();
+      items.push(...toItem({ json, received_at, oid, ourl }));
+      if (items.length >= limit) break;
+    }
     return json(200, { items } as JsonValue);
   }
 
   /**
-   * The fields of the latest `Update` an actor sent for one of its own objects
-   * (verified or directly signed), or nothing when it was never edited.
+   * The latest `Update` an actor sent for one of its own objects (verified or
+   * directly signed), or nothing when it was never edited.
    */
   #latestUpdate(
     objectIri: string,
@@ -4329,10 +4364,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       )
       .toArray()[0];
     if (!row) return undefined;
-    const fields = (JSON.parse(row.json) as Record<string, JsonValue>).object;
-    return fields && typeof fields === "object" && !Array.isArray(fields)
-      ? (fields as Record<string, JsonValue>)
-      : undefined;
+    return JSON.parse(row.json) as Record<string, JsonValue>;
   }
 
   /** An interaction's author, from the actor cache when it has the profile. */
@@ -7193,11 +7225,30 @@ export function addressees(activity: Record<string, JsonValue>): Set<string> {
 
 /** Whether the visible addressing names the Public collection. */
 function isForEveryone(activity: Record<string, JsonValue>): boolean {
-  return addressingSources(activity).some((source) =>
-    (["to", "cc", "audience"] as const).some((field) =>
-      audienceValues(source[field]).includes(PUBLIC_AUDIENCE),
-    ),
+  return addressingSources(activity).some(namesPublic);
+}
+
+const READER_FIELDS = ["to", "cc", "audience"] as const;
+
+/** Whether this one level (an activity or its object) names the Public. */
+function namesPublic(source: Record<string, JsonValue>): boolean {
+  return READER_FIELDS.some((field) =>
+    audienceValues(source[field]).includes(PUBLIC_AUDIENCE),
   );
+}
+
+/** Whether this one level says who its readers are, also when it is nobody. */
+function hasAddressing(source: Record<string, JsonValue>): boolean {
+  return READER_FIELDS.some((field) => source[field] !== undefined);
+}
+
+/**
+ * Whether every level that has addressing names the Public collection, and at
+ * least one does: the strict check, for what gets published somewhere else.
+ */
+function isOpenlyAddressed(activity: Record<string, JsonValue>): boolean {
+  const addressed = addressingSources(activity).filter(hasAddressing);
+  return addressed.length > 0 && addressed.every(namesPublic);
 }
 
 /** Whether a post, or news about one, names its readers but not the public. */
