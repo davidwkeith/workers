@@ -1,5 +1,12 @@
 # @dwk/activitypub
 
+## 1.0.0-beta.24
+
+### Patch Changes
+
+- Updated dependencies [45cb929]
+  - @dwk/mastodon-api@1.0.0-beta.6
+
 ## 1.0.0-beta.23
 
 ### Minor Changes
