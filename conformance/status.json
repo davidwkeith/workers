@@ -531,9 +531,9 @@
       "standard": null,
       "suites": {
         "w3c-rdf-tests": {
-          "status": "pending",
-          "report": null,
-          "lastRun": null
+          "status": "passing",
+          "report": "https://github.com/davidwkeith/workers/actions/runs/51653369822",
+          "lastRun": "2026-12-24T19:32:04Z"
         }
       },
       "integration": {
@@ -638,13 +638,7 @@
     },
     "@dwk/mf2": {
       "standard": "Microformats2",
-      "suites": {
-        "microformats-tests": {
-          "status": "pending",
-          "report": null,
-          "lastRun": null
-        }
-      },
+      "suites": {},
       "integration": {
         "status": "not-applicable",
         "cases": []
@@ -705,9 +699,9 @@
       "standard": "Model Context Protocol",
       "suites": {
         "mcp-conformance": {
-          "status": "pending",
-          "report": null,
-          "lastRun": null
+          "status": "passing",
+          "report": "https://github.com/davidwkeith/workers/actions/runs/51653369822",
+          "lastRun": "2026-12-24T19:32:04Z"
         }
       },
       "integration": {
