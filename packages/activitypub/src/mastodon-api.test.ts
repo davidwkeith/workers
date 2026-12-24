@@ -1410,31 +1410,49 @@ describe("buildMastodonBackend", () => {
       ]);
     });
 
-    it("shows as a mention in the app's Mentions list, behind many newer likes", async () => {
-      const config = freshConfig();
-      const note = taggedNote(config);
-      await seedActivity(config, note);
-      const stub = testEnv.ACTOR.get(testEnv.ACTOR.idFromName(config.iris.id));
-      await runInDurableObject(stub, (_instance, { storage }) => {
-        for (let i = 0; i < 200; i++) {
-          const like = likeActivity(config);
-          storage.sql.exec(
-            `INSERT INTO inbox (id, json, received_at, type)
-               VALUES (?, ?, ?, 'Like')`,
-            like["id"] as string,
-            JSON.stringify(like),
-            Date.now() + i + 1,
-          );
-        }
-      });
-      const backend = buildMastodonBackend({ config, actor: testEnv.ACTOR });
-      expect(
-        idsOf(await backend.notifications({ limit: 30, types: ["mention"] })),
-      ).toEqual([note["id"]]);
-      expect(
-        (await backend.notifications({ limit: 30, types: ["follow"] })).entries,
-      ).toEqual([]);
-    });
+    // One scan reads at most 1000 rows for a page of one (MAX_SCAN_BATCHES).
+    it.each([
+      ["likes", ["mention"], (id: string) => `${id}/outbox/1`, "Like"],
+      [
+        "boosts of other people's posts",
+        undefined,
+        () => "https://remote.example/objects/theirs",
+        "Announce",
+      ],
+      ["boosts", ["mention"], (id: string) => `${id}/outbox/1`, "Announce"],
+    ] as const)(
+      "is found behind more newer %s than one scan reads",
+      async (_name, types, target, type) => {
+        const config = freshConfig();
+        const note = taggedNote(config);
+        await seedActivity(config, note);
+        const object = target(config.iris.id);
+        const stub = testEnv.ACTOR.get(
+          testEnv.ACTOR.idFromName(config.iris.id),
+        );
+        await runInDurableObject(stub, (_instance, { storage }) => {
+          for (let i = 0; i < 1100; i++) {
+            const id = `https://remote.example/activities/newer-${i}`;
+            storage.sql.exec(
+              `INSERT INTO inbox (id, json, received_at, type, target)
+                 VALUES (?, ?, ?, ?, ?)`,
+              id,
+              JSON.stringify({ id, type, actor: AUTHOR, object }),
+              Date.now() + i + 1,
+              type,
+              object,
+            );
+          }
+        });
+        const backend = buildMastodonBackend({ config, actor: testEnv.ACTOR });
+        expect(idsOf(await backend.notifications({ limit: 1, types }))).toEqual(
+          [note["id"]],
+        );
+        expect(
+          idsOf(await backend.notifications({ limit: 1, types: ["follow"] })),
+        ).toEqual([]);
+      },
+    );
   });
 
   it("finds a mention behind more plain posts than one scan reads", async () => {
