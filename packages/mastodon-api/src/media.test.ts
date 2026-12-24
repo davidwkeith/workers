@@ -470,6 +470,17 @@ describe("a post with pictures", () => {
     expect(res.status).toBe(200);
   });
 
+  it("keeps its pictures when a repeat of it is refused", async () => {
+    const { id, url } = await upload();
+    const body = { status: "hi", media_ids: [id] };
+    const key = { "idempotency-key": "k1" };
+    expect((await post(body, key)).status).toBe(200);
+    site.state.answer = { refused: 422, message: "@a@b.example was not found" };
+    expect((await post(body, key)).status).toBe(422);
+    later(2 * UNUSED_SECONDS);
+    expect((await send("GET", url)).status).toBe(200);
+  });
+
   it("keeps its pictures when nobody knows whether it was published", async () => {
     vi.spyOn(console, "error").mockImplementation(() => undefined);
     const { id, url } = await upload();

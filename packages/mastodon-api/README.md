@@ -52,7 +52,8 @@ export default {
 Bindings: one D1 database, `AUTH_DB` (the shared auth-database binding name;
 tables are `mastodon_`-prefixed and coexist with other packages'). For pictures,
 also one R2 bucket, `MEDIA`. It is optional, and can be the one that
-`@dwk/micropub` has: the keys here start with `mastodon/`.
+`@dwk/micropub` has: the keys here start with `mastodon/`. `MastodonApiEnv` is
+the type of the first binding, and `MastodonMediaEnv` of the second.
 
 ## Token model
 

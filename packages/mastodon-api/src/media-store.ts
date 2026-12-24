@@ -55,14 +55,18 @@ export interface MediaStore {
   discard(id: string): Promise<boolean>;
   /**
    * Take all these pictures for one use, in the order of `ids`, or none of them
-   * and answer `null`. The same `claim` gets them again within `repeatSeconds`.
+   * and answer `null`. The same `claim` gets them again within `repeatSeconds`,
+   * with `isRepeat`: then an earlier request took them.
    */
   claim(
     ids: readonly string[],
     claim: string,
     now: number,
     repeatSeconds?: number,
-  ): Promise<readonly StoredPicture[] | null>;
+  ): Promise<{
+    readonly pictures: readonly StoredPicture[];
+    readonly isRepeat: boolean;
+  } | null>;
   /** Give pictures back, as if they were uploaded at `now`. */
   release(ids: readonly string[], now: number): Promise<void>;
   /** Give back the pictures of a claim, except those in `keep`. */
@@ -214,21 +218,27 @@ export function createMediaStore(env: MastodonHandlerEnv): MediaStore | null {
     },
 
     async claim(ids, claim, now, repeatSeconds = 0) {
-      const rows = await run<MediaRow>(
-        `UPDATE mastodon_media
-            SET claimed_at = CASE WHEN claim IS NULL THEN ? ELSE claimed_at END,
-                claim = ?
-          WHERE id IN (${marks(ids)})
-            AND ((claim IS NULL AND created_at > ?)
-              OR (claim = ? AND claimed_at > ?))
+      const taken = await run<MediaRow>(
+        `UPDATE mastodon_media SET claim = ?, claimed_at = ?
+          WHERE id IN (${marks(ids)}) AND claim IS NULL AND created_at > ?
           RETURNING ${COLUMNS}`,
-        ...[now, claim, ...ids],
-        ...[now - UNUSED_SECONDS, claim, now - repeatSeconds],
+        ...[claim, now, ...ids, now - UNUSED_SECONDS],
       );
+      const isRepeat = taken.length === 0;
+      const rows = isRepeat
+        ? await run<MediaRow>(
+            `SELECT ${COLUMNS} FROM mastodon_media
+              WHERE id IN (${marks(ids)}) AND claim = ? AND claimed_at > ?`,
+            ...[...ids, claim, now - repeatSeconds],
+          )
+        : taken;
       const found = new Map(rows.map((row) => [row.id, fromRow(row)]));
       const pictures = ids.flatMap((id) => found.get(id) ?? []);
-      if (pictures.length === ids.length) return pictures;
-      await store.release([...found.keys()], now);
+      if (pictures.length === ids.length) return { pictures, isRepeat };
+      await store.release(
+        taken.map(({ id }) => id),
+        now,
+      );
       return null;
     },
 

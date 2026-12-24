@@ -235,13 +235,13 @@ async function publishWithPictures(
   // The same request again gets its pictures again, for as long as the backend
   // answers it with the first post.
   const claim = `post:${await sha256Hex(JSON.stringify([input, ids]))}`;
-  const pictures = await store.claim(
+  const claimed = await store.claim(
     ids,
     claim,
     nowSeconds(),
     repeatSeconds(input),
   );
-  if (!pictures) {
+  if (!claimed) {
     return {
       refused: 422,
       message:
@@ -250,8 +250,11 @@ async function publishWithPictures(
   }
   // When this throws, the post can be out all the same, so the pictures stay.
   const entry = await publish(
-    pictures.map((picture) => backendPicture(ctx.config, picture)),
+    claimed.pictures.map((picture) => backendPicture(ctx.config, picture)),
   );
+  // An earlier request has them, and its post can be out: a repeat can still be
+  // refused, when the server of a mentioned account does not answer this time.
+  if (claimed.isRepeat) return entry;
   // Also when the answer is an earlier post, which has other pictures.
   const used = "refused" in entry ? [] : ownPictureIds(ctx.config, entry);
   if (ids.some((id) => !used.includes(id))) {
