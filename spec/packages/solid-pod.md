@@ -16,6 +16,8 @@ Durable Object.
 ### LDP resource & container model
 
 - Support `GET / HEAD / OPTIONS / PUT / POST / PATCH / DELETE`.
+- A `PUT` or `POST` whose body has an RDF `Content-Type` and does not parse MUST get
+  `400`, and MUST store nothing.
 - Full LDP resource + container semantics.
 - **The storage root container is undeletable** (Solid
   `#server-delete-protect-root-container`): a `DELETE` against it is refused
