@@ -666,7 +666,8 @@ export function buildMastodonBackend(options: {
     // One remote actor's held posts (`author=` skips the outbox scan).
     accountStatuses: (author, query, filter) =>
       listEntries("timeline", query, { author, ...filterParams(filter) }),
-    notifications: (query) => listEntries("notifications", query),
+    notifications: ({ types, ...query }) =>
+      listEntries("notifications", query, types && { types: types.join(",") }),
 
     entry,
 

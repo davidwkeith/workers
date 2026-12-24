@@ -31,6 +31,7 @@ import type { WebfingerConfig, WebfingerEnv } from "@dwk/webfinger";
 import type { WebmentionConfig, WebmentionEnv } from "@dwk/webmention";
 import type { WebSubConfig, WebSubEnv } from "@dwk/websub";
 
+import type { AccessEnv } from "./access.js";
 import {
   approveAuthorization,
   approveMastodonAuthorization,
@@ -72,13 +73,12 @@ export interface ConformanceEnv
     VcEnv,
     SolidPodEnv,
     RemoteStorageEnv,
-    AtprotoPdsEnv {
+    AtprotoPdsEnv,
+    AccessEnv {
   /** Public origin of the deployment (no trailing slash), e.g. `https://conformance.dwk.io`. */
   readonly BASE_URL: string;
   /** Always bound by this deployment; narrows the fragments' optional GC_DB. */
   readonly GC_DB: D1Database;
-  /** Password for the IndieAuth consent form (secret). */
-  readonly CONFORMANCE_PASSWORD: string;
   /** Shared-secret bearer that authenticates as the pod owner (secret; interim until Solid-OIDC, P4). */
   readonly CONFORMANCE_ADMIN_TOKEN: string;
   /** ActivityPub actor keypair (PEM; private half is a secret). */

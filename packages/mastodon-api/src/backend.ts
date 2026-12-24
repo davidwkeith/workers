@@ -73,6 +73,22 @@ export interface BackendPageQuery {
   readonly minId?: string;
 }
 
+/** The notification types that `notificationEntity` renders. */
+export const NOTIFICATION_TYPES = [
+  "favourite",
+  "reblog",
+  "mention",
+  "follow",
+] as const;
+
+export interface BackendNotificationQuery extends BackendPageQuery {
+  /**
+   * Only these types. A backend that can, fills the page with them; the routes
+   * leave the others out in any case. Absent: all types.
+   */
+  readonly types?: readonly (typeof NOTIFICATION_TYPES)[number][];
+}
+
 /** What the owner did with a post. */
 export interface BackendViewer {
   readonly favourited: boolean;
@@ -402,7 +418,9 @@ export interface MastodonBackend {
     query: BackendPageQuery,
   ): Promise<BackendCursorPage<BackendHiddenAccount>>;
   /** Newest-first page of notification entries. */
-  notifications(query: BackendPageQuery): Promise<BackendPage<BackendEntry>>;
+  notifications(
+    query: BackendNotificationQuery,
+  ): Promise<BackendPage<BackendEntry>>;
   /** Single stored entry by snowflake id. */
   entry(id: string): Promise<BackendEntry | null>;
   /**

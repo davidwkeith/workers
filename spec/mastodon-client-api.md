@@ -183,7 +183,7 @@ or token format. Rationale:
   `redirect_uri`, `response_type=code`, requested scopes; then delegates
   owner authentication + consent to a **config-injected approval hook**,
   the same pattern as `@dwk/indieauth`'s `approveAuthorization` (the
-  conformance target's `approval.ts` consent form is the worked example).
+  conformance target's `approval.ts` sign-in page is the worked example).
   The package ships no login UI and stores no owner password. On approval it
   mints a single-use, 10-minute authorization code bound to
   client + redirect URI + scope (+ PKCE S256 challenge when the client sent
@@ -355,9 +355,9 @@ Pure functions in `@dwk/mastodon-api`, fixture-tested:
   relayed-vs-directly-signed distinction.
 - **Notifications** (`Notification`): `Follow` → `follow`; `Like` →
   `favourite`; `Announce` of a local object → `reblog`; `Create` whose
-  object `inReplyTo` points into the actor's namespace or whose
-  `tag`/`to`/`cc` mention the actor → `mention` (with the reply as
-  `status`). Rows that fit no type are omitted from this endpoint (they
+  object `inReplyTo` points into the actor's namespace or has a `Mention`
+  `tag` for the actor → `mention` (with the post as `status`). As in
+  Mastodon, an address in `to`/`cc` alone is not a mention. Rows that fit no type are omitted from this endpoint (they
   remain visible to the MCP tool).
 - **Accounts**: the owner's `Account`/`CredentialAccount` comes from
   `ActorProfile` config + `__stats` counts (`source` filled with defaults).

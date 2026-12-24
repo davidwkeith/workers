@@ -43,6 +43,7 @@ export type {
   BackendHiddenAccount,
   BackendInteraction,
   BackendPage,
+  BackendNotificationQuery,
   BackendPageQuery,
   BackendEntry,
   BackendActorProfile,

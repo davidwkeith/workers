@@ -30,11 +30,13 @@ import { createWebSub } from "@dwk/websub";
 import { createAdminInit } from "./admin.js";
 import {
   authenticateRemoteInteraction,
-  createConsent,
-  createMastodonConsent,
+  createLogin,
+  isInteractionLogin,
+  LOGIN_PATH,
 } from "./approval.js";
 import type { ConformanceEnv } from "./config.js";
 import { configsFor, REMOTE_INTERACTION_PATH, USERNAME } from "./config.js";
+import { createTestEvent, TEST_EVENT_PATH } from "./event.js";
 import { createHome } from "./home.js";
 import { createPostPermalinks } from "./posts.js";
 import { createWebmentionSendTrigger } from "./webmention-send.js";
@@ -77,21 +79,11 @@ export function buildMounts(env: ConformanceEnv): readonly Mount[] {
       handler: createAdminInit(env),
     },
     {
-      // Deployer-owned consent submission for the IndieAuth consent form:
-      // `POST /authorize` is the profile-URL redemption grant (owned by the
-      // library), so the form posts here instead — see approval.ts.
-      name: "consent",
-      matches: (u) => u.pathname === "/consent",
-      handler: createConsent(env),
-    },
-    {
-      // Deployer-owned consent submission for the Mastodon app OAuth
-      // consent form — mirrors "consent" above, kept separate because the
-      // Mastodon flow's authorization request has no PKCE code_challenge to
-      // sign over (see approval.ts).
-      name: "mastodon-consent",
-      matches: (u) => u.pathname === "/mastodon-consent",
-      handler: createMastodonConsent(env),
+      // The owner's sign-in for both OAuth servers, behind Cloudflare Access
+      // (approval.ts). The remote-interaction page below shares the path.
+      name: "login",
+      matches: (u) => u.pathname === LOGIN_PATH && !isInteractionLogin(u),
+      handler: createLogin(env),
     },
     {
       name: "@dwk/indieauth",
@@ -133,6 +125,12 @@ export function buildMounts(env: ConformanceEnv): readonly Mount[] {
       handler: createWebSub(c.websub),
     },
     {
+      // Before the actor's own mount, which owns every path beneath it.
+      name: "test event",
+      matches: (u) => u.pathname === TEST_EVENT_PATH,
+      handler: createTestEvent(env),
+    },
+    {
       name: "@dwk/activitypub",
       matches: (u) =>
         u.pathname === `/users/${USERNAME}` ||
@@ -144,9 +142,11 @@ export function buildMounts(env: ConformanceEnv): readonly Mount[] {
     },
     {
       // Where another fediverse site sends its visitor to follow from here.
-      // The path is the one Mastodon falls back to.
+      // The path is the one Mastodon falls back to. It redirects to the login
+      // path, where Cloudflare Access guards the page.
       name: "@dwk/activitypub (remote interaction)",
-      matches: (u) => u.pathname === REMOTE_INTERACTION_PATH,
+      matches: (u) =>
+        u.pathname === REMOTE_INTERACTION_PATH || isInteractionLogin(u),
       handler: createRemoteInteraction({
         config: resolveConfig(c.activitypub),
         actor: env.ACTOR,

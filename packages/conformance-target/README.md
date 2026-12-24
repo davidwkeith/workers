@@ -20,11 +20,13 @@ Worker".
 | `/webmention`                                                                    | `@dwk/webmention`                                              |
 | `/webmention/send`                                                               | webmention sender trigger (owner-gated, see below)              |
 | `/websub`                                                                        | `@dwk/websub`                                                  |
+| `/users/conformance/events/rsvp-test`                                            | test event for the hosted `rsvp` case, not a real event        |
 | `/users/conformance*`, `/inbox`, `/.well-known/nodeinfo`, `/nodeinfo/*`          | `@dwk/activitypub`                                             |
 | `/storage/<account>/*`                                                           | `@dwk/remotestorage`                                           |
 | `/pod/*`                                                                         | `@dwk/solid-pod` (LDP door)                                    |
 | `/dav/*`                                                                         | `@dwk/solid-pod` WebDAV door — **its own pod** (litmus target) |
 | `/dav-credentials`                                                               | app-password mint/list/revoke (owner-gated)                    |
+| `/auth/login`                                                                    | owner sign-in, behind Cloudflare Access (see "Owner sign-in")  |
 | `/webauthn/*`                                                                    | `@dwk/webauthn`                                                |
 | `/credentials/*`                                                                 | `@dwk/vc`                                                      |
 | `/xrpc/*`, `/.well-known/atproto-did`, `/.well-known/did.json`                   | `@dwk/atproto-pds`                                             |
@@ -36,10 +38,36 @@ The `/dav` pod is deliberately separate from `/pod`: the per-pod Durable
 Object is keyed by the configured `baseUrl`, so mounting both doors on one pod
 requires verb-based dispatch — deferred until the Solid conformance phase.
 
-Owner authentication is an interim shared-secret bearer
-(`Authorization: Bearer $CONFORMANCE_ADMIN_TOKEN`) that resolves to the owner
-WebID `https://conformance.dwk.io/profile/card#me`. It is replaced by real
-Solid-OIDC in the Solid harness phase.
+Scripts and the hosted suites authenticate as the owner with an interim
+shared-secret bearer (`Authorization: Bearer $CONFORMANCE_ADMIN_TOKEN`) that
+resolves to the owner WebID `https://conformance.dwk.io/profile/card#me`. It is
+replaced by real Solid-OIDC in the Solid harness phase.
+
+## Owner sign-in
+
+In a browser, the owner signs in with
+[Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/self-hosted-public-app/)
+at one path, `/auth/login`. Three pages send the browser there: `/authorize`
+(IndieAuth), `/oauth/authorize` (Mastodon apps) and `/authorize_interaction`
+(follow, reply, like or boost from another fediverse site). There is no
+password.
+
+- **Keep Access on `/auth/login` only.** The hosted suites and other servers
+  must reach every other path without a sign-in.
+- **The Worker checks each sign-in itself** (`src/access.ts`): the signature,
+  issuer, audience and expiry of the
+  [`Cf-Access-Jwt-Assertion`](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/authorization-cookie/validating-json/)
+  header, and the owner's email address.
+- **Three vars in `wrangler.jsonc`:** `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD` and
+  `OWNER_EMAIL`. If one is missing, the login path answers `403` to everybody.
+
+For a deployment of your own, make a self-hosted Access application for
+`<your host>/auth/login` with one policy that allows your email address, and put
+its Application Audience (AUD) tag in `ACCESS_AUD`. Do this before you deploy.
+A new application has a new tag.
+
+`wrangler dev` has no Access in front of it, so the sign-in answers `403` there.
+`src/smoke.test.ts` covers it with a stand-in for Access.
 
 ## One-time setup
 
@@ -79,7 +107,6 @@ in CI; template: `.env.example`). All commands run from `packages/conformance-ta
    # Simple random secrets: write to a var, pipe with printf (no trailing
    # newline in the secret value).
    openssl rand -base64 32 | tr -d '\n' | wrangler secret put TOKEN_SIGNING_KEY
-   openssl rand -base64 32 | tr -d '\n' | wrangler secret put CONFORMANCE_PASSWORD
    # The owner bearer. Keep the value: the CI hosted-suite job mints its own
    # WebDAV app password with it, so mirror it into the CONFORMANCE_ADMIN_TOKEN
    # repo secret (step 4).
@@ -153,7 +180,7 @@ Or trigger the `Conformance` workflow's deploy job (`workflow_dispatch`).
 
 ### Initialize the D1 schemas
 
-A freshly created D1 database has no tables — the IndieAuth consent flow (and
+A freshly created D1 database has no tables — the IndieAuth sign-in (and
 anything depending on it) 500s until the schemas exist. After every deploy of
 a fresh database (first deploy, or after a reset — see below), initialize
 them once via the admin-gated route:

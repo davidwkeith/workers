@@ -19,8 +19,9 @@
  *   - `fanout`    — after `follow` succeeds, trigger the owner to publish (via
  *     `--publish-trigger <url>`, POSTed with no body) and wait for the fanned-
  *     out `Create` to arrive at the peer's inbox.
- *   - `rsvp`      — send `Join`/`Leave` against an owned event (`--event
- *     <actor-url>`).
+ *   - `rsvp`      — reply to an event of the target (`--event <event-url>`):
+ *     send a `Join`, wait for its `Accept`, send a `Leave`, then do it once
+ *     more. The event must accept replies automatically.
  *
  * Every send goes through Fedify's own HTTP Signatures implementation, which
  * double-knocks (tries one spec, falls back to the other between RFC 9421 and
@@ -43,7 +44,7 @@
  *     --target <actor-url> \
  *     [--peer-url <public-base-url>] [--port 8765] \
  *     [--case webfinger,follow,activities,page,announce-unwrap,fanout,rsvp] \
- *     [--publish-trigger <url>] [--event <event-actor-url>] \
+ *     [--publish-trigger <url>] [--event <event-url>] \
  *     [--publish-url <target-outbox-url> --publish-token <token>] \
  *     [--timeout 15000]
  *
@@ -656,44 +657,74 @@ async function caseFanout({
   );
 }
 
+/**
+ * Event replies. A `Join` and a `Leave` go to the inbox of the organizer
+ * (`attributedTo`): an `Event` has no inbox, and Fedify sends nothing, without
+ * an error, to a recipient that has none.
+ *
+ * A missing `Accept` is a failure: the event given to this case must accept
+ * replies automatically (`manuallyApprovesJoins` off, the default).
+ *
+ * The second round checks the `Leave` of the first one. @dwk/activitypub sends
+ * no second `Accept` to a participant it already accepted, so the second
+ * `Accept` arrives only if the `Leave` removed the reply.
+ */
 async function caseRsvp({ ctx, event, received, timeoutMs, log }) {
   if (!event) {
-    log("skipped: no --event actor URL given to RSVP against");
+    log("skipped: no --event URL given to RSVP against");
     return "skipped";
   }
-  const eventActor = await ctx.lookupObject(event);
-  if (!eventActor) throw new Error(`could not resolve event ${event}`);
-
-  // Run-scoped ids, same reasoning as caseFollow/caseActivities.
-  const runId = crypto.randomUUID();
-  const join = new Join({
-    id: new URL(`${ctx.getActorUri(IDENTIFIER).href}#join-${runId}`),
-    actor: ctx.getActorUri(IDENTIFIER),
-    object: eventActor.id ?? new URL(event),
-  });
-  await ctx.sendActivity({ identifier: IDENTIFIER }, eventActor, join, {
-    immediate: true,
-  });
-  log(`sent Join ${join.id.href}`);
-
-  const accept = await waitFor(received, (r) => r.type === "Accept", timeoutMs);
-  if (!accept) {
-    log(
-      "no Accept arrived — acceptable if the event owner manuallyApprovesJoins; not treated as a failure",
-    );
-  } else {
-    log(`received Accept for Join ${activityId(accept.activity) ?? "(no id)"}`);
+  const eventObject = await ctx.lookupObject(event);
+  if (!eventObject?.id) throw new Error(`could not resolve event ${event}`);
+  const organizerId = eventObject.attributionId;
+  if (!organizerId) {
+    throw new Error(`event ${event} names no organizer in 'attributedTo'`);
+  }
+  const organizer = await ctx.lookupObject(organizerId);
+  if (!organizer?.inboxId) {
+    throw new Error(`could not resolve an inbox for ${organizerId.href}`);
   }
 
-  const leave = new Leave({
-    id: new URL(`${ctx.getActorUri(IDENTIFIER).href}#leave-${runId}`),
-    actor: ctx.getActorUri(IDENTIFIER),
-    object: eventActor.id ?? new URL(event),
-  });
-  await ctx.sendActivity({ identifier: IDENTIFIER }, eventActor, leave, {
-    immediate: true,
-  });
-  log(`sent Leave ${leave.id.href}`);
+  // A new id per activity, same reasoning as caseFollow/caseActivities.
+  const send = async (name, Activity) => {
+    const activity = new Activity({
+      id: new URL(
+        `${ctx.getActorUri(IDENTIFIER).href}#${name.toLowerCase()}-${crypto.randomUUID()}`,
+      ),
+      actor: ctx.getActorUri(IDENTIFIER),
+      object: eventObject.id,
+    });
+    await ctx.sendActivity({ identifier: IDENTIFIER }, organizer, activity, {
+      immediate: true,
+    });
+    log(`sent ${name} ${activity.id.href}`);
+    return activity;
+  };
+
+  // Remove a reply that an earlier, stopped run left with the same --peer-url:
+  // the target sends no `Accept` to a participant it already accepted.
+  await send("Leave", Leave);
+
+  for (const round of [1, 2]) {
+    const join = await send("Join", Join);
+
+    // Match the Accept to this Join: the Accept of the `follow` case is in
+    // `received` too.
+    const accept = await waitFor(
+      received,
+      (r) => r.type === "Accept" && r.activity.objectId?.href === join.id.href,
+      timeoutMs,
+    );
+    if (!accept) {
+      throw new Error(
+        `no Accept for the Join arrived at the peer's inbox within ${timeoutMs}ms` +
+          (round === 2 ? " — did the Leave remove the first reply?" : ""),
+      );
+    }
+    log(`received signed Accept ${activityId(accept.activity) ?? "(no id)"}`);
+
+    await send("Leave", Leave);
+  }
 }
 
 const CASES = {

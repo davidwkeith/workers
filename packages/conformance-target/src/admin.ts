@@ -2,7 +2,7 @@
  * `POST /admin/init` — one-time D1 schema initialization for a freshly
  * deployed target. Real traffic never hits this: an operator calls it once
  * after `wrangler deploy` (see README.md), before the first suite run,
- * because a fresh D1 database has no tables yet (the IndieAuth consent flow
+ * because a fresh D1 database has no tables yet (the IndieAuth sign-in
  * 500s without `AUTH_DB`'s schema, for example).
  *
  * Only packages with a **public** D1-store init API are called here

@@ -9,8 +9,6 @@
 BASE_URL=http://localhost:8787
 
 TOKEN_SIGNING_KEY=
-# IndieAuth consent form password.
-CONFORMANCE_PASSWORD=
 # Owner bearer: `Authorization: Bearer …` on /admin/init, /webmention/send, pod writes.
 CONFORMANCE_ADMIN_TOKEN=
 
