@@ -122,6 +122,7 @@ without recording its conformance green will fail.
 | `@dwk/webauthn`   | WebAuthn  | the test vectors of [Level 3](https://www.w3.org/TR/webauthn-3/), in the package's tests |
 | `@dwk/vc`         | Verifiable Credentials | the W3C vectors for [`eddsa-jcs-2022`](https://github.com/w3c/vc-di-eddsa) and [`ecdsa-jcs-2019`](https://github.com/w3c/vc-di-ecdsa), in the package's tests |
 | `@dwk/http-signatures` | RFC 9421 | the request examples of Appendix B.2, in the package's tests |
+| `@dwk/mf2`        | Microformats2 | the h-entry part of the [microformats tests](https://github.com/microformats/tests), in the package's tests |
 | `@dwk/webmention` | Webmention| [webmention.rocks](https://webmention.rocks/) (recv + send) |
 | `@dwk/solid-pod`  | Solid     | Solid conformance test harness + real-client interop |
 | `@dwk/webdav`     | WebDAV    | [litmus](http://www.webdav.org/neon/litmus/) (basic, copymove, props, locks) |
