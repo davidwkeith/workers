@@ -132,6 +132,9 @@ importers:
       '@dwk/indieauth':
         specifier: workspace:*
         version: link:../indieauth
+      '@dwk/ldn':
+        specifier: workspace:*
+        version: link:../ldn
       '@dwk/mastodon-api':
         specifier: workspace:*
         version: link:../mastodon-api

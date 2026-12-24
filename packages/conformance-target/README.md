@@ -24,7 +24,7 @@ Worker".
 | `/users/conformance*`, `/inbox`, `/.well-known/nodeinfo`, `/nodeinfo/*`          | `@dwk/activitypub`                                             |
 | `/storage/<account>/*`                                                           | `@dwk/remotestorage`                                           |
 | `/storage-tokens`                                                                | tokens for the remoteStorage suite (owner-gated, see below)    |
-| `/ldn/inbox/*`                                                                   | `@dwk/solid-pod` as a public LDN inbox — **its own pod** (see below) |
+| `/ldn/inbox/*`                                                                   | `@dwk/ldn` as a public inbox, stored in **its own pod** (see below) |
 | `/pod/*`                                                                         | `@dwk/solid-pod` (LDP door)                                    |
 | `/dav/*`                                                                         | `@dwk/solid-pod` WebDAV door — **its own pod** (litmus target) |
 | `/dav-credentials`                                                               | app-password mint/list/revoke (owner-gated)                    |
@@ -300,9 +300,13 @@ Give the [suite](https://github.com/csarven/ldn-tests) the inbox
 notification and read them all, because the suite cannot send a DPoP proof.
 Never put anything private in it.
 
-The inbox takes only JSON-LD and Turtle, 64 KiB for each notification and 100
-notifications in all. The scheduled handler empties it at 04:00 UTC. The `/pod`
-inbox is a different one and stays closed.
+`@dwk/ldn` checks each notification and says which types the inbox takes, so a
+pass is evidence for the `ldn-test-suite` row of `@dwk/ldn`. `@dwk/solid-pod`
+stores and serves the notifications.
+
+The inbox takes only RDF, 64 KiB for each notification and 100 notifications in
+all. The scheduled handler empties it at 04:00 UTC. The `/pod` inbox is a
+different one and stays closed.
 
 ## Resetting suite data
 

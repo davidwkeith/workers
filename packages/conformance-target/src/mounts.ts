@@ -187,7 +187,7 @@ export function buildMounts(env: ConformanceEnv): readonly Mount[] {
     },
     {
       // Its own pod, open to everybody (inbox.ts).
-      name: "@dwk/ldn (public test inbox)",
+      name: "@dwk/ldn",
       matches: (u) => u.pathname.startsWith(INBOX_PATH),
       handler: createInbox(env),
     },

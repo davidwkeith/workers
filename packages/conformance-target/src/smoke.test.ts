@@ -823,13 +823,25 @@ describe("public LDN inbox", () => {
   });
 
   it("is full after 100 notifications, and empty again after the daily run", async () => {
-    let status = 201;
-    for (let count = 0; status === 201 && count <= 100; count++) {
-      status = (await post()).status;
+    // In parallel: the limit holds for requests that arrive at the same time.
+    let full = 0;
+    for (let batch = 0; batch < 6; batch++) {
+      const statuses = await Promise.all(
+        Array.from({ length: 20 }, async () => (await post()).status),
+      );
+      full += statuses.filter((status) => status === 429).length;
     }
-    expect(status).toBe(429);
+    expect(full).toBeGreaterThan(0);
+    const listing = await (
+      await call(INBOX, { headers: { accept: "application/ld+json" } })
+    ).json<Record<string, { "@id": string }[]>[]>();
+    expect(
+      listing.flatMap(
+        (node) => node["http://www.w3.org/ns/ldp#contains"] ?? [],
+      ),
+    ).toHaveLength(100);
 
-    const run = (time: string): Promise<void> =>
+    const run = (time: string, runEnv = testEnv): Promise<void> =>
       Promise.resolve(
         worker.scheduled(
           {
@@ -837,13 +849,19 @@ describe("public LDN inbox", () => {
             cron: "*/15 * * * *",
             noRetry() {},
           } as unknown as ScheduledController,
-          testEnv,
+          runEnv,
           createExecutionContext(),
         ),
       );
     await run("2026-12-24T03:45:00Z");
     expect((await post()).status).toBe(429);
-    await run("2026-12-24T04:00:00Z");
+    // The garbage collector fails here, and the inbox must be emptied anyway.
+    await expect(
+      run("2026-12-24T04:00:00Z", {
+        ...testEnv,
+        GC_DB: undefined as unknown as D1Database,
+      }),
+    ).rejects.toThrow("A scheduled job failed");
     expect((await post()).status).toBe(201);
   }, 60_000);
 });
