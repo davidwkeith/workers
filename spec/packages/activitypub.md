@@ -641,9 +641,13 @@ The search behind [`@dwk/mastodon-api`](./mastodon-api.md#search) has two parts.
   `following`, `followers` and `actor_cache`, ranked: named exactly, whole
   username or name, start, any part; then followed first. Matching ignores case
   and accents. Posts come from the newest 10,000 rows of the inbox and of the
-  outbox; the text a reader sees decides, not the markup. Only the last version
-  of a post shows, by the author that owns its id, and not one that the owner
-  deleted. It returns followers-only and direct posts, so it is for the owner
+  outbox (of the author, with `account_id`), and at most the newest 500 that can
+  match are tested. The text a reader sees decides, not the markup; a word that
+  markup cuts in two is found only when it is also whole somewhere in the stored
+  post, as in the `href` of a shortened link. Only the last version of a post
+  shows, by the author that owns its id, and not one that the owner deleted. An
+  account's or a post's `url` counts as its address only on the origin of its
+  id, because the sender can write any. It returns followers-only and direct posts, so it is for the owner
   alone.
 - **The lookup** runs in the front door, so a slow server does not hold the
   Durable Object. It uses the resolver of [Remote

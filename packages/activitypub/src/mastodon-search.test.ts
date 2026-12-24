@@ -304,6 +304,14 @@ describe("lookup of an account that is not known", () => {
     expect(await accounts("bob")).toEqual([]);
   });
 
+  it("does not take a known account that claims the address of another", async () => {
+    const impostor = "https://evil.example/users/x";
+    const { accounts, know } = site();
+    await know(impostor, "Bob", { url: web });
+    expect(await accounts(web)).toEqual([]);
+    expect(await accounts(web, { resolve: true })).toEqual([BOB]);
+  });
+
   it("answers what is known when the server does not answer", async () => {
     answers = {};
     const { accounts, know } = site();
@@ -380,12 +388,55 @@ describe("search of held posts", () => {
     expect(requests).toEqual([]);
   });
 
+  it("does not let a post claim the address of another one", async () => {
+    const { post, statuses } = site();
+    const url = "https://friend.example/@ann/1";
+    await post(ANN, "real", "<p>one</p>", { url });
+    await post("https://evil.example/users/x", "fake", "<p>two</p>", { url });
+    expect(await statuses(url)).toEqual(["real"]);
+  });
+
+  it("finds an author's post behind many newer ones by others", async () => {
+    const { post, sql, statuses } = site();
+    await post(ANN, "1", "<p>jam</p>");
+    await sql((db) => {
+      for (let i = 0; i < 501; i += 1) {
+        db.exec(
+          `INSERT INTO inbox (id, json, received_at, type) VALUES (?, ?, ?, 'Create')`,
+          `${BOB}/activities/bulk-${i}`,
+          JSON.stringify({
+            type: "Create",
+            actor: BOB,
+            object: { id: `${BOB}/bulk-${i}`, type: "Note", content: "jam" },
+          }),
+          Date.now() + 1000,
+        );
+      }
+    });
+    expect(await statuses("jam", { author: ANN })).toEqual(["1"]);
+    expect(await statuses("jam", { author: "owner" })).toEqual([]);
+  });
+
+  it("finds a long link that Mastodon cut in two", async () => {
+    const { post, statuses } = site();
+    await post(
+      ANN,
+      "1",
+      '<a href="https://blog.example/fig-jam-recipe"><span class="invisible">https://</span><span class="ellipsis">blog.example/fig-j</span><span class="invisible">am-recipe</span></a>',
+    );
+    expect(await statuses("fig-jam-recipe")).toEqual(["1"]);
+  });
+
   it("shows only the last version of a post", async () => {
     const { post, publish, statuses } = site();
     await post(ANN, "1", "<p>old text</p>");
     await post(ANN, "1", "<p>new text</p>", {}, "Update");
     expect(await statuses("old")).toEqual([]);
     expect(await statuses("text")).toEqual(["1"]);
+    await publish("mine", "<p>first words</p>");
+    await publish("mine", "<p>second words</p>", "Update");
+    expect(await statuses("first")).toEqual([]);
+    expect(await statuses("words")).toEqual(["mine"]);
     await publish("gone", "<p>secret</p>");
     expect(await statuses("secret")).toEqual(["gone"]);
     await publish("gone", "", "Delete");

@@ -23,6 +23,7 @@ import {
   objectId,
   objectType,
   quotedObjectIri,
+  sameOrigin,
   wantsActivityJson,
   type ActivityObject,
   type ActorIris,
@@ -4445,8 +4446,9 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
   /**
    * The held posts that match, newest first: the one at an address, or those
    * that have every word. Reads the newest {@link MAX_SEARCHED_ROWS} rows of
-   * each table and at most {@link MAX_SEARCH_CANDIDATES} likely posts.
-   * `author` is an actor IRI, or `owner`.
+   * each table (of the author, when there is one) and tests the newest
+   * {@link MAX_SEARCH_CANDIDATES} likely posts. `author` is an actor IRI, or
+   * `owner`.
    */
   #searchPosts(q: string, author: string | null): ClientRow[] {
     const isAddress = /^https?:\/\//i.test(q);
@@ -4460,53 +4462,72 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
           params: [q, q],
         }
       : wordFilter(words);
+    const parts: { sql: string; params: (string | number)[] }[] = [];
+    if (author !== "owner") {
+      parts.push({
+        sql: `SELECT 0 AS source, seq, json, received_at, relayed_by
+                FROM (SELECT * FROM inbox ${author ? `WHERE ${INBOX_ACTOR} = ?` : ""}
+                        ORDER BY seq DESC LIMIT ?)
+                WHERE COALESCE(type, json_extract(json, '$.type')) IN ('Create', 'Update')
+                  AND removed_at IS NULL
+                  AND (verify_state IS NULL OR verify_state = 'verified')${filter.sql}`,
+        params: [
+          ...(author ? [author] : []),
+          MAX_SEARCHED_ROWS,
+          ...filter.params,
+        ],
+      });
+    }
+    if (!author || author === "owner") {
+      parts.push({
+        sql: `SELECT 1 AS source, seq, json, published_at AS received_at, NULL AS relayed_by
+                FROM (SELECT * FROM outbox ORDER BY seq DESC LIMIT ?)
+                WHERE json_extract(json, '$.type') IN ('Create', 'Update')${filter.sql}`,
+        params: [MAX_SEARCHED_ROWS, ...filter.params],
+      });
+    }
     const rows = this.#sql
       .exec<ClientRow & Record<string, SqlStorageValue>>(
-        `SELECT * FROM (
-           SELECT 0 AS source, seq, json, received_at, relayed_by
-             FROM (SELECT * FROM inbox ORDER BY seq DESC LIMIT ?)
-             WHERE COALESCE(type, json_extract(json, '$.type')) IN ('Create', 'Update')
-               AND removed_at IS NULL
-               AND (verify_state IS NULL OR verify_state = 'verified')${filter.sql}
-           UNION ALL
-           SELECT 1, seq, json, published_at, NULL
-             FROM (SELECT * FROM outbox ORDER BY seq DESC LIMIT ?)
-             WHERE json_extract(json, '$.type') = 'Create'${filter.sql}
-         ) ORDER BY received_at DESC, source DESC, seq DESC LIMIT ?`,
-        MAX_SEARCHED_ROWS,
-        ...filter.params,
-        MAX_SEARCHED_ROWS,
-        ...filter.params,
+        `SELECT * FROM (${parts.map((part) => part.sql).join(" UNION ALL ")})
+           ORDER BY received_at DESC, source DESC, seq DESC LIMIT ?`,
+        ...parts.flatMap((part) => part.params),
         MAX_SEARCH_CANDIDATES,
       )
       .toArray();
     return rows.filter((row) => {
-      const activity = JSON.parse(row.json) as ActivityObject;
-      const { object } = activity;
+      const { object } = JSON.parse(row.json) as ActivityObject;
       const shape = objectType(object);
-      if (!shape || !["Note", "Article", "Page", "Video"].includes(shape)) {
-        return false;
-      }
+      const id = objectId(object);
+      if (!id || !shape) return false;
+      if (!["Note", "Article", "Page", "Video"].includes(shape)) return false;
       if (
         !isAddress &&
         !postMatches(words, object as Record<string, unknown>)
       ) {
         return false;
       }
-      if (author === "owner" && row.source !== 1) return false;
-      if (author && author !== "owner" && actorIri(activity.actor) !== author) {
-        return false;
-      }
-      const id = objectId(object);
-      if (!id) return false;
+      if (row.source === 1) return this.#isOwnLastVersion(id, row.seq);
+      // A peer can write any `url`. It counts only on the origin of the id,
+      // or a post could answer for the address of someone else's.
+      if (isAddress && q !== id && !sameOrigin(q, id)) return false;
       // Only the copy that the author published last: not one that an edit
       // replaced, and not a post that claims another author's id.
       const held = this.#resolveLocalObject(id);
-      if (!held || held.source !== row.source || held.seq !== row.seq) {
-        return false;
-      }
-      return row.source === 0 || !this.#ownPostDeleted(id);
+      return held?.source === 0 && held.seq === row.seq;
     });
+  }
+
+  /** Whether an outbox row holds the owner's post as it is now. */
+  #isOwnLastVersion(id: string, seq: number): boolean {
+    const last = this.#sql
+      .exec<{ seq: number | null }>(
+        `SELECT MAX(seq) AS seq FROM outbox
+           WHERE json_extract(json, '$.object.id') = ?
+             AND json_extract(json, '$.type') IN ('Create', 'Update')`,
+        id,
+      )
+      .one().seq;
+    return last === seq && !this.#ownPostDeleted(id);
   }
 
   /** Whether the owner's `Delete` of this post is in the outbox. */
@@ -6218,15 +6239,6 @@ function followTarget(body: string): string | undefined {
   if (!body.includes('"Follow"')) return undefined;
   const activity = JSON.parse(body) as Record<string, JsonValue>;
   return activity.type === "Follow" ? objectId(activity.object) : undefined;
-}
-
-/** Whether two IRIs share an origin (scheme, host and port); false if either is malformed. */
-function sameOrigin(a: string, b: string): boolean {
-  try {
-    return new URL(a).origin === new URL(b).origin;
-  } catch {
-    return false;
-  }
 }
 
 /**

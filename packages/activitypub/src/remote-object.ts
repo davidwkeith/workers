@@ -11,6 +11,7 @@
 
 import { readBodyCapped, safeFetch } from "@dwk/safe-fetch";
 
+import { sameOrigin } from "./as2.js";
 import type { ResolvedConfig } from "./config.js";
 import { isHandleShaped, resolveHandleGuarded } from "./discovery.js";
 import { signGetRequest } from "./signature.js";
@@ -85,21 +86,13 @@ export async function fetchObject(
   const first = await fetchDocument(url, config);
   if (!first) return null;
   const { id } = first.doc;
-  if ((id === url || id === first.url) && isSameOrigin(id, first.url)) {
+  if ((id === url || id === first.url) && sameOrigin(id, first.url)) {
     return first.doc;
   }
   const second = await fetchDocument(id, config);
-  return second && second.doc.id === id && isSameOrigin(id, second.url)
+  return second && second.doc.id === id && sameOrigin(id, second.url)
     ? second.doc
     : null;
-}
-
-function isSameOrigin(a: string, b: string): boolean {
-  return (
-    URL.canParse(a) &&
-    URL.canParse(b) &&
-    new URL(a).origin === new URL(b).origin
-  );
 }
 
 async function fetchDocument(

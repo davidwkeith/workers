@@ -5,6 +5,8 @@
  * @see spec/packages/activitypub.md § Client search
  */
 
+import { sameOrigin } from "./as2.js";
+
 /** One known account, from its cached actor document when there is one. */
 export interface SearchableAccount {
   readonly actor: string;
@@ -38,7 +40,10 @@ export function rankAccount(
   account: SearchableAccount,
 ): AccountRank | null {
   const q = query.trim();
-  if (q === account.actor || q === account.url) return 0;
+  if (q === account.actor) return 0;
+  // An actor document can claim any web address. Only one on the actor's own
+  // origin counts, or an impostor would hide the account that is really there.
+  if (q === account.url && sameOrigin(q, account.actor)) return 0;
   const needle = fold(q).replace(/^(?:acct:)?[@!]?/, "");
   if (!needle) return null;
   const handle = fold(accountHandle(account));
@@ -112,7 +117,9 @@ const MAX_FILTER_PARAMS = 24;
 
 /**
  * A cheap SQL test that a stored activity can hold every word, so that only
- * likely rows are parsed. {@link postMatches} decides. A word with a character
+ * likely rows are parsed. {@link postMatches} decides. It misses a word that
+ * markup cuts in two; for a long link that Mastodon cuts, the `href` still holds
+ * the whole address. A word with a character
  * that JSON or HTML can write in another way gets no test. SQLite's `lower()`
  * knows only ASCII, so another word is tried in its usual casings.
  */
