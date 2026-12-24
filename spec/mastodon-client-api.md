@@ -222,9 +222,11 @@ tokens are used" rule ([non-functional-requirements.md](non-functional-requireme
 because the entire point is compatibility with clients that only speak
 plain bearer. Mitigations, all load-bearing:
 
-- **Read-only surface.** v1 tokens authorize reads only; there is no write
-  endpoint behind them (see non-goals), so a stolen token cannot post,
-  follow, or delete.
+- **Read-only by default.** Without `allowWrites` there is no write endpoint
+  behind a token, so a stolen one cannot post, follow, or delete. A deployment
+  that sets `allowWrites` accepts that risk for the tokens that the owner
+  approved with a `write` or `follow` scope; an app-level token never writes
+  (see [packages/mastodon-api.md](packages/mastodon-api.md)).
 - **Separate audience.** These tokens live in their own store and are
   accepted *only* by `createMastodonApi`'s routes. `micropub`, the pod, MCP,
   and every DPoP-bound surface reject them structurally (different store,
@@ -298,7 +300,7 @@ clients fall back to polling.
 hard-error on `404`/`500`, so each returns `200` with an empty-but-valid
 body: `/api/v1/filters`, `/api/v2/filters`, `/api/v1/lists`,
 `/api/v1/custom_emojis`, `/api/v1/announcements`, `/api/v1/follow_requests`,
-`/api/v1/conversations`, `/api/v1/favourites`, `/api/v1/bookmarks`,
+`/api/v1/conversations`, `/api/v1/bookmarks`,
 `/api/v1/preferences` (defaults object), and — added by the 2026-07-23
 client-QA run — the dynamic profile companions `accounts/:id/{followers,following,featured_tags}`,
 and — added by the 2026-12-24 run — `/api/v1/trends/{tags,statuses,links}`,
@@ -437,10 +439,11 @@ script-size ceilings.
 
 ## Non-goals (v1)
 
-- **Posting or any write** through the client API (`POST /api/v1/statuses`,
-  follow/unfollow, favourite, boost). Publishing stays with
-  micropub/MCP/`/publish`. This keeps the bearer-token exception defensible;
-  revisiting it is a separate design with real authz consequences.
+- **Writes by default.** v1 had no write at all. The write routes that came
+  later are opt-in (`allowWrites`), need a token that the owner approved with
+  the scope, and are listed in
+  [packages/mastodon-api.md](packages/mastodon-api.md). Where they are off,
+  publishing stays with micropub/MCP/`/publish`.
 - **Streaming API** (WebSocket/SSE). Clients poll when no streaming URL is
   advertised. The DO could serve WebSockets later (hibernation API), but not
   in v1.
