@@ -3496,9 +3496,29 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       return null;
     }
     if (type === "Like" || type === "EmojiReact") return "favourite";
-    if (type === "Announce") return "reblog";
+    // Only a boost of the owner's own post is a notification. A followed account
+    // also delivers its boosts of other people's posts here.
+    if (type === "Announce") {
+      return this.#isOwnPost(objectId(activity.object)) ? "reblog" : null;
+    }
     if (type === "Follow" || type === "Join") return "follow";
     return null;
+  }
+
+  /** Whether an object IRI names a post by the owner, held or not. */
+  #isOwnPost(iri: string | null | undefined): boolean {
+    if (!iri) return false;
+    if (iri.startsWith(`${this.#config!.iris.id}/`)) return true;
+    // A post published with an address of its own, such as a page on the site.
+    return (
+      this.#sql
+        .exec<{ n: number }>(
+          `SELECT EXISTS (SELECT 1 FROM outbox
+             WHERE json_extract(json, '$.object.id') = ?) AS n`,
+          iri,
+        )
+        .one().n > 0
+    );
   }
 
   /**
