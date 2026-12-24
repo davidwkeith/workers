@@ -36,7 +36,7 @@ async function renderNotifications(
   // synthesized `r_...` id. Fetch it once when any entry on the page calls
   // for it.
   const ownerAccount = entries.some(entryNeedsOwnerAccount)
-    ? credentialAccountEntity(ctx.config, (await backend.account()).counts)
+    ? credentialAccountEntity(ctx.config, await backend.account())
     : undefined;
   const rendered = new Map<string, Record<string, unknown>>();
   for (const entry of entries) {

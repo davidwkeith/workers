@@ -213,6 +213,9 @@ export function configsFor(env: ConformanceEnv): TargetConfigs {
       actor: { username: USERNAME, name: "Conformance Target" },
       publicKeyPem: env.ACTIVITYPUB_PUBLIC_KEY_PEM,
       privateKeyPem: env.ACTIVITYPUB_PRIVATE_KEY_PEM,
+      // The owner's edit screen in a Mastodon client
+      // (conformance/mastodon-client-qa.md).
+      editableProfile: true,
       ...(env.ACTIVITYPUB_PUBLISH_TOKEN
         ? { publishToken: env.ACTIVITYPUB_PUBLISH_TOKEN }
         : {}),

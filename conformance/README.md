@@ -263,6 +263,17 @@ that touches central mode's mechanism (`central-bindings.ts`,
 `central-mode.ts`, `central-durable-object.ts`, `central-do-poller.ts`,
 `libsql-kv.ts`, or `@dwk/deno-host`'s D1/R2/lease/alarm/queue modules).
 
+## Mastodon client API: shapes and unsupported calls
+
+The `mastodon-schema` job compares the answers of `@dwk/mastodon-api` with an
+OpenAPI schema of the Mastodon client API, and keeps the list of calls that the
+package does not support. It needs no deployed Worker. See
+[`mastodon-client-api/README.md`](./mastodon-client-api/README.md).
+
+It does not replace the runs with real clients in
+[`mastodon-client-qa.md`](./mastodon-client-qa.md): Mastodon's documentation, from
+which the schema comes, is not always what an app accepts.
+
 ## Integration lifecycle tests
 
 The four verb-lifecycle cases the spec requires live as colocated integration

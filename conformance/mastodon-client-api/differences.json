@@ -1,0 +1,32 @@
+{
+  "newer": {
+    "Account.indexable (required)": "4.3.0",
+    "CredentialAccount.indexable (required)": "4.3.0",
+    "CredentialAccount.source.attribution_domains (required)": "4.4.0",
+    "CredentialAccount.source.indexable (required)": "4.3.0",
+    "CredentialApplication.client_secret_expires_at (required)": "4.4.0",
+    "Instance.api_versions (required)": "4.3.0",
+    "Instance.configuration.accounts.max_pinned_statuses (required)": "4.3.0",
+    "Instance.configuration.limited_federation (required)": "4.4.0",
+    "Instance.configuration.media_attachments.description_limit (required)": "4.4.0",
+    "Instance.icon (required)": "4.3.0",
+    "MutedAccount.indexable (required)": "4.3.0",
+    "Notification.group_key (required)": "4.3.0"
+  },
+  "faults": {
+    "CredentialAccount.role (required)": "Mastodon 4.0.0 added it. The owner has no role in the answer.",
+    "Instance.configuration.media_attachments.image_matrix_limit (required)": "There is no media upload yet, so there is no limit to give. Add it with POST /api/v2/media.",
+    "Instance.configuration.media_attachments.image_size_limit (required)": "There is no media upload yet, so there is no limit to give. Add it with POST /api/v2/media.",
+    "Instance.configuration.media_attachments.video_frame_rate_limit (required)": "There is no media upload yet, so there is no limit to give. Add it with POST /api/v2/media.",
+    "Instance.configuration.media_attachments.video_matrix_limit (required)": "There is no media upload yet, so there is no limit to give. Add it with POST /api/v2/media.",
+    "Instance.configuration.media_attachments.video_size_limit (required)": "There is no media upload yet, so there is no limit to give. Add it with POST /api/v2/media.",
+    "Instance.configuration.urls (required)": "Mastodon 4.0.0 added it. It holds the streaming URL, and there is no streaming API yet.",
+    "V1Instance.configuration (required)": "Mastodon 3.4.2 added it. It needs the media limits too: some apps refuse an incomplete object, but accept a missing one."
+  },
+  "accepted": {
+    "Instance.contact.email (format)": "A site with no contact address sends an empty string.",
+    "V1Instance.email (format)": "A site with no contact address sends an empty string.",
+    "V1Instance.urls.streaming_api (required)": "There is no streaming API, and a client with no URL asks again at intervals.",
+    "ValidationError.details (required)": "The schema asks for it in each 422 answer. Mastodon sends it only for a form with wrong fields, and not for a token with no user."
+  }
+}

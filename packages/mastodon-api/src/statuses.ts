@@ -27,10 +27,7 @@ export async function handleGetStatus(
   // Fetch the owner account when the fetched status is, replies to, or boosts
   // the owner's post — a source-0 reply to the owner's post needs it too.
   const ownerAccount = entryNeedsOwnerAccount(entry)
-    ? credentialAccountEntity(
-        ctx.config,
-        (await ctx.config.backend.account()).counts,
-      )
+    ? credentialAccountEntity(ctx.config, await ctx.config.backend.account())
     : undefined;
   return Response.json(
     statusEntity(entry, { baseUrl: ctx.config.baseUrl, ownerAccount }),
@@ -63,7 +60,7 @@ export async function handleGetStatusContext(
   const ownerAccount = [...ancestors, ...descendants].some(
     entryNeedsOwnerAccount,
   )
-    ? credentialAccountEntity(ctx.config, (await backend.account()).counts)
+    ? credentialAccountEntity(ctx.config, await backend.account())
     : undefined;
   const opts = { baseUrl: ctx.config.baseUrl, ownerAccount };
   return Response.json({

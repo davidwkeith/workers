@@ -92,6 +92,14 @@ Also contributes a read-only `@dwk/mcp` tool (`createActivitypubMcpTools` →
   changes only our own output must not make every site message its followers.
   Add a new option that reaches the actor document there, absent when unset.
   Never write these `Update`s to the outbox.
+- **Profile edits by the owner.** With `editableProfile`, the DO's `kv`
+  `profileEdit` goes over the configured profile. Every reader must apply it with
+  the functions in `profile.ts` (`applyProfileEdit`, `ownerProfile`), never on
+  its own, or the actor document, the client API and the `Update` disagree. Only
+  the DO adds it to a reported profile (`editedProfileSource`): the front door
+  and the adapter report the config alone. With no edit stored, that string must
+  stay the plain `profileSource`, or turning the option on messages all
+  followers.
 - **Remote interactions.** `createRemoteInteraction` (`remote-interaction.ts`) is
   the `/authorize_interaction` page that other fediverse sites open for the
   owner. `uri` is a stranger's choice: call `authenticateOwner` before any

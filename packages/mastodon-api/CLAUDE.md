@@ -21,6 +21,13 @@ unfollow accounts, and manage pending follow requests (authorize/reject) — see
 `spec/packages/mastodon-api.md` — authoritative requirements. Design doc:
 `spec/mastodon-client-api.md` (#327).
 
+## Schema check
+
+A new route needs a sample in `scripts/mastodon-schema/samples.mjs`, and its line
+removed from `conformance/mastodon-client-api/calls.json`; else CI fails. Run
+`pnpm build && pnpm mastodon-schema:check`. See
+`conformance/mastodon-client-api/README.md`.
+
 ## Key constraints
 
 - **Read-only by default; opt-in owner-scoped write surface.** With
@@ -35,6 +42,11 @@ unfollow accounts, and manage pending follow requests (authorize/reject) — see
   manage pending follow requests
   (`POST /api/v1/follow_requests/:id/authorize`/`reject`). See
   `spec/packages/mastodon-api.md` § Write surface.
+- **Profile edits have their own opt-in.** `PATCH
+/api/v1/accounts/update_credentials` exists only when the backend has
+  `updateProfile`, not with `allowWrites`. `source` must hold the owner's real
+  text (Markdown bio, plain fields): a client sends all of it back on a save, so
+  an empty `source.fields` deletes the `rel="me"` links.
 - **Opaque hashed bearer tokens.** 256-bit random, SHA-256-hashed at rest in
   D1, plain `Bearer` — the repo's documented exception to DPoP-everywhere.
   These tokens are accepted only by this package's routes; every DPoP-bound

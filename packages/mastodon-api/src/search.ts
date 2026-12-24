@@ -41,8 +41,12 @@ function flag(url: URL, name: string): boolean {
 }
 
 /** Whether the query is for the owner: part of a name, or the whole address. */
-function matchesOwner(q: string, config: MastodonApiConfig): boolean {
-  const { username, displayName, url } = config.account;
+function matchesOwner(
+  q: string,
+  config: MastodonApiConfig,
+  displayName = config.account.displayName,
+): boolean {
+  const { username, url } = config.account;
   const { baseUrl } = config;
   const address = (value: string) => value.replace(/\/+$/, "").toLowerCase();
   if (/^https?:\/\//i.test(q)) {
@@ -86,7 +90,10 @@ async function search(
   const following = flag(ctx.url, "following");
   // The owner is not a row in the backend, so they are the first result here,
   // and the backend's results start after them.
-  const owner = kinds.accounts && !following && matchesOwner(q, ctx.config);
+  const owner =
+    kinds.accounts &&
+    !following &&
+    matchesOwner(q, ctx.config, (await backend.account()).profile?.displayName);
   const showOwner = owner && page.offset === 0;
   const authorId = ctx.url.searchParams.get("account_id");
   const author =
@@ -115,7 +122,7 @@ async function search(
 
   const ownerAccount =
     showOwner || found.statuses.some(entryNeedsOwnerAccount)
-      ? credentialAccountEntity(ctx.config, (await backend.account()).counts)
+      ? credentialAccountEntity(ctx.config, await backend.account())
       : undefined;
   return {
     accounts: [

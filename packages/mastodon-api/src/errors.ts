@@ -34,3 +34,12 @@ export function insufficientScope(): Response {
 export function unprocessable(message: string): Response {
   return mastodonError(422, message);
 }
+
+/**
+ * Thrown by a `MastodonBackend` for a write that it did not do now, but that
+ * can work when the client sends it again. The route answers `503` with the
+ * message, not the `500` of an unknown error.
+ */
+export class RetryLaterError extends Error {
+  override readonly name = "RetryLaterError";
+}

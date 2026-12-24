@@ -210,6 +210,22 @@ only records the current profile as sent, which also drops a waiting change. A
 `409` means that a copy of the site from before your last deploy answered: try
 again.
 
+### Edit the profile from an app
+
+Set `editableProfile: true` and mount `createActivitypubMastodonApi`. You can
+then change the display name, the bio and the profile fields on the edit screen
+of a Mastodon app, such as Ice Cubes. The bio is
+[Markdown](https://commonmark.org/help/): bold, italic, links and lists.
+
+- A saved change is in the actor's Durable Object and **wins over `actor`** in
+  the config. What you did not change still follows the config. To follow it
+  again for one part, save the text that the config has.
+- Followers are told as for any other profile change, 5 minutes after the last
+  save.
+- Set `editableProfile: false` to go back to the configured profile.
+- Any app that you approved with the `write` scope can do this, also one that
+  you approved before you set the option.
+
 ## Object integrity proofs (FEP-8b32)
 
 Set `integrityKey` to an Ed25519 private JWK (for example the output of

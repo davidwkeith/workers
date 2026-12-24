@@ -2,8 +2,9 @@
 
 A Mastodon-compatible client API subset for Cloudflare Workers: log in with an
 off-the-shelf fediverse client (Pixelfed's app, Tusky, Elk) and browse this
-deployment's account. It is **read-only** unless you turn on
-[writes](#writes-opt-in).
+deployment's account. It is **read-only** by default. Two opt-ins let the owner
+write: [`allowWrites`](#writes-opt-in), and a backend with `updateProfile` (the
+profile: see `editableProfile` in `@dwk/activitypub`).
 
 ## What phase 1 ships
 
@@ -56,8 +57,9 @@ tables are `mastodon_`-prefixed and coexist with other packages').
 Access tokens are opaque 256-bit random strings stored as SHA-256 hashes in
 D1 — plain `Bearer`, because compatibility with real Mastodon clients is the
 point. This is the repo's documented, mitigated exception to the
-DPoP-everywhere rule: the surface is read-only by default, the tokens are
-accepted by no other package, and RFC 7009 revocation is the lifecycle. See
+DPoP-everywhere rule: the surface is read-only unless the deployment opts in to
+the owner's writes, the tokens are accepted by no other package, and RFC 7009
+revocation is the lifecycle. See
 `spec/mastodon-client-api.md`.
 
 ## Writes (opt-in)

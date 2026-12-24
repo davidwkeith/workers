@@ -12,12 +12,14 @@ import type { MastodonApiConfig } from "./config.js";
 import { OWNER_ACCOUNT_ID } from "./config.js";
 import type { MastodonMarkerRecord } from "./store.js";
 import type {
-  BackendAccountCounts,
+  BackendAccount,
   BackendActorProfile,
   BackendEntry,
+  BackendProfileField,
   BackendRelationship,
   Visibility,
 } from "./backend.js";
+import { htmlToMarkdown } from "./markdown.js";
 import { sanitizeStatusHtml } from "./sanitize.js";
 
 /**
@@ -69,23 +71,31 @@ export function applicationEntity(
   };
 }
 
+/** A profile `Field`. This deployment does not check links, so none is verified. */
+function fieldEntity(field: BackendProfileField): Record<string, unknown> {
+  return { name: field.name, value: field.value, verified_at: null };
+}
+
 /**
  * The owner's `CredentialAccount` (`GET /api/v1/accounts/verify_credentials`).
- * Counts come from the phase-2 backend when present, zeros otherwise.
+ * The counts and the published profile come from the backend when present,
+ * zeros and the configured account otherwise. `source` is what a client puts in
+ * its edit screen, so its bio is Markdown and never HTML.
  */
 export function credentialAccountEntity(
   config: MastodonApiConfig,
-  counts: BackendAccountCounts,
+  { counts, profile }: BackendAccount,
 ): Record<string, unknown> {
   const account = config.account;
-  const note = account.note ?? "";
+  const note = profile?.note ?? account.note ?? "";
   const avatar = account.avatar ?? TRANSPARENT_PIXEL;
   const header = account.header ?? TRANSPARENT_PIXEL;
   return {
     id: OWNER_ACCOUNT_ID,
     username: account.username,
     acct: account.username,
-    display_name: account.displayName ?? account.username,
+    display_name:
+      profile?.displayName ?? account.displayName ?? account.username,
     locked: false,
     bot: false,
     discoverable: true,
@@ -93,6 +103,8 @@ export function credentialAccountEntity(
     created_at: createdAt(account.createdAt, 0),
     note,
     url: account.url ?? `${config.baseUrl}/users/${account.username}`,
+    // The actor IRI, which `@dwk/activitypub` builds in the same way.
+    uri: `${config.baseUrl}/users/${encodeURIComponent(account.username)}`,
     avatar,
     avatar_static: avatar,
     header,
@@ -102,13 +114,13 @@ export function credentialAccountEntity(
     statuses_count: counts.statuses,
     last_status_at: null,
     emojis: [],
-    fields: [],
+    fields: (profile?.fields ?? []).map(fieldEntity),
     source: {
       privacy: "public",
       sensitive: false,
       language: null,
-      note,
-      fields: [],
+      note: profile?.source.note ?? htmlToMarkdown(note),
+      fields: (profile?.source.fields ?? []).map(fieldEntity),
       follow_requests_count: 0,
     },
   };
@@ -146,6 +158,7 @@ export function instanceV1Entity(
     approval_required: true,
     invites_enabled: false,
     contact_account: null,
+    rules: [],
   };
 }
 
@@ -161,7 +174,8 @@ export function instanceV2Entity(
     source_url: "https://github.com/davidwkeith/workers",
     description: config.instance.description ?? "",
     usage: { users: { active_month: 1 } },
-    thumbnail: { url: config.instance.thumbnail ?? null },
+    // Never null here, although it can be in v1.
+    thumbnail: { url: config.instance.thumbnail ?? TRANSPARENT_PIXEL },
     languages: config.instance.languages ?? ["en"],
     configuration: {
       accounts: { max_featured_tags: 0 },
@@ -177,6 +191,7 @@ export function instanceV2Entity(
         min_expiration: 300,
         max_expiration: 2629746,
       },
+      translation: { enabled: false },
     },
     registrations: { enabled: false, approval_required: true, message: null },
     contact: { email: config.instance.contactEmail ?? "", account: null },
@@ -284,6 +299,7 @@ export function remoteAccountEntity(
     created_at: createdAt(profile?.published, 0),
     note: profile?.summary ? sanitizeStatusHtml(profile.summary) : "",
     url: profile?.url ?? actorIri,
+    uri: actorIri,
     avatar: profile?.icon ?? TRANSPARENT_PIXEL,
     avatar_static: profile?.icon ?? TRANSPARENT_PIXEL,
     header: profile?.image ?? TRANSPARENT_PIXEL,
@@ -293,11 +309,9 @@ export function remoteAccountEntity(
     statuses_count: profile?.counts?.statuses ?? 0,
     last_status_at: null,
     emojis: [],
-    fields: (profile?.fields ?? []).map((field) => ({
-      name: field.name,
-      value: sanitizeStatusHtml(field.value),
-      verified_at: null,
-    })),
+    fields: (profile?.fields ?? []).map((field) =>
+      fieldEntity({ ...field, value: sanitizeStatusHtml(field.value) }),
+    ),
   };
 }
 
@@ -561,6 +575,7 @@ export function statusEntity(
   // never propagate untyped or crash a downstream consumer (e.g.
   // `sanitizeStatusHtml`, which assumes a string).
   const activity = entry.activity as {
+    readonly id?: unknown;
     readonly type?: unknown;
     readonly actor?: unknown;
     readonly object?: {
@@ -580,7 +595,10 @@ export function statusEntity(
     typeof object.content === "string" ? object.content : "",
   );
   const objectId = typeof object.id === "string" ? object.id : null;
-  const uri = objectId ?? entry.id;
+  // A boost names its post only by IRI, so the boost's own id stands in, as in
+  // Mastodon.
+  const uri =
+    objectId ?? (typeof activity.id === "string" ? activity.id : entry.id);
   const summary = typeof object.summary === "string" ? object.summary : "";
   const sensitive =
     typeof object.sensitive === "boolean" ? object.sensitive : false;
@@ -611,7 +629,7 @@ export function statusEntity(
     ),
     language: null,
     uri,
-    url: uri,
+    url: mediaUrl(uri),
     replies_count: entry.interactions?.replies ?? 0,
     reblogs_count: entry.interactions?.reblogs ?? 0,
     favourites_count: entry.interactions?.favourites ?? 0,

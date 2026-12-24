@@ -4731,12 +4731,14 @@ describe("delivery outcome logging", () => {
 
   it("logs a pending-accept inbox resolution failure via console.warn, not dropped", async () => {
     const { username, stub } = freshUser();
+    // A host that no other test uses: see the filter below.
+    const host = "pending-accept-log.example";
     const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
     try {
       await followWith(
         stub,
         username,
-        REMOTE,
+        `https://${host}/users/alice`,
         async () => new Response(null, { status: 500 }),
       );
       // Filter to the specific event/actor this test cares about rather than
@@ -4750,13 +4752,13 @@ describe("delivery outcome logging", () => {
         .filter(
           (line) =>
             line.event === ActivityPubLogEvent.DeliveryFailed &&
-            line.targetHost === "remote.example",
+            line.targetHost === host,
         );
       expect(matching).toHaveLength(1);
       expect(matching[0]).toEqual({
         level: "warn",
         event: ActivityPubLogEvent.DeliveryFailed,
-        targetHost: "remote.example",
+        targetHost: host,
         status: 0,
         attempts: 1,
         dropped: false,

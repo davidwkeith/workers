@@ -88,7 +88,7 @@ export async function handleInteractedWith(
     pageQuery(ctx.url, { limit: 20, max: 40 }, ctx.config.pageSize?.max),
   );
   const ownerAccount = entries.some(entryNeedsOwnerAccount)
-    ? credentialAccountEntity(ctx.config, (await backend.account()).counts)
+    ? credentialAccountEntity(ctx.config, await backend.account())
     : undefined;
   const response = Response.json(
     entries.map((entry) =>

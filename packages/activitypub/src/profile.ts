@@ -5,9 +5,27 @@
  * The front door reports the current profile to the actor's Durable Object
  * (`__profile`), and the DO compares it with the last one its followers were
  * told about. Pure data: this module holds what the two sides share.
+ *
+ * With `editableProfile`, the owner can also change the profile from a client
+ * app. The DO stores that change as a {@link ProfileEdit}, and every reader (the
+ * actor document, the client API, the `Update`) puts it over the configured
+ * profile with the functions here, so they cannot disagree.
  */
 
-import { PUBLIC_AUDIENCE, type JsonValue } from "./as2.js";
+import { htmlToMarkdown, markdownToHtml } from "@dwk/mastodon-api";
+import type {
+  BackendOwnerProfile,
+  BackendProfileUpdate,
+} from "@dwk/mastodon-api";
+
+import {
+  fieldAttachments,
+  fieldValueHtml,
+  PUBLIC_AUDIENCE,
+  type ActorProfile,
+  type JsonValue,
+  type ProfileField,
+} from "./as2.js";
 import type { ActivityPubConfig } from "./config.js";
 
 /**
@@ -27,7 +45,10 @@ export type ProfileReportAction = "compare" | "send" | "record";
 /** The body the front door posts to the DO's internal `__profile` route. */
 export interface ProfileReport {
   readonly action: ProfileReportAction;
-  /** {@link profileSource} of the current config: what changes are detected on. */
+  /**
+   * {@link profileSource} of the current config: what changes are detected on.
+   * It never holds the owner's edit, which the DO adds itself.
+   */
   readonly source: string;
   /**
    * When the reporting isolate first saw this profile (epoch ms). Isolates of
@@ -36,7 +57,10 @@ export interface ProfileReport {
    * that was first seen before the one it holds.
    */
   readonly since: number;
-  /** The actor document as served now: what an `Update` carries. */
+  /**
+   * The actor document of the current config. With the owner's edit over it,
+   * which the DO adds, it is what an `Update` carries.
+   */
   readonly document: Record<string, JsonValue>;
 }
 
@@ -91,4 +115,144 @@ export function buildProfileUpdate(
     cc: [object.followers as string],
     object,
   };
+}
+
+/**
+ * What the owner changed from a client app, as typed: only the parts that
+ * differ from the config. An absent part follows the config, so a later change
+ * of it there still shows.
+ */
+export interface ProfileEdit {
+  /** Display name, never empty. */
+  readonly name?: string;
+  /** Bio, as Markdown. */
+  readonly note?: string;
+  /** All the profile fields; empty for none. */
+  readonly fields?: readonly ProfileField[];
+}
+
+/** A change of the stored {@link ProfileEdit}: `null` makes a part follow the config again. */
+export type ProfileEditChange = {
+  readonly [K in keyof ProfileEdit]: ProfileEdit[K] | null;
+};
+
+/** The body of the DO's internal `__client/profile` route. */
+export interface ProfileEditRequest {
+  readonly change: ProfileEditChange;
+  /** The configured profile, so that the DO can tell followers at once. */
+  readonly report: Omit<ProfileReport, "action">;
+}
+
+/**
+ * The text that the owner edits, before any edit, in the form in which a client
+ * sends it back: otherwise a part that the owner did not touch looks changed.
+ */
+function configuredText(actor: ActorProfile): Required<ProfileEdit> {
+  return {
+    name: (actor.name ?? "").replace(/\s+/g, " ").trim() || actor.username,
+    note: htmlToMarkdown(actor.summary ?? ""),
+    fields: (actor.fields ?? []).map(({ name, value }) => ({
+      name: name.trim(),
+      value: value.trim(),
+    })),
+  };
+}
+
+/**
+ * The change to store for an update from a client. A client sends the whole
+ * screen, also what the owner did not touch, so a part equal to the configured
+ * one is not stored. To type the configured text again thus undoes an edit.
+ */
+export function profileEditChange(
+  actor: ActorProfile,
+  update: BackendProfileUpdate,
+): ProfileEditChange {
+  const configured = configuredText(actor);
+  const { displayName: name, note, fields } = update;
+  const unlessSame = <T>(value: T, same: T): T | null =>
+    canonicalJson(value) === canonicalJson(same) ? null : value;
+  return {
+    ...(name !== undefined
+      ? // Without a name, a profile shows the username.
+        { name: unlessSame(name || actor.username, configured.name) }
+      : {}),
+    ...(note !== undefined ? { note: unlessSame(note, configured.note) } : {}),
+    ...(fields !== undefined
+      ? { fields: unlessSame(fields, configured.fields) }
+      : {}),
+  };
+}
+
+/** Apply a change to the stored edit. Null when nothing differs from the config. */
+export function mergeProfileEdit(
+  edit: ProfileEdit | null,
+  change: ProfileEditChange,
+): ProfileEdit | null {
+  const merged = Object.entries({ ...edit, ...change }).filter(
+    ([, value]) => value !== null && value !== undefined,
+  );
+  return merged.length > 0 ? (Object.fromEntries(merged) as ProfileEdit) : null;
+}
+
+/** The actor document with the owner's edit over the configured profile. */
+export function applyProfileEdit(
+  document: Record<string, JsonValue>,
+  edit: ProfileEdit | null,
+): Record<string, JsonValue> {
+  if (!edit) return document;
+  return {
+    ...document,
+    ...(edit.name !== undefined ? { name: edit.name } : {}),
+    // An emptied part is sent empty, not left out: a peer may keep what an
+    // `Update` does not name.
+    ...(edit.note !== undefined ? { summary: markdownToHtml(edit.note) } : {}),
+    ...(edit.fields !== undefined
+      ? { attachment: fieldAttachments(edit.fields) }
+      : {}),
+  };
+}
+
+/** The same profile as {@link applyProfileEdit}, as the client API needs it. */
+export function ownerProfile(
+  actor: ActorProfile,
+  edit: ProfileEdit | null,
+): BackendOwnerProfile {
+  const configured = configuredText(actor);
+  const fields = edit?.fields ?? configured.fields;
+  return {
+    displayName: edit?.name ?? actor.name ?? actor.username,
+    note:
+      edit?.note !== undefined
+        ? markdownToHtml(edit.note)
+        : (actor.summary ?? ""),
+    fields: fields.map(({ name, value }) => ({
+      name,
+      value: fieldValueHtml(value),
+    })),
+    source: { note: edit?.note ?? configured.note, fields },
+  };
+}
+
+/**
+ * What the DO detects changes on: the config's {@link profileSource}, alone
+ * while there is no edit, so that this feature changes nothing for a site that
+ * does not use it.
+ */
+export function editedProfileSource(
+  source: string,
+  edit: ProfileEdit | null,
+): string {
+  return edit ? canonicalJson({ config: source, edit }) : source;
+}
+
+/** The config's half of an {@link editedProfileSource}. */
+export function configuredSource(source: string | null): string | null {
+  if (source === null) return null;
+  try {
+    const { config } = JSON.parse(source) as { config?: unknown };
+    if (typeof config === "string") return config;
+  } catch {
+    // Not written by this package: treat it as a plain source.
+  }
+  return source;
 }
