@@ -209,18 +209,6 @@ That extension is therefore **opt-in and owner-scoped**, not on by default:
     when it is absent.
   - The home timeline, notifications and threads leave out both. The profile of
     the account still shows its posts.
-- **`POST /api/v1/accounts/:id/remove_from_followers`**, with the scope
-  `write:follows` or `follow`, makes an account stop following the owner
-  (`MastodonBackend.removeFollower?`) and answers the new `Relationship`. Its
-  server is told once. An account that is not a follower is no error, as in
-  Mastodon, and nothing is sent. A request to follow is not a follower.
-- **`POST /api/v1/accounts/:id/note`**, with the scope `write:accounts`, keeps
-  the owner's private note about an account (`MastodonBackend.setNote?`), at most
-  2000 characters. A blank or absent `comment` deletes it. The note shows as
-  `note` in each `Relationship` that the backend reads, and MUST NOT be sent to
-  anyone.
-- In both, the owner's own account is `403`, and an id that names no remote
-  account is `404`.
 - **Not yet:** an edit (`PUT /api/v1/statuses/:id`).
 - **Backend seam:** `MastodonBackend.publishStatus?` and `.deleteStatus?`
   (optional — a backend without one leaves its route `404` even when
@@ -247,6 +235,18 @@ That extension is therefore **opt-in and owner-scoped**, not on by default:
     an account that can be followed is `404`.
   - `reblogs`, `notify` and `languages` are ignored: `showing_reblogs` is always
     `true` and `notifying` always `false`.
+- **`POST /api/v1/accounts/:id/remove_from_followers`**, with the scope
+  `write:follows` or `follow`, makes an account stop following the owner
+  (`MastodonBackend.removeFollower?`) and answers the new `Relationship`. Its
+  server is told once. An account that is not a follower is no error, as in
+  Mastodon, and nothing is sent. A request to follow is not a follower.
+- **`POST /api/v1/accounts/:id/note`**, with the scope `write:accounts`, keeps
+  the owner's private note about an account (`MastodonBackend.setNote?`), at most
+  2000 characters. A blank or absent `comment` deletes it. The note shows as
+  `note` in each `Relationship` that the backend reads, and MUST NOT be sent to
+  anyone.
+- In both, the owner's own account is `403`, and an id that names no remote
+  account is `404`.
 
 - **`PATCH /api/v1/accounts/update_credentials`** (the owner edits the
   profile): has its own opt-in, not `allowWrites`, so a deployment can allow it
