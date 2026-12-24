@@ -587,12 +587,15 @@ when the home server's WebFinger answer has no template.
   from another site is refused. The page cannot be framed.
 - **Fetches** go through `@dwk/safe-fetch`, `https:` only, signed as this actor.
   Only an AS2 media type is read, and an object counts only when the document
-  at its own id has that id.
+  at its own id has that id and came from that id's origin, also after
+  redirects.
 - **Moved accounts.** When the account names a new address that lists it in
   `alsoKnownAs`, the page shows and follows the new one, as the delivery path
   does (#645).
 - **State.** The page shows no form for an account that is followed, requested
-  or blocked. A second submit sends no second `Follow`.
+  or blocked, or whose old address is blocked. The Durable Object makes the same
+  check together with the insert, so two submits at the same time send one
+  `Follow`.
 - **Not covered yet:** reply, `Like` and `Announce`. A post gets a page that
   says so. They need more than this page: an owner's `Like` or `Announce` goes
   to the followers and a named `audience`, not to the author of the post. The

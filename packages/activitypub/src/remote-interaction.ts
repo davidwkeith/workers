@@ -144,12 +144,18 @@ export function createRemoteInteraction(
   const myHandle = `@${config.actor.username}@${new URL(config.baseUrl).host}`;
   const backend = buildMastodonBackend({ config, actor });
 
-  const relationship = async (
-    id: string,
-  ): Promise<BackendRelationship | undefined> =>
-    (await backend.relationships?.([id]))?.[0];
+  /** The owner's state for each of `ids`, or `null` when it cannot be read. */
+  const relationships = async (
+    ids: readonly string[],
+  ): Promise<readonly BackendRelationship[] | null> => {
+    const states = (await backend.relationships?.(ids)) ?? [];
+    return states.length === ids.length ? states : null;
+  };
 
-  const follow = async (id: string): Promise<boolean> => {
+  /** Follow `id`, unless it is already followed, requested or blocked. */
+  const follow = async (
+    id: string,
+  ): Promise<"followed" | "unchanged" | "failed"> => {
     const response = await actor.get(actor.idFromName(me)).fetch(
       new Request(config.iris.outbox, {
         method: "POST",
@@ -157,12 +163,14 @@ export function createRemoteInteraction(
           "content-type": "application/json",
           [INTERNAL_HEADERS.config]: JSON.stringify(forwardedConfig(config)),
           [INTERNAL_HEADERS.publish]: "1",
+          [INTERNAL_HEADERS.followOnce]: "1",
         },
         body: JSON.stringify({ type: "Follow", object: id }),
       }),
     );
     await response.body?.cancel();
-    return response.ok;
+    if (!response.ok) return "failed";
+    return response.status === 201 ? "followed" : "unchanged";
   };
 
   const emit = (level: "info" | "warn", fields: LogFields): void => {
@@ -204,29 +212,46 @@ export function createRemoteInteraction(
       return page(
         200,
         "Not possible here yet",
-        `<p>${link(target.id, target.id)} is not an account. It is probably a post.</p>
+        `<p>${link(target.id)} is not an account. It is probably a post.</p>
 <p>From this page you can only follow accounts. You cannot reply to a post, like it or boost it here yet.</p>`,
       );
     }
 
     const { account, movedFrom } = target;
-    const state = await relationship(account.id);
-    const about = `<p><strong>${escapeHtml(account.name)}</strong><br>${escapeHtml(account.handle)}<br>${link(account.page, account.page)}</p>${
+    const states = await relationships(
+      movedFrom ? [account.id, movedFrom.id] : [account.id],
+    );
+    const state = states?.[0];
+    // Without the state there is no telling whether the owner blocks it.
+    if (!states || !state) {
+      emit("warn", { outcome: "failed", host: hostOf(account.id) });
+      return page(
+        500,
+        "Something went wrong",
+        "<p>This site could not read whom you follow and block. Reload the page to try again.</p>",
+      );
+    }
+    const about = `<p><strong>${escapeHtml(account.name)}</strong><br>${escapeHtml(account.handle)}<br>${link(account.page)}</p>${
       movedFrom
         ? `\n<p>${escapeHtml(movedFrom.handle)} moved to this account.</p>`
         : ""
-    }${state?.followedBy ? "\n<p>This account follows you.</p>" : ""}`;
-    if (state?.blocking) {
+    }${state.followedBy ? "\n<p>This account follows you.</p>" : ""}`;
+    // A block of the old account still says that the owner wants no contact.
+    if (states.some(({ blocking }) => blocking)) {
       return page(
         200,
         "You block this account",
-        `${about}\n<p>Unblock it first if you want to follow it.</p>`,
+        `${about}${
+          movedFrom && !state.blocking
+            ? `\n<p>You block its old address, ${escapeHtml(movedFrom.handle)}.</p>`
+            : ""
+        }\n<p>Unblock it first if you want to follow it.</p>`,
       );
     }
-    if (state?.following) {
+    if (state.following) {
       return page(200, "You follow this account", about);
     }
-    if (state?.requested) {
+    if (state.requested) {
       return page(
         200,
         "Follow request sent",
@@ -269,18 +294,14 @@ export function createRemoteInteraction(
         "<p>Nothing was sent. Start again from the other site.</p>",
       );
     }
-    // A second press, or a page left open, must not send a second `Follow`.
-    const state = await relationship(id);
-    if (!state?.following && !state?.requested && !state?.blocking) {
-      if (!(await follow(id))) {
-        emit("warn", { outcome: "failed", host: hostOf(id) });
-        return page(
-          500,
-          "The follow was not sent",
-          "<p>Something went wrong on this site. Go back and try again.</p>",
-        );
-      }
-      emit("info", { outcome: "followed", host: hostOf(id) });
+    const outcome = await follow(id);
+    emit(outcome === "failed" ? "warn" : "info", { outcome, host: hostOf(id) });
+    if (outcome === "failed") {
+      return page(
+        500,
+        "The follow was not sent",
+        "<p>Something went wrong on this site. Go back and try again.</p>",
+      );
     }
     // Back to the same page, which now shows the new state, so that a reload
     // does not submit the form again. A path that began with `//` would name
@@ -369,6 +390,10 @@ type ObjectDocument = Record<string, unknown> & { readonly id: string };
  * Read the AS2 object at `url`. A web address (`https://host/@name`) answers
  * with an object whose `id` is another address, so that one is read too: only
  * the document at the id itself may say what the id is.
+ *
+ * The answer must also come from the id's own origin. Otherwise a redirect that
+ * leads off that server (an open redirect) could make another server's document
+ * count as its own.
  */
 async function fetchObject(
   url: string,
@@ -376,9 +401,22 @@ async function fetchObject(
 ): Promise<ObjectDocument | null> {
   const first = await fetchDocument(url, config);
   if (!first) return null;
-  if (first.doc.id === url || first.doc.id === first.url) return first.doc;
-  const second = await fetchDocument(first.doc.id, config);
-  return second && second.doc.id === first.doc.id ? second.doc : null;
+  const { id } = first.doc;
+  if ((id === url || id === first.url) && isSameOrigin(id, first.url)) {
+    return first.doc;
+  }
+  const second = await fetchDocument(id, config);
+  return second && second.doc.id === id && isSameOrigin(id, second.url)
+    ? second.doc
+    : null;
+}
+
+function isSameOrigin(a: string, b: string): boolean {
+  return (
+    URL.canParse(a) &&
+    URL.canParse(b) &&
+    new URL(a).origin === new URL(b).origin
+  );
 }
 
 async function fetchDocument(
@@ -434,8 +472,11 @@ function toAccount(doc: ObjectDocument): RemoteAccount | null {
   const { host, pathname } = new URL(doc.id);
   // The handle is built from the id's own host. A name that the document only
   // claims (`webfinger`, a full handle in `name`) could be someone else's.
+  // For the same reason neither part of a username may look like a host.
   const username =
-    plain(doc.preferredUsername) || pathname.split("/").pop() || host;
+    [plain(doc.preferredUsername), pathname.split("/").pop() ?? ""]
+      .map((part) => part.replace(/^@/, ""))
+      .find((part) => /^[^\s@/]+$/.test(part)) ?? host;
   const handle = `@${username}@${host}`;
   const urls = Array.isArray(doc.url) ? doc.url : [doc.url];
   const page = urls.find(
@@ -558,8 +599,10 @@ function code(value: string): string {
   return `<code>${escapeHtml(plain(value))}</code>`;
 }
 
-function link(href: string, label: string): string {
-  return `<a href="${escapeHtml(href)}">${escapeHtml(label)}</a>`;
+/** A link that shows its own address, percent-encoded as a browser would. */
+function link(address: string): string {
+  const href = escapeHtml(new URL(address).href);
+  return `<a href="${href}">${href}</a>`;
 }
 
 function page(status: number, title: string, body: string): Response {

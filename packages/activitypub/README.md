@@ -347,6 +347,7 @@ Federation events flow through the injected `@dwk/log` `Logger`/`Metrics` seams
 (default no-op): `activitypub.signature.{accepted,rejected}`,
 `activitypub.inbox.{accepted,duplicate}`,
 `activitypub.delivery.{succeeded,failed,blocked}`,
-`activitypub.profile.update`, and `activitypub.publish.rejected`. Per the redaction policy, only reason codes,
+`activitypub.profile.update`, `activitypub.remote_interaction`, and
+`activitypub.publish.rejected`. Per the redaction policy, only reason codes,
 activity types, and sanitized hosts are recorded — never key material, tokens,
 or bodies.

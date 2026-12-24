@@ -131,7 +131,8 @@ export const ActivityPubLogEvent = {
   /**
    * The owner used the remote-interaction page (see `remote-interaction.ts`).
    * Fields: `outcome`: `followed` (a `Follow` was handed to the delivery
-   * queue), `failed` (the Durable Object refused it), `refused` (the form's
+   * queue), `unchanged` (the account was already followed, requested or
+   * blocked), `failed` (the Durable Object did not answer as it should), `refused` (the form's
    * token was wrong or old, or another site sent it), or `unreachable` (no
    * account could be read at the address); and `host`, except for `refused`.
    */

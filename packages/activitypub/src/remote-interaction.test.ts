@@ -25,8 +25,10 @@ import {
 const testEnv = env as unknown as ActivityPubEnv;
 const BASE = "https://home.example";
 const PAGE = `${BASE}/authorize_interaction`;
-const WEB = "https://remote.example/@bob";
-const BOB = "https://remote.example/users/bob";
+// Not `remote.example`: `object.test.ts` counts the log lines for that host, and
+// the alarm of an actor in this file can log a failed delivery at that moment.
+const WEB = "https://friend.example/@bob";
+const BOB = "https://friend.example/users/bob";
 const AS2 = "application/activity+json; charset=utf-8";
 
 const bob = {
@@ -178,7 +180,7 @@ describe("following an account from another site", () => {
     expect(response.status).toBe(200);
     expect(html).toContain("<h1>Follow this account?</h1>");
     expect(html).toContain("<strong>Bob</strong>");
-    expect(html).toContain("@bob@remote.example");
+    expect(html).toContain("@bob@friend.example");
     expect(html).toContain(`<a href="${WEB}">`);
     expect(await page.follows()).toEqual([]);
 
@@ -211,6 +213,24 @@ describe("following an account from another site", () => {
     expect(await page.follows()).toHaveLength(1);
   });
 
+  it("sends one Follow when two submits arrive together", async () => {
+    const page = makePage();
+    const form = await page.form();
+    const done = await Promise.all([page.post(form), page.post(form)]);
+    expect(done.map((res) => res.status)).toEqual([303, 303]);
+    expect(await page.follows()).toHaveLength(1);
+  });
+
+  it("offers no follow when it cannot read the owner's state", async () => {
+    const broken = {
+      idFromName: () => "id",
+      get: () => ({ fetch: async () => new Response(null, { status: 500 }) }),
+    } as unknown as typeof testEnv.ACTOR;
+    const { response, html } = await makePage({ actor: broken }).get(WEB);
+    expect(response.status).toBe(500);
+    expect(html).not.toContain("<form");
+  });
+
   it("signs its requests, for servers in authorized-fetch mode", async () => {
     const page = makePage();
     await page.get(WEB);
@@ -224,12 +244,12 @@ describe("following an account from another site", () => {
   });
 
   it.each([
-    ["uri", "acct:bob@remote.example"],
-    ["uri", "@bob@remote.example"],
-    ["acct", "bob@remote.example"],
+    ["uri", "acct:bob@friend.example"],
+    ["uri", "@bob@friend.example"],
+    ["acct", "bob@friend.example"],
   ])("takes a handle: %s=%s", async (param, value) => {
     answers[
-      "https://remote.example/.well-known/webfinger?resource=acct%3Abob%40remote.example"
+      "https://friend.example/.well-known/webfinger?resource=acct%3Abob%40friend.example"
     ] = {
       links: [{ rel: "self", type: "application/activity+json", href: BOB }],
     };
@@ -281,7 +301,24 @@ describe("an account that moved", () => {
     };
     const { html } = await makePage().get(WEB);
     expect(html).toContain(`name="actor" value="${NEW}"`);
-    expect(html).toContain("@bob@remote.example moved to this account");
+    expect(html).toContain("@bob@friend.example moved to this account");
+  });
+
+  it("offers no follow when the owner blocks the old account", async () => {
+    answers = {
+      [WEB]: moved,
+      [BOB]: moved,
+      [NEW]: { ...next, alsoKnownAs: [BOB] },
+    };
+    const page = makePage();
+    await page.get(WEB);
+    await page.sql((db) =>
+      db.exec(`INSERT INTO blocked (actor, blocked_at) VALUES (?, 1)`, BOB),
+    );
+    const { html } = await page.get(WEB);
+    expect(html).toContain("<h1>You block this account</h1>");
+    expect(html).toContain("You block its old address, @bob@friend.example");
+    expect(html).not.toContain("<form");
   });
 
   it("shows the old account when the new one does not", async () => {
@@ -293,7 +330,7 @@ describe("an account that moved", () => {
 
 describe("what is not an account to follow", () => {
   it("says that it cannot act on a post yet", async () => {
-    const post = "https://remote.example/users/bob/statuses/1";
+    const post = "https://friend.example/users/bob/statuses/1";
     answers[post] = { id: post, type: "Note", attributedTo: BOB };
     const { response, html } = await makePage().get(post);
     expect(response.status).toBe(200);
@@ -316,7 +353,7 @@ describe("what is not an account to follow", () => {
   });
 
   it.each([
-    ["an http address", "http://remote.example/users/bob"],
+    ["an http address", "http://friend.example/users/bob"],
     ["a private address", "https://127.0.0.1/users/bob"],
     ["another scheme", "javascript:alert(1)"],
     ["text", "not an address"],
@@ -360,7 +397,7 @@ describe("what is not an account to follow", () => {
     ],
     [
       "an id whose own document has another id",
-      { [WEB]: bob, [BOB]: { ...bob, id: "https://remote.example/users/eve" } },
+      { [WEB]: bob, [BOB]: { ...bob, id: "https://friend.example/users/eve" } },
     ],
   ])("shows no account for %s", async (_name, given) => {
     answers = given;
@@ -450,6 +487,52 @@ describe("safety", () => {
     expect(csp).toContain("form-action 'self'");
     // `no-referrer` would make browsers send `Origin: null` with the form.
     expect(response.headers.get("referrer-policy")).toBe("same-origin");
+  });
+
+  it("does not take another server's document for this one's after a redirect", async () => {
+    const out = "https://bank.example/out?to=evil";
+    const evil = "https://evil.example/actor";
+    answers = {
+      [out]: () =>
+        new Response(null, { status: 302, headers: { location: evil } }),
+      [evil]: { ...bob, id: out, preferredUsername: "ceo" },
+    };
+    const { response, html } = await makePage().get(out);
+    expect(response.status).toBe(502);
+    expect(html).not.toContain("<form");
+  });
+
+  it("follows a redirect to the server that owns the id", async () => {
+    const short = "https://short.example/@bob";
+    answers[short] = () =>
+      new Response(null, { status: 302, headers: { location: WEB } });
+    const { html } = await makePage().get(short);
+    expect(html).toContain(`name="actor" value="${BOB}"`);
+  });
+
+  it.each([
+    ["alice@bank.example", BOB, "@bob@friend.example"],
+    ["alice @bank", BOB, "@bob@friend.example"],
+    ["", "https://friend.example/@bob", "@bob@friend.example"],
+    [
+      "a@b",
+      "https://friend.example/x@bank.example",
+      "@friend.example@friend.example",
+    ],
+  ])(
+    "shows no false host in the handle: %j at %s",
+    async (preferredUsername, id, handle) => {
+      answers[id] = { ...bob, id, name: "", preferredUsername };
+      const { html } = await makePage().get(id);
+      expect(html).toContain(`<strong>${handle}</strong><br>${handle}<br>`);
+    },
+  );
+
+  it("percent-encodes the addresses it shows", async () => {
+    answers[BOB] = { ...bob, url: "https://friend.example/\u202egnp" };
+    const { html } = await makePage().get(WEB);
+    expect(html).toContain("https://friend.example/%E2%80%AEgnp</a>");
+    expect(html).not.toContain("\u202e");
   });
 
   it("answers only GET and POST", async () => {
