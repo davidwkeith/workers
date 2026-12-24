@@ -283,7 +283,7 @@ the binding acceptance test is real clients (see Conformance).
 | `GET /api/v1/notifications` | `__client/notifications` |
 | `GET /api/v1/statuses/:id` | `entry(id)` |
 | `GET /api/v1/statuses/:id/context` | `__client/context` (held posts only). Added for the 2026-12-23 client-QA run — Ice Cubes closes a post again when this answers `404`. |
-| `GET /api/v1/accounts/:id/statuses` | `__client/timeline?source=1` via the `ownStatuses` seam (owner id → own outbox posts); `__client/timeline?author=<iri>` via `accountStatuses` (remote id → the posts already held; no remote history is fetched). Added for the 2026-07-23 client-QA run — Ice Cubes' profile view hard-errors on a `404` here. |
+| `GET /api/v1/accounts/:id/statuses` | `__client/timeline?source=1` via the `ownStatuses` seam (owner id → own outbox posts); `__client/timeline?author=<iri>` via `accountStatuses` (remote id → the posts already held; no remote history is fetched). Added for the 2026-07-23 client-QA run — Ice Cubes' profile view hard-errors on a `404` here. An app-level token gets `422`: both kinds of post can be followers-only or direct, and an app gets that token with no owner approval. |
 
 Both instance documents ship v1 (clients still call v1 first; the WordPress
 precedent found v1 alone sufficient, but v2 is cheap from the same data).

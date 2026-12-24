@@ -221,6 +221,24 @@ describe("GET /api/v1/accounts/:id/statuses", () => {
     expect(res.headers.get("link")).toContain('rel="next"');
   });
 
+  it("refuses an app-level token: the owner's posts can be private", async () => {
+    const token = await obtainAccessToken("client_credentials");
+    let read = false;
+    const res = await api({
+      ...testConfig,
+      backend: {
+        ...backendWithOwnStatuses([ownEntry]),
+        ownStatuses: async () => {
+          read = true;
+          return { entries: [ownEntry] };
+        },
+      },
+    })(get("/api/v1/accounts/1/statuses", token));
+    expect(res.status).toBe(422);
+    expect(await res.text()).not.toContain("my own post");
+    expect(read).toBe(false);
+  });
+
   it("returns [] for the owner when the backend lacks ownStatuses", async () => {
     const token = await obtainAccessToken();
     const backend = backendWithOwnStatuses([]);
