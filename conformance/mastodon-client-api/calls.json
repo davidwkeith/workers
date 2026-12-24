@@ -79,9 +79,6 @@
     "endorsements": {
       "GET /api/v1/endorsements": "planned"
     },
-    "favourites": {
-      "GET /api/v1/favourites": "stub"
-    },
     "featured_tags": {
       "GET /api/v1/featured_tags": "planned",
       "POST /api/v1/featured_tags": "planned",
@@ -204,10 +201,8 @@
     },
     "statuses": {
       "GET /api/v1/statuses": "planned (new in 4.3.0)",
-      "DELETE /api/v1/statuses/{id}": "planned",
       "PUT /api/v1/statuses/{id}": "planned",
       "POST /api/v1/statuses/{id}/bookmark": "planned",
-      "POST /api/v1/statuses/{id}/favourite": "planned",
       "GET /api/v1/statuses/{id}/favourited_by": "planned",
       "GET /api/v1/statuses/{id}/history": "planned",
       "PUT /api/v1/statuses/{id}/interaction_policy": "planned (new in 4.5.0)",
@@ -215,15 +210,12 @@
       "POST /api/v1/statuses/{id}/pin": "planned",
       "GET /api/v1/statuses/{id}/quotes": "planned (new in 4.5.0)",
       "POST /api/v1/statuses/{id}/quotes/{quoting_status_id}/revoke": "planned (new in 4.5.0)",
-      "POST /api/v1/statuses/{id}/reblog": "planned",
       "GET /api/v1/statuses/{id}/reblogged_by": "planned",
       "GET /api/v1/statuses/{id}/source": "planned",
       "POST /api/v1/statuses/{id}/translate": "planned",
       "POST /api/v1/statuses/{id}/unbookmark": "planned",
-      "POST /api/v1/statuses/{id}/unfavourite": "planned",
       "POST /api/v1/statuses/{id}/unmute": "planned",
-      "POST /api/v1/statuses/{id}/unpin": "planned",
-      "POST /api/v1/statuses/{id}/unreblog": "planned"
+      "POST /api/v1/statuses/{id}/unpin": "planned"
     },
     "streaming": {
       "GET /api/v1/streaming/direct": "planned",

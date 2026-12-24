@@ -183,6 +183,17 @@ const backend = {
   followRequests: async () => [{ actor: REMOTE, addedAt: AT }],
   respondToFollowRequest: async () => {},
   publishStatus: async () => ownerPost,
+  deleteStatus: async () => ownerPost,
+  setInteraction: async (id, kind, active) => ({
+    ...timeline.find((item) => item.id === id),
+    viewer: {
+      favourited: kind === "favourite" && active,
+      reblogged: kind === "reblog" && active,
+    },
+  }),
+  interactedWith: page([
+    { ...timeline[1], viewer: { favourited: true, reblogged: false } },
+  ]),
 };
 
 const base = {
@@ -346,6 +357,16 @@ export const SAMPLES = [
     path: "/api/v1/statuses",
     init: json({ status: "Hello" }),
   },
+  {
+    call: "DELETE /api/v1/statuses/{id}",
+    path: "/api/v1/statuses/100",
+    init: { method: "DELETE" },
+  },
+  ...["favourite", "unfavourite", "reblog", "unreblog"].map((action) => ({
+    call: `POST /api/v1/statuses/{id}/${action}`,
+    path: `/api/v1/statuses/101/${action}`,
+    init: { method: "POST" },
+  })),
   {
     call: "POST /api/v1/markers",
     path: "/api/v1/markers",
