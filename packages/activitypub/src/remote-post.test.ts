@@ -19,6 +19,32 @@ describe("toPost", () => {
     expect(post({ cc: "Public" })?.widest).toBe("unlisted");
   });
 
+  it("knows a post for the owner's followers only when told who they are", () => {
+    const to = [`${BOB}/followers`];
+    const own = (fields: object) =>
+      toPost(
+        { id: `${BOB}/1`, type: "Note", attributedTo: BOB, ...fields },
+        to[0],
+      );
+    expect(own({ to })?.widest).toBe("private");
+    expect(own({ to: [PUBLIC], cc: to })?.widest).toBe("public");
+    expect(own({ to: [BOB] })?.widest).toBe("direct");
+  });
+
+  it("reads the accounts that it mentions", () => {
+    const mention = { type: "Mention", name: "@eve@e.example", href: "e:1" };
+    const tag = [
+      mention,
+      { ...mention, name: "@eve" },
+      { type: "Hashtag", name: "#a" },
+      null,
+    ];
+    const mentions = [{ handle: "@eve@e.example", id: "e:1" }];
+    expect(post({ tag })?.mentions).toEqual(mentions);
+    expect(post({ tag: mention })?.mentions).toEqual(mentions);
+    expect(post()?.mentions).toEqual([]);
+  });
+
   it("takes the first author on the post's own server", () => {
     const attributedTo = [
       "https://other.example/users/eve",

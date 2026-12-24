@@ -848,12 +848,14 @@ export function buildMastodonBackend(options: {
         return response.ok;
       },
 
-      reply: (post, input) =>
-        publish(
-          input,
-          post,
-          new Map([[post.handle, { actor: post.author, url: post.page }]]),
-        ),
+      reply: ({ author, ...post }, input) =>
+        author === config.iris.id
+          ? publish(input, post)
+          : publish(
+              input,
+              { ...post, author },
+              new Map([[post.handle, { actor: author, url: post.page }]]),
+            ),
     },
 
     async setInteraction(
