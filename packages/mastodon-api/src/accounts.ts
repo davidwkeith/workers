@@ -142,13 +142,15 @@ export async function handleAccountStatuses(
     createMastodonStore(ctx.env),
   );
   if (!token) return invalidToken();
+  // The owner's own posts and the held posts of a remote account can both be
+  // followers-only or direct, and any app can get an app-level token with no
+  // approval. So only the owner's token may read them, as for the home
+  // timeline.
+  if (token.accountId === null) return accountRequired();
 
   const isOwner = id === OWNER_ACCOUNT_ID;
   const actorIri = isOwner ? null : decodeRemoteAccountId(id);
   if (!isOwner && !actorIri) return recordNotFound();
-  // The held posts of a remote account can be followers-only or direct, so
-  // only the owner's token may read them, as for the home timeline.
-  if (!isOwner && token.accountId === null) return accountRequired();
   const backend = ctx.config.backend;
   if (!backend || flag(ctx.url, "pinned")) {
     return Response.json([]);
