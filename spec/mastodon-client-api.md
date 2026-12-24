@@ -64,17 +64,21 @@ The owner decided these four points on 2026-12-24. Each later change to
 3. **Reported version.** The package MUST report `4.2.0` until the notification
    calls are complete
    ([#696](https://github.com/davidwkeith/workers/issues/696) and
-   [#697](https://github.com/davidwkeith/workers/issues/697)). Then it reports
-   `4.3.0` ([#698](https://github.com/davidwkeith/workers/issues/698)). Apps read
-   the version and then send more requests, so a version that is too high causes
-   new errors.
+   [#697](https://github.com/davidwkeith/workers/issues/697)). Then
+   [#698](https://github.com/davidwkeith/workers/issues/698) changes it to
+   `4.3.0`. That change also needs `GET /api/v1/statuses`
+   ([#683](https://github.com/davidwkeith/workers/issues/683)), which Phanpy calls
+   from this version on. Apps read the version and then send more requests, so a
+   version that is too high causes new errors.
 4. **Where a post from an app lives.** It exists only in the ActivityPub outbox,
    not in the content of the site. An app MUST NOT change or delete a post that
    came from the site: the site has the original, and the two copies would become
    different.
    **Known gap:** `DELETE /api/v1/statuses/:id` does not follow this yet. The
    outbox does not record where a post came from, so an app can also delete one
-   that came from the site. The page on the site stays.
+   that came from the site. The page on the site stays. The edit of a post
+   ([#679](https://github.com/davidwkeith/workers/issues/679)) needs the same
+   record, so the delete can use it from then on.
 
 ### Calls that are left out
 
@@ -305,11 +309,12 @@ Mastodon scope strings (`read`, `write`, `follow`, `push`, and the granular
 `read:*` forms) are recorded as requested and **echoed as granted** — real
 clients register with `read write follow push` by default and several treat
 a narrower grant as an error, so silently narrowing breaks login. Enforcement
-happens at the endpoint layer instead: v1 mounts only read endpoints, so a
-`write`-scoped token still cannot do anything write-shaped (the unmounted
-endpoints 404 with a Mastodon-style error body). Each read endpoint checks its
-scope as well, so a `push`-only token cannot read a timeline; the scope for each
-call is in [packages/mastodon-api.md](packages/mastodon-api.md#scopes). The
+happens at the endpoint layer instead: each endpoint checks its scope, so a
+`push`-only token cannot read a timeline; the scope for each call is in
+[packages/mastodon-api.md](packages/mastodon-api.md#scopes). By default the write
+endpoints do not exist, so a `write`-scoped token cannot post, follow or delete
+(they answer `404` with a Mastodon-style error body). Where the deployment opts
+in, a token that the owner approved with the scope can. The
 approval hook shows the requested scopes to the owner at consent time.
 
 ### Storage
@@ -488,9 +493,10 @@ script-size ceilings.
 - **Attacker-supplied content**: everything served from the inbox originated
   from remote servers. HTML is sanitized at read time; entity fields are
   emitted from typed extraction, never spread from stored JSON.
-- **Bearer-token exception**: see Decision 2 — read-only scope surface,
+- **Bearer-token exception**: see Decision 2 — read-only by default,
   isolated audience, hashed at rest, revocable; never accepted by any
-  DPoP-bound surface.
+  DPoP-bound surface. With an opt-in, a stolen token can also do what its scopes
+  permit there, until it is revoked.
 - **OAuth hygiene**: exact-match redirect URIs; single-use codes
   (conditional-UPDATE redemption); PKCE verified when offered; `state`
   round-tripped untouched; client secrets hashed at rest; the approval hook

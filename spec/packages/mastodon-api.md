@@ -184,6 +184,8 @@ That extension is therefore **opt-in and owner-scoped**, not on by default:
 - **`DELETE /api/v1/statuses/:id`** deletes a post of the owner and answers it as
   it was. Each account that got the post gets a `Delete`. Any other id is `404`.
   Its pictures stay for one more day (see [Pictures](#pictures)).
+  **Known gap:** it also deletes a post that came from the site, which an app MUST
+  NOT do (see [Full support](../mastodon-client-api.md#full-support), point 4).
 - **`POST /api/v1/statuses/:id/favourite`, `/reblog`, `/bookmark`** and their
   undos (`/unfavourite`, `/unreblog`, `/unbookmark`), with the scope
   `write:favourites`, `write:statuses` or `write:bookmarks`. Backed by `MastodonBackend.setInteraction?`, which MUST send
