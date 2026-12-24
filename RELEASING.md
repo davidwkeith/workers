@@ -209,6 +209,10 @@ script splits those first.
    git add -A && git commit -m "chore(release): 1.0.0 for group 1"
    ```
 
+   A squash merge removes the commit of step 3, so
+   `scripts/changeset-changelog.mjs` cites the commit of the original changeset in
+   the changelogs.
+
 5. Merge to `main`, dry run, then publish, exactly as above. Outside pre mode
    `changeset publish` uses the **`latest`** dist-tag, and `release:gate` fails
    the run if a stable package is non-conformant.
