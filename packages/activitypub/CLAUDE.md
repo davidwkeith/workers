@@ -100,6 +100,13 @@ Also contributes a read-only `@dwk/mcp` tool (`createActivitypubMcpTools` →
   and the adapter report the config alone. With no edit stored, that string must
   stay the plain `profileSource`, or turning the option on messages all
   followers.
+- **Web Push.** With `webPush`, `#storeInbox` queues a notification in
+  `push_queue`, and the alarm sends it (`#processPushes`). What is a notification
+  is decided by `notificationRows`, as for the list that the app shows; do not add
+  a second rule. A push cannot be taken back, so `#pushNotification` reads the row
+  again before each try. The encryption, the message and the D1 table are
+  `@dwk/mastodon-api`'s (`createPushSender`). Never log a push address: it names
+  the owner's device. Log only the host.
 - **Remote interactions.** `createRemoteInteraction` (`remote-interaction.ts`) is
   the `/authorize_interaction` page that other fediverse sites open for the
   owner. `uri` is a stranger's choice: call `authenticateOwner` before any

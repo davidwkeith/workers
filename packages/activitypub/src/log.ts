@@ -138,6 +138,23 @@ export const ActivityPubLogEvent = {
    */
   RemoteInteraction: "activitypub.remote_interaction",
   /**
+   * A push service took a Web Push message. Fields: `targetHost`, `status`,
+   * `type` (the notification type).
+   */
+  PushSent: "activitypub.push.sent",
+  /**
+   * A Web Push message did not go out. Fields: `type`, `attempts`, `dropped`;
+   * and either `targetHost` and `status` (`0` when no answer came), or
+   * `reason`: `unverified` (the origin did not confirm a relayed activity in
+   * time) or `error` (such as a database that does not answer; `errorName`).
+   */
+  PushFailed: "activitypub.push.failed",
+  /**
+   * A push service refused a subscription, which was then deleted. Fields:
+   * `targetHost`, `status`, `type`.
+   */
+  PushSubscriptionRemoved: "activitypub.push.subscription_removed",
+  /**
    * A pending counter delta could not be recorded under its own `(event,
    * fields)` key because the DO's pending-metrics table hit its cardinality
    * cap, and was tallied here instead. A non-zero count means delivery

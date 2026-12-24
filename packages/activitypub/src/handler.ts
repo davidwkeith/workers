@@ -66,10 +66,15 @@ export type ActivityPubHandler = (
 const JSON_CONTENT_TYPE = "application/json; charset=utf-8";
 
 /** Fail loudly if a required Cloudflare binding is missing. */
-function assertBindings(env: ActivityPubEnv): void {
+function assertBindings(env: ActivityPubEnv, config: ResolvedConfig): void {
   if (!env.ACTOR) {
     throw new Error(
       "@dwk/activitypub: missing required Durable Object binding `ACTOR`",
+    );
+  }
+  if (config.webPush && !env.AUTH_DB) {
+    throw new Error(
+      "@dwk/activitypub: `webPush` needs the D1 binding `AUTH_DB`",
     );
   }
 }
@@ -122,6 +127,7 @@ export function forwardedConfig(config: ResolvedConfig): ForwardedConfig {
     ...(config.editableProfile ? { editableProfile: true } : {}),
     ...(config.privateKeyPem ? { privateKeyPem: config.privateKeyPem } : {}),
     ...(config.integrityKey ? { integrityKey: config.integrityKey } : {}),
+    ...(config.webPush ? { webPush: config.webPush } : {}),
   };
 }
 
@@ -443,7 +449,7 @@ export function createActivityPub(
   const nodeInfo21Path = new URL(`${resolved.baseUrl}/nodeinfo/2.1`).pathname;
 
   return async (request, env, ctx) => {
-    assertBindings(env);
+    assertBindings(env, resolved);
     const url = new URL(request.url);
     const path = url.pathname;
     const method = request.method.toUpperCase();

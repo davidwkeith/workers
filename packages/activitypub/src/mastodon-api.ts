@@ -87,10 +87,11 @@ export interface ActivitypubMastodonApiOptions {
   readonly actor: DurableObjectNamespace<ActivityPubObject>;
   /**
    * Everything `MastodonApiConfig` needs except `backend`, which this
-   * adapter supplies. With `editableProfile` in {@link config}, the name and the
-   * bio come from its `actor` and not from `account` here.
+   * adapter supplies, and `webPush`, which it takes from {@link config}. With
+   * `editableProfile` in {@link config}, the name and the bio come from its
+   * `actor` and not from `account` here.
    */
-  readonly mastodonConfig: Omit<MastodonApiConfig, "backend">;
+  readonly mastodonConfig: Omit<MastodonApiConfig, "backend" | "webPush">;
 }
 
 /** What the owner did with a post (`#clientViewer`). */
@@ -1023,5 +1024,9 @@ export function createActivitypubMastodonApi(
 ) => Promise<Response> {
   const { config, actor, mastodonConfig } = options;
   const backend = buildMastodonBackend({ config, actor });
-  return createMastodonApi({ ...mastodonConfig, backend });
+  return createMastodonApi({
+    ...mastodonConfig,
+    backend,
+    ...(config.webPush ? { webPush: config.webPush } : {}),
+  });
 }

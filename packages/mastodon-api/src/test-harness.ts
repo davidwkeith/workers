@@ -37,6 +37,7 @@ export async function resetDb(): Promise<void> {
     "mastodon_tokens",
     "mastodon_markers",
     "mastodon_media",
+    "mastodon_push_subscriptions",
   ]) {
     await testEnv.AUTH_DB.exec(`DROP TABLE IF EXISTS ${table}`);
   }

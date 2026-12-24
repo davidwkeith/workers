@@ -46,7 +46,7 @@ describe("stub roster", () => {
     expect(await res.json()).toEqual([]);
   });
 
-  it("keeps push subscription a 404 (explicit non-goal)", async () => {
+  it("keeps push subscription a 404 without a key", async () => {
     const token = await obtainAccessToken();
     const res = await api()(
       new Request("https://owner.example/api/v1/push/subscription", {

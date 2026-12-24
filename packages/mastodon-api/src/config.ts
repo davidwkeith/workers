@@ -6,10 +6,14 @@
  */
 
 import type { MastodonBackend } from "./backend.js";
+import type { WebPushConfig } from "./web-push.js";
 
 /** Cloudflare bindings required by `@dwk/mastodon-api`. */
 export interface MastodonApiEnv {
-  /** D1 database holding apps, codes, tokens, and markers (shared `AUTH_DB`). */
+  /**
+   * D1 database holding apps, codes, tokens, markers, and push subscriptions
+   * (shared `AUTH_DB`).
+   */
   readonly AUTH_DB: D1Database;
 }
 
@@ -120,6 +124,12 @@ export interface MastodonApiConfig {
    * on this deployment. See `spec/packages/mastodon-api.md` § Write surface.
    */
   readonly allowWrites?: boolean;
+  /**
+   * Let the owner's apps subscribe to Web Push. Without it, the push routes
+   * answer `404` and no document names a key. The {@link backend} must also
+   * send: `@dwk/activitypub`'s adapter sets this from its own `webPush`.
+   */
+  readonly webPush?: WebPushConfig;
 }
 
 /** The one local account id this deployment ever mints (single-owner). */

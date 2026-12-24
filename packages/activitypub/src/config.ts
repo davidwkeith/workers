@@ -17,6 +17,7 @@ import {
   type Metrics,
 } from "@dwk/log";
 
+import { assertWebPushConfig, type WebPushConfig } from "@dwk/mastodon-api";
 import { safeFetch, SsrfError } from "@dwk/safe-fetch";
 
 import type { ActorIris, ActorProfile } from "./as2.js";
@@ -50,6 +51,11 @@ export interface ActivityPubEnv {
    * delivery queue.
    */
   readonly ACTOR: DurableObjectNamespace<ActivityPubObject>;
+  /**
+   * The D1 database of `@dwk/mastodon-api`, where the Durable Object finds the
+   * push subscriptions. Required with {@link ActivityPubConfig.webPush}.
+   */
+  readonly AUTH_DB?: D1Database;
 }
 
 /** How group-relayed (`Announce`-unwrapped) activities are origin-verified. */
@@ -169,6 +175,15 @@ export interface ActivityPubConfig {
    */
   readonly editableProfile?: boolean;
 
+  /**
+   * Send Web Push to the owner's Mastodon apps, which subscribe through
+   * `createActivitypubMastodonApi`: a mention, a like, a boost or a new follower
+   * then reaches an app that is closed. The key is a secret binding's value,
+   * parsed. Without this, apps cannot subscribe. A malformed key fails at
+   * startup.
+   */
+  readonly webPush?: WebPushConfig;
+
   /** Members served per `OrderedCollection` page. Defaults to 50. */
   readonly pageSize?: number;
 
@@ -253,6 +268,7 @@ export interface ResolvedConfig {
   readonly integrityKey?: JsonWebKey;
   readonly publishToken?: string;
   readonly editableProfile: boolean;
+  readonly webPush?: WebPushConfig;
   /** {@link profileSource} of the config this was resolved from. */
   readonly profileSource: string;
   readonly pageSize: number;
@@ -338,6 +354,8 @@ export interface ForwardedConfig {
   readonly privateKeyPem?: string;
   /** Ed25519 JWK so the DO can add FEP-8b32 proofs to deliveries from its alarm. */
   readonly integrityKey?: JsonWebKey;
+  /** VAPID key and contact so the DO can send Web Push from its alarm. */
+  readonly webPush?: WebPushConfig;
   /** `User-Agent` the DO sends on outbound deliveries from its alarm. */
   readonly userAgent: string;
 }
@@ -577,6 +595,7 @@ export function resolveConfig(config: ActivityPubConfig): ResolvedConfig {
   }
   if (config.integrityKey !== undefined)
     assertIntegrityKey(config.integrityKey);
+  if (config.webPush !== undefined) assertWebPushConfig(config.webPush);
   const baseUrl = normalizeBaseUrl(config.baseUrl);
   const fetchImpl = config.fetch ?? fetch;
   const sharedInbox =
@@ -678,6 +697,7 @@ export function resolveConfig(config: ActivityPubConfig): ResolvedConfig {
     publicKeyPem: config.publicKeyPem,
     privateKeyPem: config.privateKeyPem,
     ...(config.integrityKey ? { integrityKey: config.integrityKey } : {}),
+    ...(config.webPush ? { webPush: config.webPush } : {}),
     publishToken: config.publishToken,
     editableProfile: config.editableProfile ?? false,
     profileSource: profileSource(config),

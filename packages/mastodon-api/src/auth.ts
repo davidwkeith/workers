@@ -61,7 +61,8 @@ export async function authenticateBearer(
 }
 
 /** A scope that a route can require. `profile` opens only `verify_credentials`. */
-export type Scope = "profile" | `${"read" | "write"}${"" | `:${string}`}`;
+export type Scope =
+  "profile" | "push" | `${"read" | "write"}${"" | `:${string}`}`;
 
 /**
  * Whether a granted token scope string satisfies a required Mastodon scope.

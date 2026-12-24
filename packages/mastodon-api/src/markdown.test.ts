@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { htmlToMarkdown, markdownToHtml } from "./markdown.js";
+import { htmlToMarkdown, htmlToText, markdownToHtml } from "./markdown.js";
 import { sanitizeStatusHtml } from "./sanitize.js";
 
 const link = (href: string, label = href) =>
@@ -96,6 +96,19 @@ describe("markdownToHtml", () => {
       htmlToMarkdown(unit.repeat(20_000));
     }
     expect(Date.now() - started).toBeLessThan(2_000);
+  });
+});
+
+describe("htmlToText", () => {
+  it.each([
+    ["<p>One<br>two</p><p>three</p>", "One\ntwo\nthree"],
+    ['Hi <a href="https://a.example">@<b>you</b></a> &amp; me', "Hi @you & me"],
+    ["&lt;script&gt; 1 < 2", "<script> 1 < 2"],
+    ["a<script>alert(1)</script><!-- <p>x</p> -->b<!-- c", "ab"],
+    ["  much\n\n   space&nbsp; ", "much space"],
+    ["", ""],
+  ])("reads %j", (html, text) => {
+    expect(htmlToText(html)).toBe(text);
   });
 });
 

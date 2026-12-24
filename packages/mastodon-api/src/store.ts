@@ -2,7 +2,8 @@
  * D1-backed authoritative state: registered apps (as `@dwk/oauth`
  * `ClientRecord`s — `clientSecret` holds the SHA-256 hash), single-use
  * authorization codes (conditional `UPDATE … RETURNING`), SHA-256-hashed
- * opaque bearer tokens, and per-timeline read markers. Auth state is
+ * opaque bearer tokens, per-timeline read markers, and Web Push
+ * subscriptions. Auth state is
  * security-sensitive, so it lives in D1 — **never KV**
  * (spec/non-functional-requirements.md).
  */
@@ -45,6 +46,37 @@ export interface MastodonMarkerRecord {
   readonly updatedAt: number;
 }
 
+/** What an app wants to get a push for. */
+export interface PushSettings {
+  /** By notification type; a type that is not here is off. */
+  readonly alerts: Readonly<Record<string, boolean>>;
+  /** From whom. */
+  readonly policy: PushPolicy;
+}
+
+/** Mastodon's `policy` of a subscription. */
+export type PushPolicy = "all" | "followed" | "follower" | "none";
+
+/** One Web Push subscription. A token has one at most. */
+export interface NewPushSubscription extends PushSettings {
+  readonly tokenHash: string;
+  /** The access token, sealed with a key that is not in the database. */
+  readonly sealedToken: string;
+  /** The public VAPID key that the app subscribed with. */
+  readonly serverKey: string;
+  /** Where to send, as the app gave it. */
+  readonly endpoint: string;
+  readonly p256dh: string;
+  readonly auth: string;
+  /** RFC 8291 encryption, and not the draft before it. */
+  readonly standard: boolean;
+}
+
+export interface PushSubscriptionRecord extends NewPushSubscription {
+  /** Never used again after the subscription is gone. */
+  readonly id: number;
+}
+
 /**
  * Storage over apps, codes, tokens, and markers. The app half implements
  * `@dwk/oauth`'s {@link ClientStore} seam directly.
@@ -64,7 +96,10 @@ export interface MastodonStore extends ClientStore {
   saveToken(record: MastodonTokenRecord): Promise<void>;
   /** Look up a token by its SHA-256 hash, or `null` when unknown. */
   getToken(tokenHash: string): Promise<MastodonTokenRecord | null>;
-  /** Revoke a token by hash. No-op if it is unknown (RFC 7009 semantics). */
+  /**
+   * Revoke a token by hash, and delete its push subscription. No-op if it is
+   * unknown (RFC 7009 semantics).
+   */
   revokeToken(tokenHash: string): Promise<void>;
   /** Saved markers for the requested timelines (missing ones omitted). */
   getMarkers(
@@ -76,6 +111,28 @@ export interface MastodonStore extends ClientStore {
     lastReadId: string,
     now: number,
   ): Promise<MastodonMarkerRecord>;
+  /**
+   * Store the subscription of a token in place of the one that it had, and of
+   * any other with the same endpoint: that is the same app on the same device,
+   * which would show everything twice.
+   */
+  savePushSubscription(
+    subscription: NewPushSubscription,
+  ): Promise<PushSubscriptionRecord>;
+  /** The subscription of a token, made with this public VAPID key. */
+  getPushSubscription(
+    tokenHash: string,
+    serverKey: string,
+  ): Promise<PushSubscriptionRecord | null>;
+  /** Every subscription with this public VAPID key whose token is valid. */
+  listPushSubscriptions(
+    serverKey: string,
+  ): Promise<readonly PushSubscriptionRecord[]>;
+  updatePushSettings(id: number, settings: PushSettings): Promise<void>;
+  /** Delete the subscription of a token, or the one with this id. */
+  deletePushSubscription(
+    which: { readonly tokenHash: string } | { readonly id: number },
+  ): Promise<void>;
 }
 
 const SCHEMA = [
@@ -107,6 +164,20 @@ const SCHEMA = [
      last_read_id TEXT NOT NULL,
      version INTEGER NOT NULL,
      updated_at INTEGER NOT NULL
+   )`,
+  // AUTOINCREMENT, so that a push that waits for a retry never goes to a later
+  // subscription that got the same id.
+  `CREATE TABLE IF NOT EXISTS mastodon_push_subscriptions (
+     id INTEGER PRIMARY KEY AUTOINCREMENT,
+     token_hash TEXT NOT NULL UNIQUE,
+     sealed_token TEXT NOT NULL,
+     server_key TEXT NOT NULL,
+     endpoint TEXT NOT NULL,
+     p256dh TEXT NOT NULL,
+     auth TEXT NOT NULL,
+     standard INTEGER NOT NULL,
+     alerts TEXT NOT NULL,
+     policy TEXT NOT NULL
    )`,
   `CREATE INDEX IF NOT EXISTS idx_mastodon_codes_expires_at
      ON mastodon_codes(expires_at)`,
@@ -148,6 +219,40 @@ function markerFromRow(row: MarkerRow): MastodonMarkerRecord {
     updatedAt: row.updated_at,
   };
 }
+
+interface PushRow {
+  readonly id: number;
+  readonly token_hash: string;
+  readonly sealed_token: string;
+  readonly server_key: string;
+  readonly endpoint: string;
+  readonly p256dh: string;
+  readonly auth: string;
+  readonly standard: number;
+  readonly alerts: string;
+  readonly policy: string;
+}
+
+function pushFromRow(row: PushRow): PushSubscriptionRecord {
+  return {
+    id: row.id,
+    tokenHash: row.token_hash,
+    sealedToken: row.sealed_token,
+    serverKey: row.server_key,
+    endpoint: row.endpoint,
+    p256dh: row.p256dh,
+    auth: row.auth,
+    standard: row.standard !== 0,
+    alerts: JSON.parse(row.alerts) as Record<string, boolean>,
+    policy: row.policy as PushPolicy,
+  };
+}
+
+/** A subscription counts only while its token does. */
+const LIVE_PUSH = `SELECT push.* FROM mastodon_push_subscriptions AS push
+  JOIN mastodon_tokens AS token
+    ON token.token_hash = push.token_hash AND token.revoked = 0
+  WHERE push.server_key = ?`;
 
 /**
  * Create the D1-backed {@link MastodonStore}. Fails loudly if the required
@@ -324,10 +429,18 @@ export function createMastodonStore(env: MastodonApiEnv): MastodonStore {
 
     async revokeToken(tokenHash) {
       await ensureSchema();
-      await db
-        .prepare("UPDATE mastodon_tokens SET revoked = 1 WHERE token_hash = ?")
-        .bind(tokenHash)
-        .run();
+      await db.batch([
+        db
+          .prepare(
+            "UPDATE mastodon_tokens SET revoked = 1 WHERE token_hash = ?",
+          )
+          .bind(tokenHash),
+        db
+          .prepare(
+            "DELETE FROM mastodon_push_subscriptions WHERE token_hash = ?",
+          )
+          .bind(tokenHash),
+      ]);
     },
 
     async getMarkers(timelines) {
@@ -362,6 +475,82 @@ export function createMastodonStore(env: MastodonApiEnv): MastodonStore {
         throw new Error("@dwk/mastodon-api: marker upsert returned no row");
       }
       return markerFromRow(row);
+    },
+
+    async savePushSubscription(subscription) {
+      await ensureSchema();
+      const { tokenHash, endpoint } = subscription;
+      const [, inserted] = await db.batch<PushRow>([
+        db
+          .prepare(
+            `DELETE FROM mastodon_push_subscriptions
+              WHERE token_hash = ? OR endpoint = ?`,
+          )
+          .bind(tokenHash, endpoint),
+        db
+          .prepare(
+            `INSERT INTO mastodon_push_subscriptions
+               (token_hash, sealed_token, server_key, endpoint, p256dh, auth,
+                standard, alerts, policy)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+             RETURNING *`,
+          )
+          .bind(
+            tokenHash,
+            subscription.sealedToken,
+            subscription.serverKey,
+            endpoint,
+            subscription.p256dh,
+            subscription.auth,
+            subscription.standard ? 1 : 0,
+            JSON.stringify(subscription.alerts),
+            subscription.policy,
+          ),
+      ]);
+      const row = inserted?.results[0];
+      if (!row) {
+        throw new Error("@dwk/mastodon-api: push insert returned no row");
+      }
+      return pushFromRow(row);
+    },
+
+    async getPushSubscription(tokenHash, serverKey) {
+      await ensureSchema();
+      const row = await db
+        .prepare(`${LIVE_PUSH} AND push.token_hash = ?`)
+        .bind(serverKey, tokenHash)
+        .first<PushRow>();
+      return row ? pushFromRow(row) : null;
+    },
+
+    async listPushSubscriptions(serverKey) {
+      await ensureSchema();
+      const { results } = await db
+        .prepare(LIVE_PUSH)
+        .bind(serverKey)
+        .all<PushRow>();
+      return results.map(pushFromRow);
+    },
+
+    async updatePushSettings(id, { alerts, policy }) {
+      await ensureSchema();
+      await db
+        .prepare(
+          `UPDATE mastodon_push_subscriptions SET alerts = ?, policy = ?
+            WHERE id = ?`,
+        )
+        .bind(JSON.stringify(alerts), policy, id)
+        .run();
+    },
+
+    async deletePushSubscription(which) {
+      await ensureSchema();
+      const [column, value] =
+        "id" in which ? ["id", which.id] : ["token_hash", which.tokenHash];
+      await db
+        .prepare(`DELETE FROM mastodon_push_subscriptions WHERE ${column} = ?`)
+        .bind(value)
+        .run();
     },
   };
 }

@@ -31,11 +31,18 @@ import {
   handleNotifications,
 } from "./notifications.js";
 import { handleAuthorize, handleRevoke, handleToken } from "./oauth-flow.js";
+import {
+  handleCreatePush,
+  handleDeletePush,
+  handleGetPush,
+  handleUpdatePush,
+} from "./push.js";
 import { handleAccountSearch, handleSearch } from "./search.js";
 import { handleGetStatus, handleGetStatusContext } from "./statuses.js";
 import { handleCreateStatus, handleDeleteStatus } from "./statuses-write.js";
 import { stubRouteEntries } from "./stubs.js";
 import { handleHomeTimeline } from "./timelines.js";
+import { assertWebPushConfig } from "./web-push.js";
 
 /** Per-request context threaded to route handlers. */
 export interface RouteContext {
@@ -74,6 +81,10 @@ const ROUTES: ReadonlyMap<string, RouteHandler> = new Map<string, RouteHandler>(
     ["GET /api/v1/bookmarks", (ctx) => handleInteractedWith(ctx, "bookmark")],
     ["GET /api/v1/blocks", (ctx) => handleHiddenAccounts(ctx, "blocked")],
     ["GET /api/v1/mutes", (ctx) => handleHiddenAccounts(ctx, "muted")],
+    ["POST /api/v1/push/subscription", handleCreatePush],
+    ["GET /api/v1/push/subscription", handleGetPush],
+    ["PUT /api/v1/push/subscription", handleUpdatePush],
+    ["DELETE /api/v1/push/subscription", handleDeletePush],
     ["GET /oauth/authorize", handleAuthorize],
     ["POST /oauth/token", handleToken],
     ["POST /oauth/revoke", handleRevoke],
@@ -195,6 +206,7 @@ export function createMastodonApi(
   env: MastodonHandlerEnv,
   ctx: ExecutionContext,
 ) => Promise<Response> {
+  if (config.webPush) assertWebPushConfig(config.webPush);
   return async (request, env, _ctx) => {
     if (!env.AUTH_DB) {
       throw new Error(

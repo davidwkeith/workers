@@ -743,6 +743,8 @@ the composer, so a composer that only reads the catalog cannot mount it.
 
 - **Durable Object namespace** for the per-actor class (exported by this package).
 - **R2 bucket** for media bodies.
+- **D1 database `AUTH_DB`**, only with `webPush`: the push subscriptions of
+  [`@dwk/mastodon-api`](mastodon-api.md). The handler fails loudly without it.
 - A **queue** (optional) for outbound delivery fan-out.
 
 ## Config
@@ -756,6 +758,8 @@ the composer, so a composer that only reads the catalog cannot mount it.
   above.
 - `moderators` — actor IRIs authorized to moderate a `Group` actor via
   `Remove`. Defaults to empty; ignored for a `Person` actor.
+- `webPush` — the VAPID key (secret binding) and contact address for
+  [Web Push](#web-push). Absent by default: nothing is sent.
 - `userAgent` — `User-Agent` sent on every outbound fediverse request.
   Defaults to a string identifying this package; override to identify a
   specific deployment, the usual courtesy for peers that allowlist federation
@@ -812,6 +816,32 @@ For the profiles that API shows, the actor's alarm also reads the `totalItems`
 of a remote actor's `followers`, `following` and `outbox` collections (same
 origin as the actor only, never their pages), at most every 6 hours per actor
 and for 5 actors per alarm run.
+
+## Web Push
+
+With `webPush` in the config, a new notification reaches the owner's Mastodon apps
+while they are closed. [`@dwk/mastodon-api`](mastodon-api.md#web-push-opt-in-configwebpush)
+has the subscriptions, the message and the encryption. This package decides what is
+sent, and when.
+
+- An inbox row is queued (`push_queue`) when it is stored, and only when the list
+  of notifications would show it: the same SQL decides both. Nothing is sent while
+  a peer's request waits.
+- The alarm sends, after it read the profile of an actor that is new here, so that
+  the message can name the account. Each subscription has its own row and its own
+  retries, with the backoff and the attempts ceiling of deliveries. A notification
+  older than 48 hours is dropped.
+- A row that is being sent is held for 60 seconds, so that a second pass does not
+  send it again. A push service that took a message while the object stopped can
+  still get it twice.
+- The alarm reads the row again before each try. It MUST NOT send for an activity
+  that was undone or removed, or for an account that the owner blocked, or muted
+  with its notifications.
+- A relayed activity MUST wait until its origin confirmed it, unless
+  `verifyRelayedObjects` is `off`: a push cannot be taken back.
+- The key is persisted in the Durable Object, like `integrityKey`, because an alarm
+  can start with no request. It is deleted, and the queue emptied, when the config
+  has no `webPush` any more.
 
 ## Multi-platform interop (design)
 

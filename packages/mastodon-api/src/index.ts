@@ -60,6 +60,14 @@ export type {
 } from "./backend.js";
 export { repeatSeconds } from "./backend.js";
 export { htmlToMarkdown, markdownToHtml } from "./markdown.js";
+export { assertWebPushConfig, type WebPushConfig } from "./web-push.js";
+export {
+  createPushSender,
+  type PushNotification,
+  type PushResult,
+  type PushSender,
+} from "./push-send.js";
+export type { PushPolicy } from "./store.js";
 export { mastodonError, RetryLaterError } from "./errors.js";
 export {
   encodeSnowflake,

@@ -115,7 +115,9 @@ export async function handleCreateApp(ctx: RouteContext): Promise<Response> {
   };
   await createMastodonStore(ctx.env).saveClient(record);
 
-  return Response.json(applicationEntity(record, { clientSecret }));
+  return Response.json(
+    applicationEntity(record, { clientSecret, webPush: ctx.config.webPush }),
+  );
 }
 
 /**
@@ -131,5 +133,7 @@ export async function handleVerifyAppCredentials(
   if (!token) return invalidToken();
   const client = await store.getClient(token.clientId);
   if (!client) return invalidToken();
-  return Response.json(applicationEntity(client));
+  return Response.json(
+    applicationEntity(client, { webPush: ctx.config.webPush }),
+  );
 }

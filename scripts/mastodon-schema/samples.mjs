@@ -8,6 +8,8 @@
  * that method to `backend` with data that fills as many fields as possible.
  */
 
+import { createECDH, generateKeyPairSync, randomBytes } from "node:crypto";
+
 /** The origin of the site under test. */
 export const ORIGIN = "https://owner.example";
 const REMOTE = "https://remote.example/users/alice";
@@ -231,6 +233,13 @@ const base = {
   approveAuthorization: async () => ({ approved: true }),
   allowWrites: true,
   backend,
+  // A new key for each run. No push message is sent.
+  webPush: {
+    privateKey: generateKeyPairSync("ec", {
+      namedCurve: "P-256",
+    }).privateKey.export({ format: "jwk" }),
+    contact: `${ORIGIN}/`,
+  },
 };
 
 /**
@@ -341,6 +350,12 @@ export async function signIn(send) {
   );
   return { owner, application };
 }
+
+/** The keys that an app makes for its push subscription. */
+const pushKeys = {
+  p256dh: createECDH("prime256v1").generateKeys("base64url"),
+  auth: randomBytes(16).toString("base64url"),
+};
 
 const get = (call, path = call.slice("GET ".length)) => ({ call, path });
 
@@ -488,6 +503,26 @@ export const SAMPLES = [
   get("GET /api/v1/trends/links"),
   get("GET /api/v1/trends/statuses"),
   get("GET /api/v1/trends/tags"),
+  // In this order: a token has one subscription, and DELETE removes it.
+  {
+    call: "POST /api/v1/push/subscription",
+    path: "/api/v1/push/subscription",
+    init: json({
+      subscription: { endpoint: "https://push.example/1", keys: pushKeys },
+      data: { alerts: { mention: true }, policy: "all" },
+    }),
+  },
+  get("GET /api/v1/push/subscription"),
+  {
+    call: "PUT /api/v1/push/subscription",
+    path: "/api/v1/push/subscription",
+    init: { ...json({ data: { alerts: { follow: true } } }), method: "PUT" },
+  },
+  {
+    call: "DELETE /api/v1/push/subscription",
+    path: "/api/v1/push/subscription",
+    init: { method: "DELETE" },
+  },
 ];
 
 const ref = (name) => ({ $ref: `#/components/schemas/${name}` });
@@ -502,4 +537,6 @@ export const ANSWER_SCHEMAS = {
   "DELETE /api/v1/media/{id}": { type: "object" },
   // The schema also permits a ScheduledStatus, which no sample asks for.
   "POST /api/v1/statuses": ref("Status"),
+  // The schema gives no shape; the documentation says an empty object.
+  "DELETE /api/v1/push/subscription": { type: "object", maxProperties: 0 },
 };

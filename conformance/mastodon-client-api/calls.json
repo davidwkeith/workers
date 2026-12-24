@@ -163,12 +163,6 @@
       "DELETE /api/v1/profile/avatar": "planned",
       "DELETE /api/v1/profile/header": "planned"
     },
-    "push": {
-      "POST /api/v1/push/subscription": "planned",
-      "GET /api/v1/push/subscription": "planned",
-      "PUT /api/v1/push/subscription": "planned",
-      "DELETE /api/v1/push/subscription": "planned"
-    },
     "reports": {
       "POST /api/v1/reports": "planned"
     },

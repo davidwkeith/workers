@@ -97,6 +97,7 @@ under a path prefix by including it in `baseUrl` (e.g.
   (`ActivityPubObject`). The single authoritative store for dedup, collections,
   and the delivery queue. The handler **fails loudly** at startup if it is
   missing.
+- `AUTH_DB`: the D1 database of `@dwk/mastodon-api`, only with `webPush`.
 
 No KV is used for any authoritative state, per
 [`spec/non-functional-requirements.md`](../../spec/non-functional-requirements.md):
@@ -226,6 +227,42 @@ of a Mastodon app, such as Ice Cubes. The bio is
 - Set `editableProfile: false` to go back to the configured profile.
 - Any app that you approved with the `write` scope can do this, also one that
   you approved before you set the option.
+
+## Push notifications to Mastodon apps
+
+With `webPush`, a mention, a like, a boost or a new follower reaches a Mastodon
+app that is closed, such as Ice Cubes. Mount `createActivitypubMastodonApi`, then:
+
+1. Make a key. Run this one time; a new key ends all subscriptions.
+
+   ```bash
+   node -e "crypto.subtle.generateKey({name:'ECDSA',namedCurve:'P-256'},true,['sign']).then(async k=>console.log(JSON.stringify(await crypto.subtle.exportKey('jwk',k.privateKey))))" > web-push.jwk
+   wrangler secret put WEB_PUSH_KEY < web-push.jwk
+   rm web-push.jwk
+   ```
+
+2. Add it to the config of this package. The API of the apps gets it from here.
+
+   ```ts
+   webPush: {
+     privateKey: JSON.parse(env.WEB_PUSH_KEY),
+     // Each push service can read this address.
+     contact: "https://example.com/",
+   },
+   ```
+
+3. Bind the D1 database `AUTH_DB` of `@dwk/mastodon-api` in the Worker that has
+   the Durable Object. The handler throws an error if it is missing.
+4. Deploy, then turn on push notifications in the app. If the app does not offer
+   them, sign out and sign in again: some apps read the key only then.
+
+The app chooses the push service, which belongs to someone else. The message is
+encrypted for the app, so the service cannot read it. It can see the time, the
+size, the address of your site and the `contact`.
+
+In Ice Cubes, an alert has no avatar yet, and a tap on it does not open the post:
+[#681](https://github.com/davidwkeith/workers/issues/681). Without `webPush`,
+nothing is sent, and an app that asks gets `404`.
 
 ## Object integrity proofs (FEP-8b32)
 
@@ -367,6 +404,7 @@ Federation events flow through the injected `@dwk/log` `Logger`/`Metrics` seams
 (default no-op): `activitypub.signature.{accepted,rejected}`,
 `activitypub.inbox.{accepted,duplicate}`,
 `activitypub.delivery.{succeeded,failed,blocked}`,
+`activitypub.push.{sent,failed,subscription_removed}`,
 `activitypub.profile.update`, `activitypub.remote_interaction`, and
 `activitypub.publish.rejected`. Per the redaction policy, only reason codes,
 activity types, and sanitized hosts are recorded — never key material, tokens,

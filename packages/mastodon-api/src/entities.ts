@@ -29,6 +29,7 @@ import type {
 } from "./backend.js";
 import { htmlToMarkdown } from "./markdown.js";
 import { sanitizeStatusHtml } from "./sanitize.js";
+import { vapidPublicKey, type WebPushConfig } from "./web-push.js";
 
 /**
  * 1×1 transparent PNG. `avatar`/`header` are required by clients (some crash
@@ -52,12 +53,15 @@ function metadataRedirectUris(record: ClientRecord): readonly string[] {
 
 /**
  * The Mastodon `Application` entity. Pass `clientSecret` only at registration
- * time — that is the one response that may carry credentials. Never emits
- * `vapid_key` (Web Push is an explicit non-goal).
+ * time — that is the one response that may carry credentials. `vapid_key` is
+ * there only when the site can send Web Push.
  */
 export function applicationEntity(
   record: ClientRecord,
-  opts?: { readonly clientSecret?: string },
+  opts?: {
+    readonly clientSecret?: string;
+    readonly webPush?: WebPushConfig;
+  },
 ): Record<string, unknown> {
   const redirectUris = metadataRedirectUris(record);
   const scope = metadataString(record, "scope") ?? "read";
@@ -73,6 +77,7 @@ export function applicationEntity(
     redirect_uri: redirectUris.join("\n"),
     redirect_uris: redirectUris,
     scopes: scope.split(" ").filter(Boolean),
+    ...(opts?.webPush ? { vapid_key: vapidPublicKey(opts.webPush) } : {}),
     ...(opts?.clientSecret
       ? { client_id: record.clientId, client_secret: opts.clientSecret }
       : {}),
@@ -222,6 +227,9 @@ export function instanceV2Entity(
     configuration: {
       ...instanceConfiguration(uploads),
       translation: { enabled: false },
+      ...(config.webPush
+        ? { vapid: { public_key: vapidPublicKey(config.webPush) } }
+        : {}),
     },
     registrations: { enabled: false, approval_required: true, message: null },
     contact: { email: config.instance.contactEmail ?? "", account: null },
