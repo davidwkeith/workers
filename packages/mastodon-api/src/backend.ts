@@ -218,6 +218,38 @@ export interface BackendStatusFilter {
   readonly onlyMedia?: boolean;
 }
 
+/** The filters of a public or hashtag timeline, applied before paging. */
+export interface BackendPublicFilter {
+  /** Only the owner's own posts, or only those of others. Absent: both. */
+  readonly origin?: "local" | "remote";
+  readonly onlyMedia?: boolean;
+  /** Leave out a reply, unless it is to the author's own post. */
+  readonly excludeReplies?: boolean;
+  /**
+   * Only posts with one of `any`, all of `all` and none of `none`. The names
+   * have no `#`. The backend compares them without case. Absent: every post.
+   */
+  readonly hashtags?: {
+    readonly any: readonly string[];
+    readonly all: readonly string[];
+    readonly none: readonly string[];
+  };
+}
+
+/** A hashtag, as the owner sees it. */
+export interface BackendHashtag {
+  /** Without `#`; as the owner wrote it when they followed it. */
+  readonly name: string;
+  readonly following: boolean;
+  /** Its use in the public posts that the backend holds, today first. */
+  readonly history: readonly {
+    /** The start of the day (UTC), in seconds since the epoch. */
+    readonly day: number;
+    readonly uses: number;
+    readonly accounts: number;
+  }[];
+}
+
 /** One search over what the backend knows. A list that is absent is not wanted. */
 export interface BackendSearchQuery {
   /** As typed: words, a handle or a web address. Trimmed, never empty. */
@@ -370,6 +402,36 @@ export interface MastodonBackend {
     query: BackendPageQuery,
     filter?: BackendStatusFilter,
   ): Promise<BackendPage<BackendEntry>>;
+  /**
+   * Newest-first page of the public posts that the backend holds, the owner's
+   * own included, for the public and hashtag timelines. It MUST leave out every
+   * unlisted, followers-only and direct post, and boosts. Never a remote fetch.
+   * Optional: without it both routes answer `[]`.
+   */
+  publicTimeline?(
+    query: BackendPageQuery,
+    filter?: BackendPublicFilter,
+  ): Promise<BackendPage<BackendEntry>>;
+  /**
+   * What the owner has with a hashtag, also one that no post uses. Optional:
+   * without it the owner follows none.
+   */
+  hashtag?(name: string): Promise<BackendHashtag>;
+  /**
+   * Follow a hashtag or end that, and answer its new state. It MUST NOT be sent
+   * to anyone. Optional and `allowWrites`-gated.
+   */
+  setHashtagFollowing?(
+    name: string,
+    following: boolean,
+  ): Promise<BackendHashtag>;
+  /**
+   * The hashtags that the owner follows, the latest first. Optional: without it
+   * `GET /api/v1/followed_tags` answers `[]`.
+   */
+  followedHashtags?(
+    query: BackendPageQuery,
+  ): Promise<BackendCursorPage<BackendHashtag>>;
   /**
    * The owner's relationship with each of `actors`, in the same order.
    * Optional: without it `GET /api/v1/accounts/relationships` answers `[]`.

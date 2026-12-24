@@ -284,6 +284,8 @@ the binding acceptance test is real clients (see Conformance).
 | `GET /api/v1/accounts/:id` | own actor from config; remote actors from the cached actor document and collection counts (`__client/actor`), else synthesized from the IRI |
 | `GET /api/v1/accounts/relationships` | `__client/relationships` (the `following`, `followers` and `blocked` rows). A stub until the 2026-12-23 client-QA run — Ice Cubes never ends its spinner on an empty answer. |
 | `GET /api/v1/timelines/home` | `__client/timeline` |
+| `GET /api/v1/timelines/public`, `GET /api/v1/timelines/tag/:hashtag` | `__client/timeline?public=1` via the `publicTimeline` seam: the public posts that the DO holds, and not all of the network |
+| `GET /api/v1/tags/:name` (also `/follow`, `/unfollow`), `GET /api/v1/followed_tags` | `__client/hashtag`, `__client/followed_tags` |
 | `GET`/`POST /api/v1/markers` | D1 `mastodon_markers` (two rows: `home` + `notifications` read positions) |
 | `GET /api/v1/notifications` | `__client/notifications` |
 | `GET /api/v2/notifications` | `__client/notifications`, each notification as a group of one. Added for the 2026-12-24 client-QA run — the Metrics view of Ice Cubes reads only this one, and shows zeros without it. |

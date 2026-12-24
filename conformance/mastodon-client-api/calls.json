@@ -95,9 +95,6 @@
       "GET /api/v2/filters/statuses/{id}": "planned",
       "DELETE /api/v2/filters/statuses/{id}": "planned"
     },
-    "followed_tags": {
-      "GET /api/v1/followed_tags": "planned"
-    },
     "grouped_notifications": {
       "GET /api/v2/notifications/{group_key}": "planned (new in 4.3.0)",
       "GET /api/v2/notifications/{group_key}/accounts": "planned (new in 4.3.0)",
@@ -207,17 +204,12 @@
     },
     "tags": {
       "POST /api/v1/tags/{id}/feature": "planned (new in 4.4.0)",
-      "POST /api/v1/tags/{id}/unfeature": "planned (new in 4.4.0)",
-      "GET /api/v1/tags/{name}": "planned",
-      "POST /api/v1/tags/{name}/follow": "planned",
-      "POST /api/v1/tags/{name}/unfollow": "planned"
+      "POST /api/v1/tags/{id}/unfeature": "planned (new in 4.4.0)"
     },
     "timelines": {
       "GET /api/v1/timelines/direct": "planned",
       "GET /api/v1/timelines/link": "planned (new in 4.3.0)",
-      "GET /api/v1/timelines/list/{list_id}": "planned",
-      "GET /api/v1/timelines/public": "planned",
-      "GET /api/v1/timelines/tag/{hashtag}": "planned"
+      "GET /api/v1/timelines/list/{list_id}": "planned"
     },
     "trends": {
       "GET /api/v1/trends/links": "stub",

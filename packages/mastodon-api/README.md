@@ -70,6 +70,10 @@ An app reads only what you approved: each route checks
 answers `403` without it. For example, an app with only `push` cannot read your
 home timeline.
 
+The public and hashtag timelines show only the public posts that your server
+holds: your own, and those that other servers sent to it. They are not all posts of
+the network, and only your own token can read them.
+
 ## Writes (opt-in)
 
 With `allowWrites: true` in the config, an app that the owner approved with the
@@ -89,6 +93,8 @@ With `allowWrites: true` in the config, an app that the owner approved with the
 - block and mute: `POST /api/v1/accounts/:id/block` and `/mute`, and `/unblock`
   and `/unmute`
 - follow and unfollow: `POST /api/v1/accounts/:id/follow` and `/unfollow`
+- follow a hashtag: `POST /api/v1/tags/:name/follow` and `/unfollow`. The app shows
+  it as followed, but it brings no more posts
 - answer follow requests: `POST /api/v1/follow_requests/:id/authorize` and
   `/reject`
 

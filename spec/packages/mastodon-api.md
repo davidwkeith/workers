@@ -108,11 +108,11 @@ routes are in the next section.
 | --- | --- |
 | `accounts/verify_credentials` | `read:accounts` or `profile` |
 | `accounts/:id`, `accounts/:id/followers`, `accounts/:id/following`, `accounts/search`, `preferences`, `suggestions` (v1 and v2) | `read:accounts` |
-| `timelines/home`, `statuses/:id`, `statuses/:id/context`, `accounts/:id/statuses`, `conversations`, `markers` | `read:statuses` |
+| `timelines/home`, `timelines/public`, `timelines/tag/:hashtag`, `statuses/:id`, `statuses/:id/context`, `accounts/:id/statuses`, `conversations`, `markers` | `read:statuses` |
 | `POST markers` | `write:statuses` |
 | `notifications` (v1 and v2) | `read:notifications` |
 | `search` (v2) | `read:search` |
-| `accounts/relationships`, `follow_requests` | `read:follows` or `follow` |
+| `accounts/relationships`, `follow_requests`, `followed_tags` | `read:follows` or `follow` |
 | `blocks` | `read:blocks` or `follow` |
 | `mutes` | `read:mutes` or `follow` |
 | `favourites` | `read:favourites` |
@@ -121,7 +121,7 @@ routes are in the next section.
 | `lists` | `read:lists` |
 | `push/subscription` (all methods) | `push` |
 | `apps/verify_credentials`, `accounts/:id/featured_tags`, `announcements` | any valid token |
-| `instance` (v1 and v2), `custom_emojis`, `trends/*` | no token |
+| `instance` (v1 and v2), `custom_emojis`, `trends/*`, `tags/:name` | no token |
 
 - Without the scope the answer is `403` with Mastodon's text:
   `{"error": "This action is outside the authorized scopes"}`.
@@ -208,6 +208,9 @@ That extension is therefore **opt-in and owner-scoped**, not on by default:
     when it is absent.
   - The home timeline, notifications and threads leave out both. The profile of
     the account still shows its posts.
+- **`POST /api/v1/tags/:name/follow` and `/unfollow`**, with the scope
+  `write:follows` (`MastodonBackend.setHashtagFollowing?`): see
+  [Public and hashtag timelines](#public-and-hashtag-timelines).
 - **Not yet:** an edit (`PUT /api/v1/statuses/:id`).
 - **Backend seam:** `MastodonBackend.publishStatus?` and `.deleteStatus?`
   (optional — a backend without one leaves its route `404` even when
@@ -457,6 +460,9 @@ two entry endpoints) rather than erroring.
 | Endpoint | Auth | Backing |
 | --- | --- | --- |
 | `GET /api/v1/timelines/home` | account token | `MastodonBackend.timeline()` |
+| `GET /api/v1/timelines/public`, `GET /api/v1/timelines/tag/:hashtag` | account token | `MastodonBackend.publicTimeline()`; without it `[]` (see [Public and hashtag timelines](#public-and-hashtag-timelines)) |
+| `GET /api/v1/tags/:name` | none | `MastodonBackend.hashtag()` for the owner; others get only the name and the address |
+| `GET /api/v1/followed_tags` | account token | `MastodonBackend.followedHashtags()`, the latest first, with `Link` cursors that belong to the list; without it `[]` |
 | `GET /api/v1/notifications` | account token | `MastodonBackend.notifications()` |
 | `GET /api/v2/notifications` | account token | `MastodonBackend.notifications()`, as `GroupedNotificationsResults` (see below) |
 | `GET /api/v1/statuses/:id` | account token | `MastodonBackend.entry(id)` |
@@ -506,11 +512,41 @@ go to the backend, so that a mention is found behind any number of newer likes.
 The Mentions list of Ice Cubes is the v1 route with an `exclude_types[]` for each
 other type.
 
-List endpoints (`timelines/home`, `notifications`,
+List endpoints (all `timelines/*`, `notifications`,
 `accounts/:id/statuses`) accept `limit`, `max_id`, `since_id`, `min_id`
 (opaque decimal snowflake strings) and
 answer an RFC 8288 `Link: rel="next"/"prev"` header built from the
 returned page's first/last ids, Mastodon's own pagination convention.
+
+### Public and hashtag timelines
+
+`GET /api/v1/timelines/public` and `GET /api/v1/timelines/tag/:hashtag` show the
+public posts that the actor holds: the owner's own, and those that other servers
+sent to it.
+
+- **They are not complete.** A one-person server gets the posts of the accounts
+  that the owner follows, and replies and mentions. It does not get all posts of
+  the network, and nothing is fetched for these routes. The page of a hashtag on a
+  large server has more posts.
+- **Only public posts.** An unlisted, followers-only or direct post MUST NOT show,
+  not even to the owner. Boosts do not show. The public timeline also leaves out
+  replies to other accounts, as Mastodon does; the timeline of a hashtag has them.
+- **Only for the owner** (`422` for an app-level token). Mastodon can open them to
+  everyone. Here they show which accounts the owner reads, and each post says if
+  the owner liked or bookmarked it.
+- `local`, `remote`, `only_media`, `limit`, `max_id`, `since_id` and `min_id`
+  apply. `local=true` gives only the owner's posts. A hashtag also takes `any[]`,
+  `all[]` and `none[]`, four names each at most.
+- **`GET /api/v1/tags/:name`** is public, as in Mastodon, also with a `/` at the
+  end, which Ice Cubes sends. `following` and `history` are only for the owner's
+  token with `read:follows`; others get no `following` and an empty `history`.
+  `history` counts the posts in the timeline of the hashtag for each of the last 7
+  days (UTC). `id` is the name in lower case, because there is no number for it.
+  `url` is `<baseUrl>/tags/<name>`, and this site has no page there.
+- **To follow a hashtag brings no more posts.** The app shows it as followed, and
+  in its list. It is sent to nobody. A relay or a search on other servers would be
+  necessary for more posts.
+- A name with a space or a `#` in it is `404`.
 
 ### Search
 
@@ -525,7 +561,7 @@ no index of it.
   known account is looked up on its own server.
 - **Statuses:** the held posts, newest first, that contain every word, or the
   one at an address. A post that is not held is not fetched.
-- **Hashtags:** always `[]`, because tags are not indexed. A `#tag` query finds
+- **Hashtags:** always `[]`: search does not look for them. A `#tag` query finds
   the held posts that contain it.
 - `type`, `limit` (20, at most 40), `offset` (only with `type`), `following` and
   `account_id` apply. `min_id`, `max_id` and `exclude_unreviewed` do not.

@@ -41,7 +41,16 @@ import { handleAccountSearch, handleSearch } from "./search.js";
 import { handleGetStatus, handleGetStatusContext } from "./statuses.js";
 import { handleCreateStatus, handleDeleteStatus } from "./statuses-write.js";
 import { stubRouteEntries } from "./stubs.js";
-import { handleHomeTimeline } from "./timelines.js";
+import {
+  handleFollowedTags,
+  handleGetTag,
+  handleSetTagFollowing,
+} from "./tags.js";
+import {
+  handleHomeTimeline,
+  handlePublicTimeline,
+  handleTagTimeline,
+} from "./timelines.js";
 import { assertWebPushConfig } from "./web-push.js";
 
 /** Per-request context threaded to route handlers. */
@@ -71,6 +80,8 @@ const ROUTES: ReadonlyMap<string, RouteHandler> = new Map<string, RouteHandler>(
     ["GET /api/v1/markers", handleGetMarkers],
     ["POST /api/v1/markers", handleSaveMarkers],
     ["GET /api/v1/timelines/home", handleHomeTimeline],
+    ["GET /api/v1/timelines/public", handlePublicTimeline],
+    ["GET /api/v1/followed_tags", handleFollowedTags],
     ["POST /api/v1/statuses", handleCreateStatus],
     ["POST /api/v1/media", handleUploadMedia],
     ["POST /api/v2/media", handleUploadMedia],
@@ -152,6 +163,14 @@ const DYNAMIC_ROUTES: readonly [string, RegExp, DynamicRouteHandler][] = [
       (ctx, id) => handleSetHidden(ctx, id, action, active),
     ]),
   ),
+  ["GET", /^\/api\/v1\/timelines\/tag\/([^/]+)$/, handleTagTimeline],
+  // Ice Cubes asks for `/api/v1/tags/<name>/`.
+  ["GET", /^\/api\/v1\/tags\/([^/]+)\/?$/, handleGetTag],
+  ...[true, false].map((following): (typeof DYNAMIC_ROUTES)[number] => [
+    "POST",
+    new RegExp(`^/api/v1/tags/([^/]+)/${following ? "" : "un"}follow$`),
+    (ctx, name) => handleSetTagFollowing(ctx, name, following),
+  ]),
   ...(
     [
       ["GET", "read"],
