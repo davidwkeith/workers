@@ -120,9 +120,11 @@ routes are in the next section.
 | `instance` (v1 and v2), `custom_emojis`, `trends/*` | no token |
 
 - Without the scope the answer is `403` with Mastodon's text:
-  `{"error": "This action is outside the authorized scopes"}`. The order is
-  Mastodon's too: `401` without a valid token, then `403`, then `422` for an
-  app-level token on a route that needs the owner.
+  `{"error": "This action is outside the authorized scopes"}`.
+- The read routes and `POST markers` check in Mastodon's order: `401` without a
+  valid token, then `403`, then `422` for an app-level token on a route that
+  needs the owner. The other write routes check the owner (`422`) before the
+  scope (`403`).
 - `follow` is Mastodon's older scope for relationships. It covers the `follows`,
   `blocks` and `mutes` scopes, read and write.
 - A new read route MUST get its row here and in `authorize.test.ts`.

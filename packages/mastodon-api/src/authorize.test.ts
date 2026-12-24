@@ -92,12 +92,14 @@ describe("the scope of a read route", () => {
     expect((await send(path, null)).status).toBe(401);
   });
 
-  it.each(["/api/v1/follow_requests", "/api/v1/blocks", "/api/v1/mutes"])(
-    "GET %s accepts Mastodon's older follow scope",
-    async (path) => {
-      expect((await send(path, await ownerToken("follow"))).status).toBe(200);
-    },
-  );
+  it.each([
+    "/api/v1/accounts/relationships",
+    "/api/v1/follow_requests",
+    "/api/v1/blocks",
+    "/api/v1/mutes",
+  ])("GET %s accepts Mastodon's older follow scope", async (path) => {
+    expect((await send(path, await ownerToken("follow"))).status).toBe(200);
+  });
 
   it("opens only verify_credentials to the profile scope", async () => {
     const token = await ownerToken("profile");
