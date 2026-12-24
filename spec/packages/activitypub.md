@@ -554,6 +554,9 @@ The concrete consumer is Anglesite's contacts-only posting tier
     addressing at all stays public, as before.
   - An `Update` or `Delete` that names nobody takes the addressing of the
     restricted `Create` that it is about.
+  - A public post stays public: an `Update` of it that names fewer readers is
+    `400`, because the old text would stay readable, and its `Delete` is public
+    whoever it names.
   - `as:Public` and `Public` (AP §5.6) count as the Public collection, and so
     does that collection in `audience`. An entry of `to`/`cc`/`bto`/`bcc` that
     has no id is `400`.

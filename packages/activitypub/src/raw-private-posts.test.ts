@@ -110,6 +110,40 @@ describe("a raw post for named readers", () => {
   });
 });
 
+describe("a public post", () => {
+  it("refuses an edit for fewer people, which would leave the old text", async () => {
+    const owner = await makePublisher();
+    await owner.publish({ type: "Create", object: owner.object });
+    const update = {
+      type: "Update",
+      object: { ...owner.object, content: "new" },
+    };
+    await expect(owner.publish({ ...update, to: [ALICE] })).rejects.toThrow(
+      "400",
+    );
+    await owner.publish(update);
+    const read = await owner.read(owner.object.id);
+    expect(await read.json()).toMatchObject({ content: "new" });
+  });
+
+  it("is gone for everyone after a delete, whoever that names", async () => {
+    const owner = await makePublisher();
+    await owner.publish({ type: "Create", object: owner.object });
+    await owner.publish({
+      type: "Delete",
+      to: [ALICE],
+      object: owner.object.id,
+    });
+    expect((await owner.read(owner.object.id)).status).toBe(410);
+    expect(await owner.receivers()).toContain(FOLLOWER);
+    // Also when an older version stored both.
+    await owner.sql(`UPDATE outbox SET restricted = NULL`);
+    await owner.sql(`DELETE FROM kv WHERE k = 'namedReadersRestricted'`);
+    await owner.restart();
+    expect((await owner.read(owner.object.id)).status).toBe(410);
+  });
+});
+
 describe("a raw post for everyone", () => {
   it.each([
     ["no addressing", {}],

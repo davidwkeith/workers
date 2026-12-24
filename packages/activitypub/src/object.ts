@@ -634,7 +634,9 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     if (this.#kvGet("namedReadersRestricted") === null) {
       for (const { seq, json } of this.#sql
         .exec<{ seq: number; json: string }>(
-          `SELECT seq, json FROM outbox WHERE COALESCE(restricted, 0) = 0`,
+          // A post before the edits and the delete of it, which depend on it.
+          `SELECT seq, json FROM outbox WHERE COALESCE(restricted, 0) = 0
+             ORDER BY json_extract(json, '$.type') = 'Create' DESC`,
         )
         .toArray()) {
         let activity: Record<string, JsonValue>;
@@ -643,7 +645,9 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         } catch {
           continue;
         }
-        if (!isForNamedReaders(activity)) continue;
+        if (!isForNamedReaders(activity) || this.#isAboutPublicPost(activity)) {
+          continue;
+        }
         this.#sql.exec(`UPDATE outbox SET restricted = 1 WHERE seq = ?`, seq);
       }
       this.#kvPut("namedReadersRestricted", "1");
@@ -1947,6 +1951,17 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         return text(400, "`to`, `cc`, `bto` and `bcc` must name actors by id");
       }
       this.#keepReaders(activity);
+      // The post itself stays public, with the text before the edit.
+      if (
+        activity.type === "Update" &&
+        isForNamedReaders(activity) &&
+        this.#isAboutPublicPost(activity)
+      ) {
+        return text(
+          400,
+          "The post is public. Address the `Update` to the public, or delete the post",
+        );
+      }
     }
     const id = activity.id as string;
     const skipDelivery =
@@ -2032,7 +2047,9 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     // individually; an activity addressed ONLY blindly is restricted — stored
     // out of the public outbox collection and never fanned out to followers.
     const blind = blindRecipients(activity, config.iris);
-    const isPrivate = isForNamedReaders(activity);
+    // Everyone may know that a public post is deleted.
+    const isPrivate =
+      isForNamedReaders(activity) && !this.#isAboutPublicPost(activity);
     const restricted =
       isPrivate ||
       (blind.length > 0 && !isPubliclyAddressed(activity, config.iris));
@@ -2936,6 +2953,22 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       await this.#armAlarm();
     }
     return { activityId, activity };
+  }
+
+  /** Whether this is an `Update` or `Delete` of a post that anyone can read. */
+  #isAboutPublicPost(activity: Record<string, JsonValue>): boolean {
+    return (
+      (activity.type === "Update" || activity.type === "Delete") &&
+      this.#sql
+        .exec<{ n: number }>(
+          `SELECT COUNT(*) AS n FROM outbox
+             WHERE json_extract(json, '$.object.id') = ?
+               AND json_extract(json, '$.type') = 'Create'
+               AND COALESCE(restricted, 0) = 0`,
+          objectId(activity.object) ?? "",
+        )
+        .one().n > 0
+    );
   }
 
   /**
