@@ -565,7 +565,10 @@ describe("createWebdav — MKCOL / COPY / MOVE (spec §3)", () => {
         headers: { destination: "https://pod.example/shallow/", depth: "0" },
       });
       expect(shallow.status).toBe(201);
-      expect((await call("PROPFIND", "/shallow/")).status).toBe(207);
+      const listed = await call("PROPFIND", "/shallow/", {
+        headers: { depth: "0" },
+      });
+      expect(listed.status).toBe(207);
       expect((await call("GET", "/shallow/a.txt")).status).toBe(404);
 
       const deep = await call("COPY", "/dir/", {
