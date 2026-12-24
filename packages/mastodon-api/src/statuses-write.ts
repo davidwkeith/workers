@@ -38,7 +38,7 @@ const MAX_STATUS_CHARS = 500;
 /** What `Instance` calls `characters_reserved_per_url`. */
 const URL_CHARS = 23;
 
-const VISIBILITIES: readonly Visibility[] = [
+export const VISIBILITIES: readonly Visibility[] = [
   "public",
   "unlisted",
   "private",
@@ -64,7 +64,10 @@ function statusLength(text: string): number {
   ].length;
 }
 
-async function readStatusForm(request: Request): Promise<StatusForm> {
+/** The fields of a JSON or form body; none when it is empty or malformed. */
+export async function readFields(
+  request: Request,
+): Promise<Record<string, unknown>> {
   let raw: Record<string, unknown> = {};
   const contentType = request.headers.get("content-type") ?? "";
   if (contentType.includes("application/json")) {
@@ -90,6 +93,11 @@ async function readStatusForm(request: Request): Promise<StatusForm> {
       // Malformed body → empty fields, as above.
     }
   }
+  return raw;
+}
+
+async function readStatusForm(request: Request): Promise<StatusForm> {
+  const raw = await readFields(request);
   const truthy = (value: unknown): boolean =>
     value === true || value === "true" || value === "1";
   const string = (key: string): string | undefined => {
@@ -131,16 +139,17 @@ async function readStatusForm(request: Request): Promise<StatusForm> {
 }
 
 /** The response that refuses this request, or `null` when it may write. */
-async function refuseWrite(ctx: RouteContext): Promise<Response | null> {
+export async function refuseWrite(
+  ctx: RouteContext,
+  scope: `write:${string}` = "write:statuses",
+): Promise<Response | null> {
   const token = await authenticateBearer(
     ctx.request,
     createMastodonStore(ctx.env),
   );
   if (!token) return invalidToken();
   if (token.accountId === null) return accountRequired();
-  return tokenHasScope(token.scope, "write:statuses")
-    ? null
-    : insufficientScope();
+  return tokenHasScope(token.scope, scope) ? null : insufficientScope();
 }
 
 /** `POST /api/v1/statuses`. */
@@ -186,7 +195,7 @@ export async function handleDeleteStatus(
   return entry ? ownStatus(ctx, backend, entry) : recordNotFound();
 }
 
-async function ownStatus(
+export async function ownStatus(
   { config }: RouteContext,
   backend: MastodonBackend,
   entry: BackendEntry,

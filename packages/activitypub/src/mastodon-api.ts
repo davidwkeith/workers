@@ -19,6 +19,8 @@ import {
   type BackendActorProfile,
   type BackendContext,
   type BackendEntry,
+  type BackendCursorPage,
+  type BackendInteraction,
   type BackendPage,
   type BackendPageQuery,
   type BackendPublishInput,
@@ -30,6 +32,7 @@ import {
   type MastodonApiConfig,
   type MastodonApiEnv,
   type MastodonBackend,
+  type Visibility,
 } from "@dwk/mastodon-api";
 import { parseHandle } from "@dwk/webfinger";
 
@@ -62,6 +65,9 @@ import { isActorDocument, resolveObject } from "./remote-object.js";
 const MAX_MENTIONS = 20;
 const MAX_TAGS = 32;
 
+/** The activity that stands for each Mastodon action. */
+const INTERACTIONS = { favourite: "Like", reblog: "Announce" } as const;
+
 /** Options for {@link createActivitypubMastodonApi}. */
 export interface ActivitypubMastodonApiOptions {
   readonly config: ResolvedConfig;
@@ -71,6 +77,22 @@ export interface ActivitypubMastodonApiOptions {
    * adapter supplies.
    */
   readonly mastodonConfig: Omit<MastodonApiConfig, "backend">;
+}
+
+/** What the owner did with a post (`#clientViewer`). */
+interface ClientViewer {
+  readonly liked: boolean;
+  readonly boosted: boolean;
+}
+
+interface ClientHeldPost {
+  readonly receivedAt: number;
+  readonly seq: number;
+  readonly source: 0 | 1;
+  readonly authorIri: string | null;
+  readonly object: Record<string, unknown>;
+  readonly interactions?: BackendEntry["interactions"];
+  readonly viewer?: ClientViewer;
 }
 
 /**
@@ -95,20 +117,28 @@ interface ClientEntryRow {
     readonly authorIri: string | null;
   };
   /** Boosted object hydrated from a local row by the DO (`#resolveLocalObject`). */
-  readonly boost?: {
-    readonly receivedAt: number;
-    readonly seq: number;
-    readonly source: 0 | 1;
-    readonly authorIri: string | null;
-    readonly object: Record<string, unknown>;
-  };
+  readonly boost?: ClientHeldPost;
   /** Quoted post hydrated from a local row by the DO, like `boost`. */
-  readonly quote?: {
-    readonly receivedAt: number;
-    readonly seq: number;
-    readonly source: 0 | 1;
-    readonly authorIri: string | null;
-    readonly object: Record<string, unknown>;
+  readonly quote?: ClientHeldPost;
+  readonly viewer?: ClientViewer;
+}
+
+function toViewer(viewer: ClientViewer | undefined): {
+  viewer?: BackendEntry["viewer"];
+} {
+  return viewer
+    ? { viewer: { favourited: viewer.liked, reblogged: viewer.boosted } }
+    : {};
+}
+
+function toHeldPost(row: ClientHeldPost): NonNullable<BackendEntry["boost"]> {
+  return {
+    id: encodeSnowflake(row.receivedAt, row.seq, row.source),
+    authorIri: row.authorIri,
+    authorIsOwner: row.source === 1,
+    object: row.object,
+    interactions: row.interactions,
+    ...toViewer(row.viewer),
   };
 }
 
@@ -144,34 +174,9 @@ function toBackendEntry(row: ClientEntryRow): BackendEntry {
           },
         }
       : {}),
-    ...(row.boost
-      ? {
-          boost: {
-            id: encodeSnowflake(
-              row.boost.receivedAt,
-              row.boost.seq,
-              row.boost.source,
-            ),
-            authorIri: row.boost.authorIri,
-            authorIsOwner: row.boost.source === 1,
-            object: row.boost.object,
-          },
-        }
-      : {}),
-    ...(row.quote
-      ? {
-          quote: {
-            id: encodeSnowflake(
-              row.quote.receivedAt,
-              row.quote.seq,
-              row.quote.source,
-            ),
-            authorIri: row.quote.authorIri,
-            authorIsOwner: row.quote.source === 1,
-            object: row.quote.object,
-          },
-        }
-      : {}),
+    ...(row.boost ? { boost: toHeldPost(row.boost) } : {}),
+    ...(row.quote ? { quote: toHeldPost(row.quote) } : {}),
+    ...toViewer(row.viewer),
   };
 }
 
@@ -647,6 +652,66 @@ export function buildMastodonBackend(options: {
         );
       }
       return toBackendEntry((await response.json()) as ClientEntryRow);
+    },
+
+    async setInteraction(
+      id: string,
+      kind: BackendInteraction,
+      active: boolean,
+      options: { visibility?: Visibility } = {},
+    ): Promise<BackendEntry | null> {
+      const url = entryUrl("interact", id);
+      if (!url) return null;
+      url.searchParams.set("kind", INTERACTIONS[kind]);
+      if (!active) url.searchParams.set("undo", "1");
+      if (options.visibility) {
+        url.searchParams.set("visibility", options.visibility);
+      }
+      const response = await stub().fetch(
+        new Request(url.toString(), {
+          method: "POST",
+          headers: publishHeaders(),
+        }),
+      );
+      if (response.status === 404) return null;
+      if (!response.ok) {
+        throw new Error(
+          `__client/interact failed (${response.status}): ${await response.text()}`,
+        );
+      }
+      return toBackendEntry((await response.json()) as ClientEntryRow);
+    },
+
+    async interactedWith(
+      kind: BackendInteraction,
+      query: BackendPageQuery,
+    ): Promise<BackendCursorPage<BackendEntry>> {
+      const url = new URL(`${config.iris.id}/__client/interacted`);
+      url.searchParams.set("kind", INTERACTIONS[kind]);
+      url.searchParams.set("limit", String(query.limit));
+      for (const [name, cursor] of [
+        ["before", query.maxId],
+        ["after", query.sinceId],
+        ["next_after", query.minId],
+      ] as const) {
+        if (cursor && /^\d+$/.test(cursor)) url.searchParams.set(name, cursor);
+      }
+      const response = await stub().fetch(
+        new Request(url.toString(), { headers: internalHeaders() }),
+      );
+      if (!response.ok) {
+        throw new Error(`__client/interacted failed (${response.status})`);
+      }
+      const { items, first, last } = (await response.json()) as {
+        items: ClientEntryRow[];
+        first: number | null;
+        last: number | null;
+      };
+      return {
+        entries: items.map(toBackendEntry),
+        ...(first === null ? {} : { firstCursor: String(first) }),
+        ...(last === null ? {} : { lastCursor: String(last) }),
+      };
     },
 
     async followRequests() {

@@ -77,6 +77,16 @@ large media; bodies **MUST** stream and **MUST NOT** be buffered in the DO.
   repeat answers the first post. A delete publishes a `Delete` with a
   `Tombstone` to the addressees of the post, drops the deliveries of the post
   that still wait, and hides the post from every client read.
+- **The Mastodon client API likes and boosts** over the internal
+  `__client/interact` route. `client_interaction` keeps one row for each post,
+  with the activity that was sent, checked together with the insert, so that two
+  presses act once. An undo drops the deliveries that still wait and sends an
+  `Undo` with that activity to the same accounts.
+  - A `Like` goes to the author alone (and the community of the post). It is
+    never in the outbox, so nobody else can read what the owner liked.
+  - An `Announce` goes to the author and to whom its visibility names, and is in
+    the outbox collection until it is undone. Only a post that names the Public
+    collection can be boosted.
 - **A deleted post leaves the outbox collection** and `totalItems`; its `Delete`
   stays. The number of posts (`__stats`, NodeInfo `localPosts`) counts the
   public `Create`s that are not deleted, and no other activity.

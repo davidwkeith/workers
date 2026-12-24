@@ -442,6 +442,8 @@ function quoteEntity(
         relayedBy: null,
         source: quote.authorIsOwner ? 1 : 0,
         actorProfiles: entry.actorProfiles,
+        interactions: quote.interactions,
+        viewer: quote.viewer,
       },
       opts,
     ),
@@ -613,6 +615,8 @@ export function statusEntity(
     replies_count: entry.interactions?.replies ?? 0,
     reblogs_count: entry.interactions?.reblogs ?? 0,
     favourites_count: entry.interactions?.favourites ?? 0,
+    favourited: entry.viewer?.favourited ?? false,
+    reblogged: entry.viewer?.reblogged ?? false,
     content,
     reblog: null,
     account:
@@ -670,6 +674,8 @@ export function statusEntity(
         relayedBy: null,
         source: entry.boost.authorIsOwner ? 1 : 0,
         actorProfiles: entry.actorProfiles,
+        interactions: entry.boost.interactions,
+        viewer: entry.boost.viewer,
       },
       opts,
     );
