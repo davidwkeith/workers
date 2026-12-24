@@ -132,16 +132,28 @@ async function makeOwner(overrides: Partial<ActivityPubConfig> = {}) {
       });
     },
 
-    /** One alarm pass. Actor documents resolve unless `actorDocs` is false. */
-    runAlarm: (answer: Answer = 202, actorDocs = true) =>
+    /**
+     * One alarm pass. Actor documents resolve unless `actorDocs` is false; an
+     * object gives one actor more properties, or `null` to make it unreachable.
+     */
+    runAlarm: (
+      answer: Answer = 202,
+      actorDocs: boolean | Record<string, object | null> = true,
+    ) =>
       runInDurableObject(stub, async (instance) => {
         vi.stubGlobal(
           "fetch",
           async (input: string | URL | Request, init?: RequestInit) => {
             const url = String(input);
             if (init?.method !== "POST") {
-              return actorDocs
-                ? Response.json({ id: url, type: "Person", inbox: `${url}/in` })
+              const extra = typeof actorDocs === "object" ? actorDocs[url] : {};
+              return actorDocs && extra !== null
+                ? Response.json({
+                    id: url,
+                    type: "Person",
+                    inbox: `${url}/in`,
+                    ...extra,
+                  })
                 : new Response("not found", { status: 404 });
             }
             if (answer === "no-answer") throw new TypeError("unreachable");
@@ -454,5 +466,29 @@ describe("GET <actor>/following/pending", () => {
       },
     });
     expect(direct.status).toBe(404);
+  });
+
+  it("shows a follow of a moved account while the new address is checked (#645)", async () => {
+    const owner = await makeOwner();
+    await owner.follow(ALICE);
+    await owner.runAlarm(202, { [ALICE]: { movedTo: BOB }, [BOB]: null });
+    const [waiting, ...rest] = await owner.list();
+    expect(rest).toEqual([]);
+    expect(waiting).toMatchObject({
+      actor: ALICE,
+      state: "undelivered",
+      lastStatus: null,
+      retrying: true,
+    });
+    expect(waiting?.lastTriedAt).not.toBeNull();
+
+    advance(HOUR);
+    await owner.runAlarm(202, {
+      [ALICE]: { movedTo: BOB },
+      [BOB]: { alsoKnownAs: [ALICE] },
+    });
+    expect(await owner.list()).toMatchObject([
+      { actor: BOB, state: "pending", lastStatus: 202, retrying: false },
+    ]);
   });
 });
