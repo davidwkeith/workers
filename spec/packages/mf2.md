@@ -33,6 +33,15 @@ global.
   response-post URLs `u-in-reply-to`, `u-like-of`, `u-repost-of`,
   `u-bookmark-of` — together covering all five received-interaction kinds
   (reply / like / repost / bookmark / mention).
+- An element can have several property classes (`p-name u-url`), and each one
+  counts. Text inside a nested property is also part of the outer one, apart from
+  `script`, `style` and `template`. `p-summary` is the content only of an entry
+  that has no content.
+- **A nested microformat keeps its own properties.** An `h-cite` reply context, or
+  any other nested root, MUST NOT set the name, URL, content or author of the entry
+  around it. The entry gets the URL of the nested root for a `u-*` property, and
+  its name for a `p-*` one. An `h-card` is the author when it is `p-author` or has
+  no property class; a tagged person is not.
 - `e-content` is captured **both** as plain text and as its inner HTML
   (reconstructed from the stream, entities preserved as written, capped so an
   attacker-sized page cannot balloon memory). The HTML is **unsanitized** —
@@ -98,5 +107,8 @@ global.
 ## Testing
 
 Colocated tests under the Workers pool (`HTMLRewriter` is a workerd global; no
-bindings). `@dwk/microsub`'s pre-extraction `hfeed` tests were ported here
+bindings). `src/microformats-suite.test.ts` has the h-entry part of the
+[microformats test suite](https://github.com/microformats/tests), and pins each
+result that differs from it because of a non-requirement above.
+`@dwk/microsub`'s pre-extraction `hfeed` tests were ported here
 verbatim and must keep passing, alongside microsub's own unchanged suite.

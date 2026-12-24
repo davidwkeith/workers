@@ -540,7 +540,13 @@
     },
     "@dwk/mf2": {
       "standard": "Microformats2",
-      "suites": {},
+      "suites": {
+        "microformats-tests": {
+          "status": "pending",
+          "report": null,
+          "lastRun": null
+        }
+      },
       "integration": {
         "status": "not-applicable",
         "cases": []

@@ -124,4 +124,61 @@ describe("parseHEntries", () => {
     expect(second?.content?.text).toBe("other entry");
     expect(second?.content?.html).toBe("other entry");
   });
+
+  it("reads every property class of an element", async () => {
+    const html = `
+      <div class="h-entry">
+        <a class="p-name u-url" href="/note/1">A note</a>
+        <img class="u-photo u-featured" src="/pic.jpg">
+      </div>`;
+    const [entry] = await parseHEntries(html, "https://x.example/");
+    expect(entry?.name).toBe("A note");
+    expect(entry?.url).toBe("https://x.example/note/1");
+    expect(entry?.photo).toEqual(["https://x.example/pic.jpg"]);
+  });
+
+  it("keeps the properties of a reply context out of the entry", async () => {
+    const html = `
+      <div class="h-entry">
+        <div class="u-in-reply-to h-cite">
+          <a class="p-author h-card" href="https://other.example/">Other</a>
+          <a class="p-name u-url" href="https://other.example/post">Their post</a>
+          <blockquote class="e-content">Their words</blockquote>
+        </div>
+        <p class="e-content">My reply</p>
+        <a class="u-url" href="/reply/1">permalink</a>
+      </div>`;
+    const [entry, ...rest] = await parseHEntries(html, "https://x.example/");
+    expect(rest).toEqual([]);
+    expect(entry?.["in-reply-to"]).toBe("https://other.example/post");
+    expect(entry?.url).toBe("https://x.example/reply/1");
+    expect(entry?.content?.text).toBe("My reply");
+    expect(entry?.name).toBeUndefined();
+    expect(entry?.author).toBeUndefined();
+  });
+
+  it("does not take a tagged person for the author", async () => {
+    const html = `
+      <div class="h-entry">
+        <p class="e-content">With
+          <span class="u-category h-card"><a class="p-name u-url"
+            href="https://friend.example/">Friend</a></span></p>
+        <div class="p-author h-card"><span class="p-name">Me</span></div>
+      </div>`;
+    const [entry] = await parseHEntries(html, "https://x.example/");
+    expect(entry?.author?.name).toBe("Me");
+    expect(entry?.category).toEqual(["https://friend.example/"]);
+    expect(entry?.content?.text).toMatch(/^With\s+Friend$/);
+  });
+
+  it("uses p-summary as content only when there is no content", async () => {
+    const html = `
+      <div class="h-entry">
+        <div class="e-content"><p class="p-summary">Short.</p> Long.</div>
+      </div>
+      <div class="h-entry"><p class="p-summary">Only this.</p></div>`;
+    const [both, summary] = await parseHEntries(html, "https://x.example/");
+    expect(both?.content?.text).toBe("Short. Long.");
+    expect(summary?.content).toEqual({ text: "Only this." });
+  });
 });

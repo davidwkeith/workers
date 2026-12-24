@@ -32,8 +32,10 @@ interface MutableCard {
 interface MutableEntry {
   url?: string;
   name?: string;
-  /** `e-content` text (or `p-summary` fallback). */
+  /** `e-content` text. */
   content?: string;
+  /** `p-summary` text, for an entry that has no content. */
+  summary?: string;
   /** `e-content` inner HTML, reconstructed from the stream. Unsanitized. */
   contentHtml?: string;
   published?: string;
@@ -48,9 +50,22 @@ interface MutableEntry {
 
 type PropFormat = "p" | "u" | "e" | "dt";
 
-interface PropFrame {
+interface Prop {
   readonly name: string;
   readonly format: PropFormat;
+}
+
+/**
+ * The microformat that properties belong to: the innermost open root. A root
+ * other than `h-entry`/`h-card` (an `h-cite` reply context, say) gets a card of
+ * its own, so that its name and URL never become those of the entry around it.
+ */
+interface Scope {
+  readonly kind: "entry" | "card" | "other";
+  readonly target: MutableEntry | MutableCard;
+}
+
+interface PropFrame extends Prop {
   readonly target: MutableEntry | MutableCard;
   buf: string;
   /** Reconstructed inner HTML — only accumulated for `e-*` frames. */
@@ -58,11 +73,18 @@ interface PropFrame {
 }
 
 /**
- * Cap on the inner HTML captured per `e-*` property. The extractor takes
- * arbitrary (attacker-supplied) pages, so an enormous `e-content` must not
- * balloon memory — consumers truncate far below this anyway.
+ * Cap on the text, and on the inner HTML, captured per property. The extractor takes
+ * arbitrary (attacker-supplied) pages, so an enormous `e-content`, or many
+ * nested properties, must not balloon memory — consumers truncate far below this anyway.
  */
-const MAX_CAPTURED_HTML = 65536;
+const MAX_CAPTURED = 65536;
+
+/** Elements whose text is not part of a property's plain text. */
+const TEXTLESS_ELEMENTS: ReadonlySet<string> = new Set([
+  "script",
+  "style",
+  "template",
+]);
 
 function classes(value: string | null): string[] {
   return value === null ? [] : value.trim().split(/\s+/).filter(Boolean);
@@ -76,17 +98,19 @@ function absolute(href: string, base: string): string {
   }
 }
 
-/** The first `(p|u|e|dt)-name` microformats class on an element, if any. */
-function propertyClass(
-  classList: string[],
-): { name: string; format: PropFormat } | null {
-  for (const cls of classList) {
+/** Every `(p|u|e|dt)-name` microformats class on an element. */
+function propertyClasses(classList: string[]): Prop[] {
+  return classList.flatMap((cls) => {
     const match = /^(p|u|e|dt)-(.+)$/.exec(cls);
-    if (match) {
-      return { name: match[2] as string, format: match[1] as PropFormat };
-    }
-  }
-  return null;
+    return match
+      ? [{ name: match[2] as string, format: match[1] as PropFormat }]
+      : [];
+  });
+}
+
+/** Whether an element has a microformats root class. */
+function isRoot(classList: string[]): boolean {
+  return classList.some((cls) => /^h-[a-z]/.test(cls));
 }
 
 /** Encode a decoded attribute value for serialization. */
@@ -112,11 +136,12 @@ function serializeStartTag(el: Element, tagName: string): string {
 
 function commitEntry(entry: MutableEntry, baseUrl: string): Jf2Entry {
   const url = entry.url ? absolute(entry.url, baseUrl) : undefined;
+  const text = entry.content ?? (entry.contentHtml ? undefined : entry.summary);
   const content: Jf2Content | undefined =
-    entry.content || entry.contentHtml
+    text || entry.contentHtml
       ? {
           ...(entry.contentHtml ? { html: entry.contentHtml } : {}),
-          ...(entry.content ? { text: entry.content } : {}),
+          ...(text ? { text } : {}),
         }
       : undefined;
   const author: Jf2Author | undefined = entry.author
@@ -134,7 +159,7 @@ function commitEntry(entry: MutableEntry, baseUrl: string): Jf2Entry {
         return card.name || card.url || card.photo ? card : undefined;
       })()
     : undefined;
-  const id = url ?? fnv1aBase36(`${entry.name ?? ""}${entry.content ?? ""}`);
+  const id = url ?? fnv1aBase36(`${entry.name ?? ""}${text ?? ""}`);
 
   const out: Record<string, unknown> = { type: "entry", _id: id };
   if (url) out.url = url;
@@ -164,9 +189,10 @@ export async function parseHEntries(
   if (html === "") return [];
 
   const entries: Jf2Entry[] = [];
-  const entryStack: MutableEntry[] = [];
-  const cardStack: MutableCard[] = [];
+  const scopes: Scope[] = [];
   const propStack: PropFrame[] = [];
+  /** How many script-like elements are open. */
+  let textless = 0;
 
   const top = <T>(arr: T[]): T | undefined => arr[arr.length - 1];
 
@@ -184,8 +210,7 @@ export async function parseHEntries(
       // collected. The element that *opens* a frame is not part of its own
       // inner HTML, so this runs before any frame is pushed below.
       const capturing = propStack.filter(
-        (frame) =>
-          frame.format === "e" && frame.html.length < MAX_CAPTURED_HTML,
+        (frame) => frame.format === "e" && frame.html.length < MAX_CAPTURED,
       );
       if (capturing.length > 0) {
         const start = serializeStartTag(el, tagName);
@@ -193,7 +218,7 @@ export async function parseHEntries(
         if (!isVoid) {
           endActions.push(() => {
             for (const frame of capturing) {
-              if (frame.html.length < MAX_CAPTURED_HTML) {
+              if (frame.html.length < MAX_CAPTURED) {
                 frame.html += `</${tagName}>`;
               }
             }
@@ -201,45 +226,69 @@ export async function parseHEntries(
         }
       }
 
-      // Root/property scopes this element opens (early-return style, so the
-      // precedence between h-entry / h-card / property classes stays exactly
-      // as it was in `@dwk/microsub`'s original extractor).
+      if (TEXTLESS_ELEMENTS.has(tagName)) {
+        textless += 1;
+        endActions.push(() => {
+          textless -= 1;
+        });
+      }
+
+      const props = propertyClasses(classList);
+      const parent = top(scopes);
+
+      /**
+       * Open a nested root. Its properties are its own; what the parent gets is
+       * its URL for a `u-*` property and its name for a `p-*` one, as the
+       * parsing rules say.
+       */
+      const openRoot = (scope: Scope, close?: () => void): void => {
+        scopes.push(scope);
+        endActions.push(() => {
+          scopes.pop();
+          close?.();
+          if (parent === undefined) return;
+          for (const prop of props) {
+            const value =
+              prop.format === "u" ? scope.target.url : scope.target.name;
+            if (value !== undefined) assignProperty(prop, parent.target, value);
+          }
+        });
+      };
+
+      // Root/property scopes this element opens.
       const openScopes = (): void => {
         if (classList.includes("h-entry") && !isVoid) {
           const entry: MutableEntry = { photo: [], category: [] };
-          entryStack.push(entry);
-          endActions.push(() => {
-            const finished = entryStack.pop();
-            if (finished) entries.push(commitEntry(finished, baseUrl));
+          openRoot({ kind: "entry", target: entry }, () => {
+            entries.push(commitEntry(entry, baseUrl));
           });
           return;
         }
 
-        if (classList.includes("h-card") && !isVoid) {
+        if (isRoot(classList) && !isVoid) {
           const card: MutableCard = {};
-          const entry = top(entryStack);
-          // A bare p-author h-card attaches as the current entry's author.
-          if (entry && entry.author === undefined) entry.author = card;
-          cardStack.push(card);
-          endActions.push(() => {
-            cardStack.pop();
-          });
+          const isCard = classList.includes("h-card");
+          // A bare or p-author h-card directly in an entry is its author. One
+          // with another property, such as a person tag, is not.
+          if (
+            isCard &&
+            parent?.kind === "entry" &&
+            (props.length === 0 || props.some(({ name }) => name === "author"))
+          ) {
+            (parent.target as MutableEntry).author ??= card;
+          }
+          openRoot({ kind: isCard ? "card" : "other", target: card });
           return;
         }
 
-        const prop = propertyClass(classList);
-        if (prop === null) return;
-        const target = top(cardStack) ?? top(entryStack);
-        if (target === undefined) return;
+        if (parent === undefined) return;
+        for (const prop of props) openProperty(prop, parent.target);
+      };
 
-        const frame: PropFrame = {
-          name: prop.name,
-          format: prop.format,
-          target,
-          buf: "",
-          html: "",
-        };
-
+      const openProperty = (
+        prop: Prop,
+        target: MutableEntry | MutableCard,
+      ): void => {
         // u-* and dt-* take their value from an attribute when present; that
         // value is committed immediately, so no text capture (or end tag) is
         // needed. Attribute values arrive raw, so they are decoded here — a
@@ -251,13 +300,13 @@ export async function parseHEntries(
             el.getAttribute("data") ??
             el.getAttribute("poster");
           if (attr !== null) {
-            assignProperty(frame, decodeEntities(attr));
+            assignProperty(prop, target, decodeEntities(attr));
             return;
           }
         } else if (prop.format === "dt") {
           const attr = el.getAttribute("datetime") ?? el.getAttribute("value");
           if (attr !== null) {
-            assignProperty(frame, decodeEntities(attr));
+            assignProperty(prop, target, decodeEntities(attr));
             return;
           }
         }
@@ -265,7 +314,7 @@ export async function parseHEntries(
         // Text-valued property: a void element has no text to capture.
         if (isVoid) return;
 
-        propStack.push(frame);
+        propStack.push({ ...prop, target, buf: "", html: "" });
         endActions.push(() => {
           const finished = propStack.pop();
           if (finished) commitFrame(finished);
@@ -280,13 +329,16 @@ export async function parseHEntries(
       }
     },
     text(chunk) {
-      const frame = top(propStack);
-      if (frame) frame.buf += chunk.text;
       if (chunk.text === "") return;
-      // Text chunks arrive as written (entities are NOT decoded), so they are
-      // appended to the HTML capture verbatim — already valid HTML text.
+      // Text belongs to every open property: a `p-category` hashtag inside
+      // `e-content` is part of both. Chunks arrive as written (entities are NOT
+      // decoded), so they are appended to the HTML capture verbatim — already
+      // valid HTML text.
       for (const open of propStack) {
-        if (open.format === "e" && open.html.length < MAX_CAPTURED_HTML) {
+        if (textless === 0 && open.buf.length < MAX_CAPTURED) {
+          open.buf += chunk.text;
+        }
+        if (open.format === "e" && open.html.length < MAX_CAPTURED) {
           open.html += chunk.text;
         }
       }
@@ -320,24 +372,27 @@ function commitFrame(frame: PropFrame): void {
     }
     return;
   }
-  assignProperty(frame, text);
+  assignProperty(frame, frame.target, text);
 }
 
 /** Write a resolved property value onto its target entry or card. */
-function assignProperty(frame: PropFrame, value: string): void {
+function assignProperty(
+  prop: Prop,
+  target: MutableEntry | MutableCard,
+  value: string,
+): void {
   if (value === "") return;
-  const target = frame.target;
   // Card target (author).
   if (isCard(target)) {
-    if (frame.name === "name" && target.name === undefined) target.name = value;
-    else if (frame.name === "url" && target.url === undefined)
+    if (prop.name === "name" && target.name === undefined) target.name = value;
+    else if (prop.name === "url" && target.url === undefined)
       target.url = value;
-    else if (frame.name === "photo" && target.photo === undefined)
+    else if (prop.name === "photo" && target.photo === undefined)
       target.photo = value;
     return;
   }
   // Entry target.
-  switch (frame.name) {
+  switch (prop.name) {
     case "url":
       target.url ??= value;
       break;
@@ -348,7 +403,7 @@ function assignProperty(frame: PropFrame, value: string): void {
       target.content ??= value;
       break;
     case "summary":
-      target.content ??= value;
+      target.summary ??= value;
       break;
     case "published":
       target.published ??= value;

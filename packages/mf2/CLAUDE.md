@@ -24,7 +24,10 @@ before persistence, and the FNV-1a/base36 stable-id hash.
   workerd global: the API is async, tests run under the Workers pool, and
   Node hosts rely on `@dwk/cf-shims`'s `installHTMLRewriter()`.
 - **Pragmatic, not a full mf2 engine.** Only the properties the consumers
-  need; no implied properties, no `value-class`.
+  need; no implied properties, no `value-class`. `microformats-suite.test.ts`
+  pins where that differs from the published test suite.
+- **A nested root has its own scope.** What is inside an `h-cite` must never
+  become the name, URL or author of the entry around it.
 - **Entities decode on interpreted values only.** `HTMLRewriter` hands back
   raw, undecoded text/attribute values, so URL/date/plain-text properties go
   through `decodeEntities` (predefined five + numeric refs — never the full
