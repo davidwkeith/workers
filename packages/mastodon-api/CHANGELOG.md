@@ -1,5 +1,51 @@
 # @dwk/mastodon-api
 
+## 1.0.0-beta.8
+
+### Minor Changes
+
+- de9a769: Bookmark, mute and block from a Mastodon app, with `allowWrites` on: `POST /api/v1/statuses/:id/bookmark`, `POST /api/v1/accounts/:id/mute` and `/block`, and their undos. `GET /api/v1/bookmarks`, `/mutes` and `/blocks` list them. Two presses at the same time act once.
+
+  A bookmark and a mute stay on the site and are sent to nobody. A mute can end by itself. A block ends the follows in both directions and sends a `Block` to the server of the account, as Mastodon does. The home timeline, the notifications and threads leave out blocked and muted accounts; before, posts that came before a block stayed there.
+
+  `Relationship.muting` and `muting_notifications` and `Status.bookmarked` now have their real values. New optional `MastodonBackend.setBlocking`, `setMuting` and `hiddenAccounts`. In `@dwk/activitypub`, an `Undo(Block)` now carries the id of the `Block`, and a `Block` or its `Undo` drops the queued one that it replaces.
+
+- 17ece4f: Let the owner edit the profile from a Mastodon app. With the new
+  `editableProfile` option of `@dwk/activitypub` (off by default),
+  `PATCH /api/v1/accounts/update_credentials` changes the display name, the bio
+  and the profile fields. The bio is Markdown, and is published as safe HTML. The
+  change is stored in the actor's Durable Object and wins over the configured
+  profile, part by part. The actor document, the client API and the `Update` to
+  followers all show it. It needs the owner's token with the `write` or
+  `write:accounts` scope.
+
+  In the client API, `source.note` is now text and not HTML, so the edit screen of
+  an app no longer shows tags. For authors of a `MastodonBackend`: `account()` can
+  return a `profile`, and `updateProfile` is a new optional member.
+
+- d42b8b6: Follow and unfollow accounts from a Mastodon app: `POST /api/v1/accounts/:id/follow` and `/unfollow`, part of the opt-in write surface (`allowWrites`). They need the owner's token with `write`, `write:follows` or Mastodon's older `follow` scope, and answer the new `Relationship`. Two presses at the same time send one activity, and a press that changes nothing sends none. New optional `MastodonBackend.setFollowing`.
+
+  In `@dwk/activitypub`, for every owner follow and unfollow: a new `Follow` or `Undo(Follow)` drops the queued ones for the same account, so a delayed `Follow` can no longer arrive after the `Undo`. An unfollow from an app names the `Follow` that was sent, and reaches the new address of an account that moved.
+
+- 5d6687d: Like and boost from a Mastodon app, with `allowWrites` on: `POST /api/v1/statuses/:id/favourite`, `/unfavourite`, `/reblog` and `/unreblog`, delivered to the author's server. Two presses at the same time act once, and a press that changes nothing sends nothing. A like goes to the author alone; a boost also goes to the followers and into the outbox until it is taken back. A post that is not public or unlisted cannot be boosted.
+
+  `Status.favourited` and `reblogged` show what the owner did, `GET /api/v1/favourites` lists the liked posts, and the owner's boosts are on the owner's profile. A boosted and a quoted status now have their counts too. New optional `MastodonBackend.setInteraction` and `interactedWith`, and `BackendEntry.viewer`.
+
+- 5d6687d: Post, reply and delete from a Mastodon app, with `allowWrites` on. `POST /api/v1/statuses` now obeys `visibility` and `in_reply_to_id`, resolves the mentions in the text and delivers to those accounts, links web addresses and mentions, and tags hashtags. It refuses with `422` what it cannot do (media, polls, quotes, scheduled posts), where it published the post without it before. The same post twice within 10 seconds, or with the same `Idempotency-Key` within one hour, is published one time. New `DELETE /api/v1/statuses/:id`.
+
+  `Status.visibility` and `Status.mentions` now have their real values. `MastodonBackend.publishStatus` can answer a `BackendRefusal`, and gets `visibility`, `inReplyToId` and `idempotencyKey`; `deleteStatus` is new and optional.
+
+  In `@dwk/activitypub`, `PostInput` has `visibility` and `mentions`. A post through `POST <actor>/publish` is now also delivered to each account in its `to` and `cc`, and one that is not addressed to the public is no longer served in the outbox collection. Nor is a post after its `Delete`. The number of posts (`statuses`, NodeInfo `localPosts`) now counts only posts, not follows and other activities in the outbox.
+
+### Patch Changes
+
+- 5165ab8: Correct answers that a comparison with the Mastodon API schema found:
+
+  - `Account` has `uri`, the actor IRI (Mastodon 4.2.0).
+  - The `url` of a boost is the boost's own address, or `null`. It was the internal row id.
+  - `GET /api/v1/instance` has `rules`.
+  - `GET /api/v2/instance` has `configuration.translation`, and `thumbnail.url` is never `null`.
+
 ## 1.0.0-beta.7
 
 ### Minor Changes
