@@ -319,6 +319,8 @@ export function htmlToMarkdown(html: string): string {
   let lines: string[] = [];
   const lists: { ordered: boolean; count: number }[] = [];
   let link: { href: string; start: number; text: string } | null = null;
+  /** Inside a script or a style, whose text is not part of the bio. */
+  let hidden = false;
 
   const endLine = (): void => {
     const content = line.replace(/[ \t]+/g, " ").trim();
@@ -334,12 +336,12 @@ export function htmlToMarkdown(html: string): string {
     lines = [];
   };
 
-  const source = html
-    .replace(/<!--[\s\S]*?-->/g, "")
-    .replace(/<(script|style)\b[\s\S]*?<\/\1\s*>/gi, "");
-  for (const [token] of source.matchAll(/<\/?[a-z][^>]*>|[^<]+|</gi)) {
+  // No part can cross the next `<`, so the scan is linear.
+  for (const [token] of html.matchAll(/<[/!]?[a-z-][^<>]*>|[^<]+|</gi)) {
+    if (token.startsWith("<!")) continue;
     const tag = /^<(\/?)([a-z][a-z0-9]*)/i.exec(token);
     if (!tag) {
+      if (hidden) continue;
       const text = decodeEntities(token).replace(/[ \t\r\n]+/g, " ");
       if (link) link.text += text;
       line += escapeMarkdown(text);
@@ -347,6 +349,10 @@ export function htmlToMarkdown(html: string): string {
     }
     const closing = tag[1] === "/";
     switch (tag[2]?.toLowerCase()) {
+      case "script":
+      case "style":
+        hidden = !closing;
+        break;
       case "br":
         endLine();
         break;

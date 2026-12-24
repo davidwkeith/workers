@@ -92,6 +92,9 @@ describe("markdownToHtml", () => {
     for (const unit of ["*a", "[", "[a](", "_*", "https://a.example/)", "\\"]) {
       markdownToHtml(unit.repeat(2_000 / unit.length));
     }
+    for (const unit of ["<!--", "<a ", "<p>", "&#", "<script>"]) {
+      htmlToMarkdown(unit.repeat(20_000));
+    }
     expect(Date.now() - started).toBeLessThan(2_000);
   });
 });
