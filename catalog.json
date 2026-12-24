@@ -343,7 +343,7 @@
       "id": "mastodon-api",
       "package": "@dwk/mastodon-api",
       "displayName": "Fediverse client login",
-      "description": "Log in with Mastodon-compatible apps (Pixelfed, Tusky) to browse this site's fediverse notifications and timeline.",
+      "description": "Log in with Mastodon-compatible apps (Ice Cubes, Tusky) to read this site's fediverse timeline and notifications, and to post when you turn writes on.",
       "group": "social",
       "binding": {
         "kind": "settingsActivated"
@@ -370,14 +370,22 @@
         {
           "path": "/api/v1/",
           "match": "prefix",
-          "methods": ["GET", "POST", "PUT", "PATCH", "DELETE"],
+          "methods": ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
           "handler": "createMastodonApi",
           "specificationURL": "https://docs.joinmastodon.org/api/"
         },
         {
+          "path": "/api/v1/media/files/",
+          "match": "prefix",
+          "methods": ["GET"],
+          "head": true,
+          "handler": "createMastodonApi",
+          "specificationURL": "https://docs.joinmastodon.org/methods/media/"
+        },
+        {
           "path": "/api/v2/",
           "match": "prefix",
-          "methods": ["GET", "POST"],
+          "methods": ["GET", "POST", "OPTIONS"],
           "handler": "createMastodonApi",
           "specificationURL": "https://docs.joinmastodon.org/api/"
         },
