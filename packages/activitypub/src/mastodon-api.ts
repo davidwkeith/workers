@@ -80,7 +80,7 @@ export interface ActivitypubMastodonApiOptions {
 }
 
 /** What the owner did with a post (`#clientViewer`). */
-interface ClientViewer {
+export interface ClientViewer {
   readonly liked: boolean;
   readonly boosted: boolean;
 }
@@ -217,6 +217,44 @@ function filterParams(
   };
 }
 
+/** The post that a reply answers. */
+export interface ReplyTarget {
+  readonly object: string;
+  /** Absent for the owner's own post. */
+  readonly author?: string;
+  /** The community that the post is in. */
+  readonly audience?: string;
+}
+
+/** A post as its own server describes it. The actor need not hold it. */
+export interface NamedPost extends ReplyTarget {
+  readonly author: string;
+  /** The author's handle, `user@host` in lower case, and profile page. */
+  readonly handle: string;
+  readonly page: string;
+  /** Whether it is public or unlisted, so that it can be boosted. */
+  readonly open: boolean;
+}
+
+/**
+ * The same actions for a post that is named by its address and not by a status
+ * id, for the remote-interaction page.
+ */
+export interface NamedPostBackend {
+  /** What the owner did with the post. */
+  viewer(object: string): Promise<ClientViewer>;
+  /** `false` when the post cannot be boosted. */
+  interact(
+    post: NamedPost,
+    kind: BackendInteraction,
+    active: boolean,
+  ): Promise<boolean>;
+  reply(
+    post: NamedPost,
+    input: BackendPublishInput,
+  ): Promise<BackendEntry | BackendRefusal>;
+}
+
 /**
  * Publish an owner's `Follow` or `Undo` of one, unless it would change nothing
  * ({@link INTERNAL_HEADERS.once}). `true` when it was published, `false` when
@@ -260,7 +298,7 @@ export async function publishOnce(
 export function buildMastodonBackend(options: {
   readonly config: ResolvedConfig;
   readonly actor: DurableObjectNamespace<ActivityPubObject>;
-}): MastodonBackend {
+}): MastodonBackend & { readonly named: NamedPostBackend } {
   const { config, actor } = options;
 
   const internalHeaders = (): Headers => {
@@ -344,7 +382,7 @@ export function buildMastodonBackend(options: {
   };
 
   /** The post that a reply answers, or `null` when it is not a held post. */
-  const replyTarget = async (id: string) => {
+  const replyTarget = async (id: string): Promise<ReplyTarget | null> => {
     const activity = (await entry(id))?.activity as ActivityObject | undefined;
     if (activity?.type !== "Create" && activity?.type !== "Update") return null;
     const object = objectId(activity.object);
@@ -368,9 +406,12 @@ export function buildMastodonBackend(options: {
    */
   const resolveMentions = async (
     named: readonly string[],
+    given: ReadonlyMap<string, Mention> = new Map(),
   ): Promise<ReadonlyMap<string, Mention>> => {
-    const found = new Map<string, Mention>();
-    const handles = named.filter((h) => !isOwnHandle(h)).slice(0, MAX_MENTIONS);
+    const found = new Map([...given].filter(([h]) => named.includes(h)));
+    const handles = named
+      .filter((h) => !isOwnHandle(h) && !found.has(h))
+      .slice(0, MAX_MENTIONS - found.size);
     if (handles.length === 0) return found;
     const url = new URL(`${config.iris.id}/__client/handles`);
     for (const handle of handles) url.searchParams.append("handle", handle);
@@ -406,6 +447,88 @@ export function buildMastodonBackend(options: {
     );
     if (!response.ok) return [];
     return ((await response.json()) as { items: BackendRelationship[] }).items;
+  };
+
+  /** Publish a post. `known` are handles that need no lookup. */
+  const publish = async (
+    input: BackendPublishInput,
+    parent?: ReplyTarget,
+    known?: ReadonlyMap<string, Mention>,
+  ): Promise<BackendEntry | BackendRefusal> => {
+    const { visibility = "public" } = input;
+    // Whether anyone who has the address can read the post.
+    const isOpen = visibility === "public" || visibility === "unlisted";
+    const mentions = await resolveMentions(
+      mentionedHandles(input.status),
+      known,
+    );
+    if (!isOpen) {
+      // Otherwise the owner would think that this account got the post.
+      const lost = mentionedHandles(input.status).find(
+        (handle) => !mentions.has(handle) && !isOwnHandle(handle),
+      );
+      if (lost) {
+        return {
+          refused: 422,
+          message: `Validation failed: @${lost} was not found`,
+        };
+      }
+    }
+    if (visibility === "direct" && mentions.size === 0) {
+      return {
+        refused: 422,
+        message: "Validation failed: Mention who gets this direct post",
+      };
+    }
+    const tags = hashtags(input.status);
+    const body: Record<string, unknown> = {
+      kind: "note",
+      content: textToHtml(input.status, mentions),
+      visibility,
+      mentions: [...mentions].map(([handle, { actor: iri }]) => ({
+        actor: iri,
+        name: `@${handle}`,
+      })),
+      tags: tags.slice(0, MAX_TAGS),
+      ...(parent ? { inReplyTo: parent.object } : {}),
+      // As in Mastodon, the author gets a reply that does not name them too.
+      ...(parent?.author && isOpen ? { cc: [parent.author] } : {}),
+      ...(parent?.audience && isOpen ? { audience: parent.audience } : {}),
+    };
+    // The content warning federates as the Note's `summary`, which AP peers
+    // treat as HTML on the wire — escape it like `content` so a `<`/`&` typed
+    // into a CW never becomes literal markup on a receiving instance.
+    if (input.spoilerText !== undefined) {
+      body.summary = escapeHtml(input.spoilerText);
+    }
+    if (input.sensitive !== undefined) body.sensitive = input.sensitive;
+    const url = new URL(`${config.iris.id}/__client/publish`);
+    // An app that sends no `Idempotency-Key` (Ice Cubes) can still send one
+    // post twice. The same post again within seconds is such a repeat.
+    url.searchParams.set(
+      "key",
+      input.idempotencyKey
+        ? `app:${input.idempotencyKey}`
+        : `post:${await sha256Hex(JSON.stringify(input))}`,
+    );
+    url.searchParams.set(
+      "key_ttl",
+      String(input.idempotencyKey ? 60 * 60_000 : 10_000),
+    );
+    const response = await stub().fetch(
+      new Request(url.toString(), {
+        method: "POST",
+        headers: publishHeaders(),
+        body: JSON.stringify(body),
+      }),
+    );
+    if (!response.ok) {
+      throw new Error(
+        `__client/publish failed (${response.status}): ${await response.text()}`,
+      );
+    }
+    const row = (await response.json()) as ClientEntryRow;
+    return toBackendEntry(row);
   };
 
   return {
@@ -553,9 +676,6 @@ export function buildMastodonBackend(options: {
     async publishStatus(
       input: BackendPublishInput,
     ): Promise<BackendEntry | BackendRefusal> {
-      const { visibility = "public" } = input;
-      // Whether anyone who has the address can read the post.
-      const isOpen = visibility === "public" || visibility === "unlisted";
       const parent = input.inReplyToId
         ? await replyTarget(input.inReplyToId)
         : undefined;
@@ -566,74 +686,7 @@ export function buildMastodonBackend(options: {
             "The post you are trying to reply to does not appear to exist.",
         };
       }
-      const mentions = await resolveMentions(mentionedHandles(input.status));
-      if (!isOpen) {
-        // Otherwise the owner would think that this account got the post.
-        const lost = mentionedHandles(input.status).find(
-          (handle) => !mentions.has(handle) && !isOwnHandle(handle),
-        );
-        if (lost) {
-          return {
-            refused: 422,
-            message: `Validation failed: @${lost} was not found`,
-          };
-        }
-      }
-      if (visibility === "direct" && mentions.size === 0) {
-        return {
-          refused: 422,
-          message: "Validation failed: Mention who gets this direct post",
-        };
-      }
-      const tags = hashtags(input.status);
-      const body: Record<string, unknown> = {
-        kind: "note",
-        content: textToHtml(input.status, mentions),
-        visibility,
-        mentions: [...mentions].map(([handle, { actor: iri }]) => ({
-          actor: iri,
-          name: `@${handle}`,
-        })),
-        tags: tags.slice(0, MAX_TAGS),
-        ...(parent ? { inReplyTo: parent.object } : {}),
-        // As in Mastodon, the author gets a reply that does not name them too.
-        ...(parent?.author && isOpen ? { cc: [parent.author] } : {}),
-        ...(parent?.audience && isOpen ? { audience: parent.audience } : {}),
-      };
-      // The content warning federates as the Note's `summary`, which AP peers
-      // treat as HTML on the wire — escape it like `content` so a `<`/`&` typed
-      // into a CW never becomes literal markup on a receiving instance.
-      if (input.spoilerText !== undefined) {
-        body.summary = escapeHtml(input.spoilerText);
-      }
-      if (input.sensitive !== undefined) body.sensitive = input.sensitive;
-      const url = new URL(`${config.iris.id}/__client/publish`);
-      // An app that sends no `Idempotency-Key` (Ice Cubes) can still send one
-      // post twice. The same post again within seconds is such a repeat.
-      url.searchParams.set(
-        "key",
-        input.idempotencyKey
-          ? `app:${input.idempotencyKey}`
-          : `post:${await sha256Hex(JSON.stringify(input))}`,
-      );
-      url.searchParams.set(
-        "key_ttl",
-        String(input.idempotencyKey ? 60 * 60_000 : 10_000),
-      );
-      const response = await stub().fetch(
-        new Request(url.toString(), {
-          method: "POST",
-          headers: publishHeaders(),
-          body: JSON.stringify(body),
-        }),
-      );
-      if (!response.ok) {
-        throw new Error(
-          `__client/publish failed (${response.status}): ${await response.text()}`,
-        );
-      }
-      const row = (await response.json()) as ClientEntryRow;
-      return toBackendEntry(row);
+      return publish(input, parent);
     },
 
     async deleteStatus(id: string): Promise<BackendEntry | null> {
@@ -652,6 +705,48 @@ export function buildMastodonBackend(options: {
         );
       }
       return toBackendEntry((await response.json()) as ClientEntryRow);
+    },
+
+    named: {
+      async viewer(object) {
+        const url = new URL(`${config.iris.id}/__client/interact`);
+        url.searchParams.set("object", object);
+        const response = await stub().fetch(
+          new Request(url.toString(), { headers: internalHeaders() }),
+        );
+        if (!response.ok) {
+          throw new Error(`__client/interact failed (${response.status})`);
+        }
+        return (await response.json()) as ClientViewer;
+      },
+
+      async interact(post, kind, active) {
+        const url = new URL(`${config.iris.id}/__client/interact`);
+        url.searchParams.set("object", post.object);
+        url.searchParams.set("author", post.author);
+        if (post.audience) url.searchParams.set("audience", post.audience);
+        if (post.open) url.searchParams.set("open", "1");
+        url.searchParams.set("kind", INTERACTIONS[kind]);
+        if (!active) url.searchParams.set("undo", "1");
+        const response = await stub().fetch(
+          new Request(url.toString(), {
+            method: "POST",
+            headers: publishHeaders(),
+          }),
+        );
+        await response.body?.cancel();
+        if (!response.ok && response.status !== 404) {
+          throw new Error(`__client/interact failed (${response.status})`);
+        }
+        return response.ok;
+      },
+
+      reply: (post, input) =>
+        publish(
+          input,
+          post,
+          new Map([[post.handle, { actor: post.author, url: post.page }]]),
+        ),
     },
 
     async setInteraction(

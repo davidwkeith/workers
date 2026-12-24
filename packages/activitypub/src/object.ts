@@ -3104,13 +3104,22 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
    * like or boost a held post, or take it back with `undo=1`. Nothing is sent
    * when that changes nothing. Answers the post, or for a new boost the boost.
    * `404` when the post is not held, or is not open enough to boost.
+   *
+   * `object=<post>&author=<actor>` in place of the first three names a post that
+   * need not be held (the remote-interaction page), with `audience` and `open=1`
+   * as its own server gives them. The answer is then `#clientViewer`'s; a `GET`
+   * reads only that.
    */
   async #clientInteract(request: Request): Promise<Response> {
+    const { searchParams } = new URL(request.url);
+    const named = searchParams.get("object");
+    if (request.method === "GET") {
+      return json(200, this.#clientViewer({ object: named }));
+    }
     if (request.headers.get(INTERNAL_HEADERS.publish) !== "1") {
       return text(403, "Publishing is not enabled");
     }
     const { iris } = this.#config!;
-    const { searchParams } = new URL(request.url);
     const kind = searchParams.get("kind");
     const visibility = searchParams.get("visibility") ?? "public";
     if (
@@ -3121,24 +3130,20 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     ) {
       return text(400, "bad interaction");
     }
-    // The row can be someone's boost: act on the boosted post.
-    const row = this.#findClientRow(new URL(request.url));
-    const iri =
-      row && objectId((JSON.parse(row.json) as ActivityObject).object);
-    const held = iri ? this.#resolveLocalObject(iri) : null;
-    const post = held && this.#clientRowBySeq(held.source, held.seq);
-    if (!iri || !held?.authorIri || !post) {
-      return json(404, { error: "not found" } as JsonValue);
-    }
-    const activity = JSON.parse(post.json) as Record<string, JsonValue>;
+    const post = named
+      ? {
+          iri: named,
+          author: searchParams.get("author") ?? "",
+          audience: searchParams.get("audience") ?? undefined,
+          open: searchParams.get("open") === "1",
+          row: null,
+        }
+      : this.#heldPost(new URL(request.url));
     const undo = searchParams.get("undo") === "1";
-    if (
-      kind === "Announce" &&
-      !undo &&
-      !addressees(activity).has(PUBLIC_AUDIENCE)
-    ) {
+    if (!post?.author || (kind === "Announce" && !undo && !post.open)) {
       return json(404, { error: "not found" } as JsonValue);
     }
+    const { iri } = post;
 
     // No `await` from here to the write, so that two presses act once.
     const known = this.#sql
@@ -3148,14 +3153,14 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         iri,
       )
       .toArray()[0];
-    let sent = known && (JSON.parse(known.activity) as typeof activity);
+    let sent =
+      known && (JSON.parse(known.activity) as Record<string, JsonValue>);
     if (undo && sent) {
       this.#undoInteraction(kind, iri, sent);
       sent = undefined;
     } else if (!undo && !sent) {
-      const author = held.authorIri === iris.id ? [] : [held.authorIri];
-      const { audience } = classifyActivity(activity as ActivityObject);
-      const group = audience ? [audience] : [];
+      const author = post.author === iris.id ? [] : [post.author];
+      const group = post.audience ? [post.audience] : [];
       sent =
         kind === "Like"
           ? {
@@ -3207,8 +3212,35 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       this.#deliverAddressed(sent);
     }
     await this.#armAlarm();
+    if (!post.row) return json(200, this.#clientViewer({ object: iri }));
     const boost = kind === "Announce" && sent && this.#outboxRow(sent.id);
-    return json(200, this.#renderClientRow(boost || post));
+    return json(200, this.#renderClientRow(boost || post.row));
+  }
+
+  /** The held post to like or boost. For someone's boost, the boosted post. */
+  #heldPost(url: URL): {
+    iri: string;
+    author: string;
+    audience?: string;
+    open: boolean;
+    row: ClientRow;
+  } | null {
+    const entry = this.#findClientRow(url);
+    const iri =
+      entry && objectId((JSON.parse(entry.json) as ActivityObject).object);
+    const held = iri ? this.#resolveLocalObject(iri) : null;
+    const row = held && this.#clientRowBySeq(held.source, held.seq);
+    if (!iri || !held?.authorIri || !row) return null;
+    const activity = JSON.parse(row.json) as ActivityObject;
+    return {
+      iri,
+      author: held.authorIri,
+      audience: classifyActivity(activity).audience,
+      open: addressees(activity as Record<string, JsonValue>).has(
+        PUBLIC_AUDIENCE,
+      ),
+      row,
+    };
   }
 
   /** Take back a like or a boost: forget it, and tell who got it. */
@@ -6740,7 +6772,7 @@ function addressingSources(
 }
 
 /** Everyone the visible addressing (`to`/`cc`) names, collections included. */
-function addressees(activity: Record<string, JsonValue>): Set<string> {
+export function addressees(activity: Record<string, JsonValue>): Set<string> {
   return new Set(
     addressingSources(activity).flatMap((source) => [
       ...audienceValues(source.to),

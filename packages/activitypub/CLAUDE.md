@@ -95,7 +95,9 @@ Also contributes a read-only `@dwk/mcp` tool (`createActivitypubMcpTools` →
 - **Remote interactions.** `createRemoteInteraction` (`remote-interaction.ts`) is
   the `/authorize_interaction` page that other fediverse sites open for the
   owner. `uri` is a stranger's choice: call `authenticateOwner` before any
-  fetch, never act on a `GET`, and keep the form token bound to one target. Keep
+  fetch, never act on a `GET`, and keep the form token bound to one target. For
+  a post, sign everything that decides who gets the action (`PostFacts`), and
+  never let a reply be wider than the post. Keep
   `Referrer-Policy: same-origin`: with `no-referrer`, browsers send
   `Origin: null` with the form and the page refuses it.
 - **Hosting `Group` actors (#376).** `actor.type: "Group"` hosts a FEP-1b12
