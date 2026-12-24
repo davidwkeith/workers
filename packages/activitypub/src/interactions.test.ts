@@ -75,7 +75,12 @@ async function publish(
   return (await res.json()) as { id: string; object: { id: string } };
 }
 
-/** Deliver an activity to the inbox as if its HTTP signature verified as `signer`. */
+const PUBLIC = "https://www.w3.org/ns/activitystreams#Public";
+
+/**
+ * Deliver an activity to the inbox as if its HTTP signature verified as `signer`.
+ * It is for the public when it names nobody.
+ */
 async function deliver(
   stub: DurableObjectStub,
   config: ResolvedConfig,
@@ -90,7 +95,7 @@ async function deliver(
         [INTERNAL_HEADERS.config]: JSON.stringify(forwardedConfig(config)),
         [INTERNAL_HEADERS.signedActor]: signer,
       },
-      body: JSON.stringify(activity),
+      body: JSON.stringify({ to: [PUBLIC], ...activity }),
     }),
   );
   expect(res.status).toBeLessThan(300);
@@ -331,6 +336,55 @@ describe("listInteractions", () => {
     expect(await listInteractions({ config, actor: testEnv.ACTOR })).toEqual(
       [],
     );
+  });
+
+  it("leaves out a reply that is not for the public", async () => {
+    const { config, handler, stub } = setup();
+    const post = await publish(handler, config, {
+      kind: "note",
+      content: "hi",
+    });
+    const me = config.iris.id;
+    const followers = `${ALICE}/followers`;
+    const reply = async (
+      name: string,
+      to: string[],
+      cc: string[],
+      type = "Create",
+    ) =>
+      deliver(stub, config, {
+        id: `https://remote.example/activities/${name}/${type}`,
+        type,
+        actor: ALICE,
+        to,
+        cc,
+        object: {
+          id: `https://remote.example/notes/${name}`,
+          type: "Note",
+          attributedTo: ALICE,
+          inReplyTo: post.object.id,
+          content: name,
+          to,
+          cc,
+        },
+      });
+    await reply("public", [PUBLIC], [followers, me]);
+    await reply("unlisted", [followers], [PUBLIC, me]);
+    await reply("followers-only", [followers], [me]);
+    await reply("direct", [me], []);
+    await reply("nobody", [], []);
+    await reply("later-direct", [PUBLIC], [me]);
+    await reply("later-direct", [me], [], "Update");
+
+    const items = await listInteractions({ config, actor: testEnv.ACTOR });
+    expect(items.map(({ content }) => content)).toEqual(["unlisted", "public"]);
+    // One that is left out does not count for the limit.
+    const two = await listInteractions({
+      config,
+      actor: testEnv.ACTOR,
+      limit: 2,
+    });
+    expect(two).toEqual(items);
   });
 
   it("shows a reply as its author last edited it", async () => {

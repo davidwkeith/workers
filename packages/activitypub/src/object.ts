@@ -4219,14 +4219,14 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       Number.isFinite(requested) && requested > 0
         ? Math.min(requested, 1000)
         : 500;
-    const rows = this.#sql
-      .exec<{
-        json: string;
-        received_at: number;
-        oid: string;
-        ourl: string | null;
-      }>(
-        `WITH own AS (
+    type InteractionRow = {
+      json: string;
+      received_at: number;
+      oid: string;
+      ourl: string | null;
+    };
+    const rows = this.#sql.exec<InteractionRow>(
+      `WITH own AS (
            SELECT o.id AS aid, json_extract(o.json, '$.object.id') AS oid,
                   json_extract(o.json, '$.object.url') AS ourl
              FROM outbox o
@@ -4253,12 +4253,9 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
           -- consumer publishes what this returns.
           WHERE (verify_state IS NULL OR verify_state = 'verified')
             AND removed_at IS NULL
-          ORDER BY seq DESC
-          LIMIT ?`,
-        limit,
-      )
-      .toArray();
-    const items = rows.flatMap((row): JsonValue[] => {
+          ORDER BY seq DESC`,
+    );
+    const toItem = (row: InteractionRow): JsonValue[] => {
       const activity = JSON.parse(row.json) as Record<string, JsonValue>;
       const id = typeof activity.id === "string" ? activity.id : undefined;
       const actor = actorIri(activity.actor);
@@ -4278,6 +4275,21 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       // An edited reply: overlay its author's latest `Update`.
       if (kind === "reply" && typeof object?.id === "string") {
         object = { ...object, ...this.#latestUpdate(object.id, actor) };
+      }
+      // The consumer publishes this list, and a reply can be for the owner only,
+      // from the start or since its last edit.
+      if (
+        kind === "reply" &&
+        (!isForEveryone(activity) ||
+          isForNamedReaders({
+            ...activity,
+            to: [],
+            cc: [],
+            audience: [],
+            object: object ?? {},
+          }))
+      ) {
+        return [];
       }
       const published =
         (kind === "reply" &&
@@ -4302,7 +4314,14 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         item.content = object.content;
       }
       return [item];
-    });
+    };
+    // The limit counts what is returned: a consumer takes a list that is
+    // shorter as the full one, and removes what is not in it.
+    const items: JsonValue[] = [];
+    for (const row of rows) {
+      items.push(...toItem(row));
+      if (items.length >= limit) break;
+    }
     return json(200, { items } as JsonValue);
   }
 
