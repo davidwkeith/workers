@@ -80,6 +80,10 @@ Also contributes a read-only `@dwk/mcp` tool (`createActivitypubMcpTools` →
   (`#queuedFollows`), never from the row: two can be queued for one actor. A rejection moves the row to
   `rejected_follow`; never keep it in `following` under another `state`, because
   the other readers of that table take a row to mean that the follow stands.
+- **Replaced follow activities.** Each queued row retries on its own, so a new
+  owner `Follow`/`Undo(Follow)` first drops the queued ones for that account
+  (`#dropQueued`). Re-check that a `pending_accept` row still exists after an
+  `await`, before you queue its delivery.
 - **Profile changes (#644).** The front door reports the profile to the DO's
   internal `__profile` route once per isolate; the DO compares it with the last
   one sent (`kv` `profileSource`) and sends one `Update` of the actor from the

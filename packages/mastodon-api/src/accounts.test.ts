@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 
-import type { MastodonBackend } from "./backend.js";
+import type { BackendRelationship, MastodonBackend } from "./backend.js";
 import type { MastodonApiConfig } from "./config.js";
 import { sha256Hex } from "./encoding.js";
 import { TRANSPARENT_PIXEL, encodeRemoteAccountId } from "./entities.js";
@@ -432,5 +432,129 @@ describe("GET /api/v1/accounts/relationships", () => {
     expect((await api(withBackend)(get(path))).status).toBe(401);
     const token = await obtainAccessToken("client_credentials");
     expect((await api(withBackend)(get(path, token))).status).toBe(422);
+  });
+});
+
+describe("POST /api/v1/accounts/:id/follow|unfollow", () => {
+  beforeEach(resetDb);
+
+  const alice = "https://remote.example/users/alice";
+  const aliceId = encodeRemoteAccountId(alice);
+  const none = {
+    following: false,
+    requested: false,
+    followedBy: false,
+    requestedBy: false,
+    blocking: false,
+  };
+
+  function setup(
+    answer: Partial<BackendRelationship> = {},
+    locked?: boolean,
+    config: Partial<MastodonApiConfig> = { allowWrites: true },
+  ) {
+    const calls: [string, boolean][] = [];
+    const send = api({
+      ...testConfig,
+      ...config,
+      backend: {
+        account: async () => ({
+          counts: { followers: 0, following: 0, statuses: 0 },
+        }),
+        timeline: async () => ({ entries: [] }),
+        notifications: async () => ({ entries: [] }),
+        entry: async () => null,
+        actorProfile: async (actor) =>
+          locked === undefined ? null : { actor, locked },
+        setFollowing: async (actor, following) => {
+          calls.push([actor, following]);
+          return { actor, ...none, ...answer };
+        },
+      },
+    });
+    const post = async (path: string, token?: string) => {
+      const response = await send(
+        new Request(`https://owner.example/api/v1/accounts/${path}`, {
+          method: "POST",
+          headers: token ? { authorization: `Bearer ${token}` } : {},
+        }),
+      );
+      return {
+        status: response.status,
+        body: (await response.json()) as Record<string, unknown>,
+      };
+    };
+    return { calls, post };
+  }
+
+  it("answers the new relationship", async () => {
+    const token = await obtainAccessToken();
+    const { calls, post } = setup({ following: true, followedBy: true });
+    // The options that Ice Cubes sends.
+    expect(
+      await post(`${aliceId}/follow?notify=false&reblogs=true`, token),
+    ).toMatchObject({
+      status: 200,
+      body: { id: aliceId, following: true, followed_by: true },
+    });
+
+    const after = setup();
+    expect(await after.post(`${aliceId}/unfollow`, token)).toMatchObject({
+      status: 200,
+      body: { id: aliceId, following: false, requested: false },
+    });
+    expect([...calls, ...after.calls]).toEqual([
+      [alice, true],
+      [alice, false],
+    ]);
+  });
+
+  it.each([
+    ["an account that approves its followers", true, false],
+    ["an account that is not known yet", undefined, false],
+    ["an account that approves everyone", false, true],
+  ])("shows a waiting follow of %s", async (_label, locked, following) => {
+    const { post } = setup({ requested: true }, locked);
+    expect(
+      (await post(`${aliceId}/follow`, await obtainAccessToken())).body,
+    ).toMatchObject({ following, requested: !following });
+  });
+
+  it("refuses to follow a blocked account or the owner", async () => {
+    const token = await obtainAccessToken();
+    const { calls, post } = setup({ blocking: true });
+    expect((await post(`${aliceId}/follow`, token)).status).toBe(403);
+    expect((await post(`${aliceId}/unfollow`, token)).status).toBe(200);
+    expect(calls).toHaveLength(2);
+    expect((await post("1/follow", token)).status).toBe(403);
+    expect(calls).toHaveLength(2);
+  });
+
+  it("404s an id that names no account that can be followed", async () => {
+    const token = await obtainAccessToken();
+    const { post } = setup();
+    expect((await post("nonsense/follow", token)).status).toBe(404);
+    expect((await post(`${aliceId}/follow`, token)).status).toBe(404);
+  });
+
+  it("needs writes to be on, and the owner's token with a write scope", async () => {
+    const token = await obtainAccessToken();
+    const off = setup({}, undefined, {});
+    expect((await off.post(`${aliceId}/follow`, token)).status).toBe(404);
+
+    const { calls, post } = setup({ following: true });
+    const status = async (token?: string) =>
+      (await post(`${aliceId}/follow`, token)).status;
+    expect(await status()).toBe(401);
+    expect(await status(await obtainAccessToken("client_credentials"))).toBe(
+      422,
+    );
+    const scoped = (scopes: string) =>
+      obtainAccessToken("authorization_code", scopes);
+    expect(await status(await scoped("read write:statuses"))).toBe(403);
+    expect([...off.calls, ...calls]).toEqual([]);
+    for (const scopes of ["write", "write:follows", "read follow"]) {
+      expect(await status(await scoped(scopes)), scopes).toBe(200);
+    }
   });
 });

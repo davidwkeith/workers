@@ -70,9 +70,16 @@ export function tokenHasScope(
   granted: string,
   required: `${"read" | "write"}${"" | `:${string}`}`,
 ): boolean {
-  const [requiredTop] = required.split(":");
+  const [requiredTop, resource] = required.split(":");
   return granted
     .split(/\s+/)
     .filter(Boolean)
-    .some((scope) => scope === required || scope === requiredTop);
+    .some(
+      (scope) =>
+        scope === required ||
+        scope === requiredTop ||
+        // Mastodon's older scope for relationships, read and write.
+        (scope === "follow" &&
+          ["follows", "blocks", "mutes"].includes(resource ?? "")),
+    );
 }

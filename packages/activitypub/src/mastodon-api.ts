@@ -193,6 +193,38 @@ function filterParams(
 }
 
 /**
+ * Publish an owner's `Follow` or `Undo` of one, unless it would change nothing
+ * ({@link INTERNAL_HEADERS.once}). `true` when it was published, `false` when
+ * there was nothing to do; throws when it failed. The caller has already made
+ * sure that the owner asked for it.
+ */
+export async function publishOnce(
+  config: ResolvedConfig,
+  actor: DurableObjectNamespace<ActivityPubObject>,
+  activity: Readonly<Record<string, unknown>>,
+): Promise<boolean> {
+  const response = await actor.get(actor.idFromName(config.iris.id)).fetch(
+    new Request(config.iris.outbox, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        [INTERNAL_HEADERS.config]: JSON.stringify(forwardedConfig(config)),
+        [INTERNAL_HEADERS.publish]: "1",
+        [INTERNAL_HEADERS.once]: "1",
+      },
+      body: JSON.stringify(activity),
+    }),
+  );
+  if (!response.ok) {
+    throw new Error(
+      `publishOnce failed (${response.status}): ${await response.text()}`,
+    );
+  }
+  await response.body?.cancel();
+  return response.status === 201;
+}
+
+/**
  * Build the {@link MastodonBackend} implementation over this package's
  * internal DO seam. Exported (but not re-exported from `index.ts`, which
  * keeps only {@link createActivitypubMastodonApi} as the public surface) so
@@ -257,6 +289,18 @@ export function buildMastodonBackend(options: {
     }
     return { entries };
   }
+
+  const relationships = async (
+    actors: readonly string[],
+  ): Promise<readonly BackendRelationship[]> => {
+    const url = new URL(`${config.iris.id}/__client/relationships`);
+    for (const actorIri of actors) url.searchParams.append("actor", actorIri);
+    const response = await stub().fetch(
+      new Request(url.toString(), { headers: internalHeaders() }),
+    );
+    if (!response.ok) return [];
+    return ((await response.json()) as { items: BackendRelationship[] }).items;
+  };
 
   return {
     async account(): Promise<BackendAccount> {
@@ -400,17 +444,21 @@ export function buildMastodonBackend(options: {
       return { ...known, accounts: found };
     },
 
-    async relationships(
-      actors: readonly string[],
-    ): Promise<readonly BackendRelationship[]> {
-      const url = new URL(`${config.iris.id}/__client/relationships`);
-      for (const actorIri of actors) url.searchParams.append("actor", actorIri);
-      const response = await stub().fetch(
-        new Request(url.toString(), { headers: internalHeaders() }),
+    relationships,
+
+    async setFollowing(
+      actorIri: string,
+      following: boolean,
+    ): Promise<BackendRelationship> {
+      const follow = { type: "Follow", object: actorIri };
+      await publishOnce(
+        config,
+        actor,
+        following ? follow : { type: "Undo", object: follow },
       );
-      if (!response.ok) return [];
-      return ((await response.json()) as { items: BackendRelationship[] })
-        .items;
+      const [state] = await relationships([actorIri]);
+      if (!state) throw new Error("setFollowing: no relationship to answer");
+      return state;
     },
 
     async publishStatus(input: BackendPublishInput): Promise<BackendEntry> {

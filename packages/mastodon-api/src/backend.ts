@@ -225,6 +225,15 @@ export interface MastodonBackend {
     actors: readonly string[],
   ): Promise<readonly BackendRelationship[]>;
   /**
+   * Follow or unfollow an account, and answer the new relationship. When there
+   * is nothing to change (a second press, a blocked account), nothing is sent.
+   * Optional and `allowWrites`-gated like `publishStatus`.
+   */
+  setFollowing?(
+    actor: string,
+    following: boolean,
+  ): Promise<BackendRelationship>;
+  /**
    * Known accounts and held posts that match. The route calls this for the
    * owner alone. Optional: without it the search routes answer `404`.
    */

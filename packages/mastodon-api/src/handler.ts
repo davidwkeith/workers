@@ -10,6 +10,7 @@ import {
   handleAccountStatuses,
   handleGetAccount,
   handleRelationships,
+  handleSetFollowing,
   handleVerifyAccountCredentials,
 } from "./accounts.js";
 import { handleCreateApp, handleVerifyAppCredentials } from "./apps.js";
@@ -97,6 +98,16 @@ const DYNAMIC_ROUTES: readonly [string, RegExp, DynamicRouteHandler][] = [
     "GET",
     /^\/api\/v1\/accounts\/([^/]+)\/(?:followers|following|featured_tags)$/,
     (ctx, id) => handleAccountCompanionStub(ctx, id),
+  ],
+  [
+    "POST",
+    /^\/api\/v1\/accounts\/([^/]+)\/follow$/,
+    (ctx, id) => handleSetFollowing(ctx, id, true),
+  ],
+  [
+    "POST",
+    /^\/api\/v1\/accounts\/([^/]+)\/unfollow$/,
+    (ctx, id) => handleSetFollowing(ctx, id, false),
   ],
   [
     "POST",

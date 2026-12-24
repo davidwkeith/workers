@@ -5,9 +5,9 @@
  * Mastodon-API clients (Pixelfed's app, Tusky, Elk) log in via the
  * Mastodon-shaped app OAuth flow — built on `@dwk/oauth`'s building blocks,
  * with opaque SHA-256-hashed bearer tokens in D1 as the repo's documented,
- * mitigated exception to the DPoP-everywhere rule — and browse a **read-only**
- * surface. Publishing stays with micropub/MCP; this package adds no write
- * path. The Durable-Object-backed data arrives through the injected
+ * mitigated exception to the DPoP-everywhere rule — and browse. The surface is
+ * **read-only** unless the deployment sets `allowWrites`, which lets the owner
+ * post, follow and unfollow. The Durable-Object-backed data arrives through the injected
  * {@link MastodonBackend} seam, which `@dwk/activitypub`'s
  * `createActivitypubMastodonApi` adapter implements (the webdav/solid-pod
  * precedent); the protocol core here has no DO knowledge and tests against

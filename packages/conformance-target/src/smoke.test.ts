@@ -389,6 +389,58 @@ describe("@dwk/mastodon-api", () => {
     expect(body.title).toBe("Conformance Target");
   });
 
+  it("shows the scopes on the consent form and approves only those", async () => {
+    const redirectUri = "https://app.example/callback";
+    const app = (await (
+      await call("/api/v1/apps", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          client_name: "Test app",
+          redirect_uris: redirectUri,
+          scopes: "read write",
+        }),
+      })
+    ).json()) as { client_id: string };
+    // The app can leave `scope` out: it then gets the scopes it registered.
+    const form = await call(
+      `/oauth/authorize?${new URLSearchParams({
+        client_id: app.client_id,
+        redirect_uri: redirectUri,
+        response_type: "code",
+      })}`,
+    );
+    const html = await form.text();
+    expect(html).toContain("Requested scopes: read write");
+    expect(html).toContain('name="scope" value="read write"');
+
+    const consent = await call("/mastodon-consent", {
+      method: "POST",
+      redirect: "manual",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        client_id: app.client_id,
+        redirect_uri: redirectUri,
+        response_type: "code",
+        scope: "read",
+        password: "conformance-test-password",
+      }).toString(),
+    });
+    const back = new URL(consent.headers.get("location") ?? "");
+    const wider = new URL(back);
+    wider.searchParams.set("scope", "read write");
+    const refused = await call(wider.pathname + wider.search, {
+      redirect: "manual",
+    });
+    expect(refused.status).toBe(200);
+    expect(await refused.text()).toContain("Requested scopes: read write");
+
+    const approved = await call(back.pathname + back.search, {
+      redirect: "manual",
+    });
+    expect(approved.headers.get("location")).toContain(`${redirectUri}?code=`);
+  });
+
   it("rejects an authorization request for an unknown client", async () => {
     const params = new URLSearchParams({
       client_id: "https://app.example/",
