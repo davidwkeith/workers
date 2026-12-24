@@ -648,6 +648,12 @@ when the home server's WebFinger answer has no template.
   or blocked, or whose old address is blocked. The Durable Object makes the same
   check together with the insert, so two submits at the same time send one
   `Follow`.
+- **Waiting for the answer.** While a follow is requested, a script on the page
+  asks for its state (`?check=<account id>`, owner only like the rest) and shows
+  the answer when it comes. The state is read from this site, never from the
+  other server. The time between two questions grows, and a hidden page does not
+  ask. This is the only page here with a script; its CSP allows that one script
+  by nonce. Without scripts, the page says to reload it.
 - **Not covered yet:** reply, `Like` and `Announce`. A post gets a page that
   says so. They need more than this page: an owner's `Like` or `Announce` goes
   to the followers and a named `audience`, not to the author of the post. The

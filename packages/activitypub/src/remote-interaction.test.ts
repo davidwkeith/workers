@@ -205,6 +205,160 @@ describe("following an account from another site", () => {
     expect(after.html).not.toContain("<form");
   });
 
+  it("lets the page that waits see the answer, without the other server", async () => {
+    const page = makePage();
+    const check = async () => {
+      const response = await page.handler(
+        new Request(
+          `${PAGE}?uri=${encodeURIComponent(WEB)}&check=${encodeURIComponent(BOB)}`,
+        ),
+      );
+      expect(response.headers.get("cache-control")).toBe("no-store");
+      return response.json();
+    };
+    await page.post(await page.form());
+    const { html, response } = await page.get(WEB);
+    expect(html).toContain(`data-account="${BOB}"`);
+    const nonce = /<script type="module" nonce="([^"]+)">/.exec(html)?.[1];
+    expect(nonce).toBeTruthy();
+    expect(response.headers.get("content-security-policy")).toContain(
+      `script-src 'nonce-${nonce}'; connect-src 'self'`,
+    );
+
+    requests = [];
+    expect(await check()).toEqual({ following: false, requested: true });
+    await page.sql((db) =>
+      db.exec(`UPDATE following SET state = 'accepted' WHERE actor = ?`, BOB),
+    );
+    expect(await check()).toEqual({ following: true, requested: false });
+    await page.sql((db) =>
+      db.exec(`DELETE FROM following WHERE actor = ?`, BOB),
+    );
+    expect(await check()).toEqual({ following: false, requested: false });
+    expect(requests).toEqual([]);
+  });
+
+  describe("the script of the page that waits", () => {
+    const waiting = { following: false, requested: true };
+
+    /** Run it on a stand-in for the page, with these answers to its checks. */
+    const run = async (
+      replies: (object | "offline" | "error" | "sign-in page")[],
+      hidden = false,
+    ) => {
+      const page = makePage();
+      await page.post(await page.form());
+      const { html } = await page.get(WEB);
+      const start = html.indexOf(">", html.indexOf("<script")) + 1;
+      const script = html.slice(start, html.indexOf("</script>"));
+      const heading = { textContent: "Follow request sent" };
+      const answer = {
+        textContent: "It now waits",
+        dataset: { account: BOB, host: "friend.example" },
+      };
+      const document = {
+        title: "Follow request sent",
+        hidden,
+        getElementById: () => answer,
+        querySelector: () => heading,
+        addEventListener: vi.fn((_type: string, shown: () => void) => {
+          expect(asked).toEqual([]);
+          document.hidden = false;
+          shown();
+        }),
+      };
+      const waits: number[] = [];
+      const asked: string[] = [];
+      await (new Function(
+        "document",
+        "location",
+        "setTimeout",
+        "fetch",
+        `return (async () => {${script}})();`,
+      )(
+        document,
+        { href: `${PAGE}?uri=${encodeURIComponent(WEB)}` },
+        (done: () => void, ms: number) => {
+          waits.push(ms);
+          // Not in `fetch`: the script goes on after an error there.
+          if (waits.length > 10) throw new Error("the script does not end");
+          done();
+        },
+        async (url: URL) => {
+          asked.push(url.href);
+          const reply = replies.shift() ?? "offline";
+          if (reply === "offline") throw new TypeError("offline");
+          if (reply === "error") return new Response("", { status: 500 });
+          if (reply === "sign-in page") return new Response("<!doctype html>");
+          return Response.json(reply);
+        },
+      ) as Promise<void>);
+      expect(replies).toEqual([]);
+      return { document, heading, answer, waits, asked };
+    };
+
+    it("shows that the follow was accepted", async () => {
+      const { document, heading, answer, waits, asked } = await run([
+        waiting,
+        waiting,
+        { following: true, requested: false },
+      ]);
+      expect(document.title).toBe("You follow this account");
+      expect(heading.textContent).toBe(document.title);
+      expect(answer.textContent).toBe("friend.example accepted your follow.");
+      expect(waits).toEqual([1000, 1500, 2250]);
+      expect(new URL(asked[0]!).searchParams.get("check")).toBe(BOB);
+      expect(new URL(asked[0]!).searchParams.get("uri")).toBe(WEB);
+    });
+
+    it("shows that the follow is gone, and does not claim why", async () => {
+      const { document, heading, answer } = await run([
+        { following: false, requested: false },
+      ]);
+      expect(document.title).toBe("The follow no longer waits");
+      expect(heading.textContent).toBe(document.title);
+      expect(answer.textContent).toContain("may have refused it");
+    });
+
+    it("goes on after a check that failed", async () => {
+      const { document } = await run([
+        "offline",
+        "error",
+        "sign-in page",
+        { following: true, requested: false },
+      ]);
+      expect(document.title).toBe("You follow this account");
+    });
+
+    it("does not ask while the page is hidden", async () => {
+      const { document } = await run(
+        [{ following: true, requested: false }],
+        true,
+      );
+      expect(document.addEventListener).toHaveBeenCalledOnce();
+      expect(document.title).toBe("You follow this account");
+    });
+  });
+
+  it("runs no script on a page that waits for nothing", async () => {
+    const { html, response } = await makePage().get(WEB);
+    expect(html).not.toContain("<script");
+    expect(response.headers.get("content-security-policy")).not.toContain(
+      "script-src",
+    );
+  });
+
+  it("tells only the owner the state of a follow", async () => {
+    const page = makePage({
+      authenticateOwner: async () => new Response("sign in", { status: 401 }),
+    });
+    const response = await page.handler(
+      new Request(`${PAGE}?check=${encodeURIComponent(BOB)}`),
+    );
+    expect(response.status).toBe(401);
+    expect(await response.text()).toBe("sign in");
+  });
+
   it("sends one Follow when the form is sent twice", async () => {
     const page = makePage();
     const form = await page.form();
