@@ -410,6 +410,15 @@ export function objectId(value: JsonValue | undefined): string | undefined {
   return undefined;
 }
 
+/** Whether two addresses are on one origin, so that one can vouch for the other. */
+export function sameOrigin(a: string, b: string): boolean {
+  return (
+    URL.canParse(a) &&
+    URL.canParse(b) &&
+    new URL(a).origin === new URL(b).origin
+  );
+}
+
 /** The Misskey quote relation FEP-e232 object links use to mark a quote. */
 export const MISSKEY_QUOTE_REL = "https://misskey-hub.net/ns#_misskey_quote";
 

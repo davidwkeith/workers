@@ -27,6 +27,7 @@ import {
   handleNotifications,
 } from "./notifications.js";
 import { handleAuthorize, handleRevoke, handleToken } from "./oauth-flow.js";
+import { handleAccountSearch, handleSearch } from "./search.js";
 import { handleGetStatus, handleGetStatusContext } from "./statuses.js";
 import { handleCreateStatus } from "./statuses-write.js";
 import { stubRouteEntries } from "./stubs.js";
@@ -51,6 +52,8 @@ const ROUTES: ReadonlyMap<string, RouteHandler> = new Map<string, RouteHandler>(
     // An exact route, so `relationships` is never misread as an account id by
     // the dynamic `accounts/:id` pattern (a 404 in the 2026-07-23 QA run).
     ["GET /api/v1/accounts/relationships", handleRelationships],
+    ["GET /api/v1/accounts/search", handleAccountSearch],
+    ["GET /api/v2/search", handleSearch],
     ["GET /api/v1/instance", handleInstanceV1],
     ["GET /api/v2/instance", handleInstanceV2],
     ["GET /api/v1/markers", handleGetMarkers],

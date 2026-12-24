@@ -23,11 +23,14 @@ import {
   type BackendPageQuery,
   type BackendPublishInput,
   type BackendRelationship,
+  type BackendSearchQuery,
+  type BackendSearchResults,
   type BackendStatusFilter,
   type MastodonApiConfig,
   type MastodonApiEnv,
   type MastodonBackend,
 } from "@dwk/mastodon-api";
+import { parseHandle } from "@dwk/webfinger";
 
 import { objectType, type JsonValue } from "./as2.js";
 import {
@@ -37,6 +40,7 @@ import {
 } from "./config.js";
 import { forwardedConfig } from "./handler.js";
 import type { ActivityPubObject } from "./object.js";
+import { isActorDocument, resolveObject } from "./remote-object.js";
 
 /** Options for {@link createActivitypubMastodonApi}. */
 export interface ActivitypubMastodonApiOptions {
@@ -371,6 +375,73 @@ export function buildMastodonBackend(options: {
       );
       if (!response.ok) return null;
       return (await response.json()) as BackendActorProfile;
+    },
+
+    async search(query: BackendSearchQuery): Promise<BackendSearchResults> {
+      const { q, accounts, statuses } = query;
+      const run = async (
+        text: string,
+        lists: Pick<BackendSearchQuery, "accounts" | "statuses">,
+        found?: string,
+      ) => {
+        const url = new URL(`${config.iris.id}/__client/search`);
+        url.searchParams.set("q", text);
+        for (const [kind, page] of Object.entries(lists)) {
+          if (!page) continue;
+          url.searchParams.set(`${kind}_limit`, String(page.limit));
+          url.searchParams.set(`${kind}_offset`, String(page.offset));
+        }
+        if (lists.accounts?.following) url.searchParams.set("following", "1");
+        if (lists.statuses?.author) {
+          url.searchParams.set("author", lists.statuses.author);
+        }
+        if (found) url.searchParams.set("found", found);
+        const response = await stub().fetch(
+          new Request(url.toString(), { headers: internalHeaders() }),
+        );
+        if (!response.ok) {
+          throw new Error(`__client/search failed (${response.status})`);
+        }
+        const body = (await response.json()) as {
+          exact: boolean;
+          accounts: BackendActorProfile[];
+          statuses: ClientEntryRow[];
+        };
+        return { ...body, statuses: body.statuses.map(toBackendEntry) };
+      };
+
+      const known = await run(q, { accounts, statuses });
+      const isAddress = /^https:\/\//i.test(q);
+      if (
+        !accounts?.resolve ||
+        accounts.following ||
+        known.exact ||
+        (isAddress
+          ? known.statuses.length > 0
+          : // A half-typed handle has no dot in its host yet.
+            !parseHandle(q)?.host.includes("."))
+      ) {
+        return known;
+      }
+      const doc = await resolveObject(q, config);
+      if (!doc || doc === "self") return known;
+      if (!isActorDocument(doc)) {
+        // The web address of a post. Show it when it is held under its id.
+        const post = statuses && (await run(doc.id, { statuses }));
+        return post ? { ...known, statuses: post.statuses } : known;
+      }
+      const headers = internalHeaders();
+      headers.set("content-type", "application/json");
+      const kept = await stub().fetch(
+        new Request(`${config.iris.id}/__client/actor`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify(doc),
+        }),
+      );
+      if (!kept.ok) return known;
+      const { accounts: found } = await run(q, { accounts }, doc.id);
+      return { ...known, accounts: found };
     },
 
     relationships,
