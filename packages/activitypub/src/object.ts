@@ -1046,6 +1046,12 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       }
       return this.#clientInteract(request);
     }
+    if (path === `${pathOf(iris.id)}/__client/own_post`) {
+      if (request.headers.get(INTERNAL_HEADERS.internal) !== "1") {
+        return text(404, "not found");
+      }
+      return this.#clientOwnPost(request);
+    }
     if (path === `${pathOf(iris.id)}/__client/mute`) {
       if (request.headers.get(INTERNAL_HEADERS.internal) !== "1") {
         return text(404, "not found");
@@ -3566,6 +3572,47 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     if (!post.row) return json(200, this.#clientViewer({ object: iri }));
     const boost = kind === "Announce" && sent && this.#outboxRow(sent.id);
     return json(200, this.#renderClientRow(boost || post.row));
+  }
+
+  /**
+   * `__client/own_post?object=<iri>` — the owner's own post at an id or a web
+   * address: the object as it is now, whatever its type, or `null`. The
+   * remote-interaction page asks, which cannot fetch its own hostname. An object
+   * that was published without addressing gets that of its activity.
+   */
+  #clientOwnPost(request: Request): Response {
+    const address = new URL(request.url).searchParams.get("object");
+    const versions = this.#sql
+      .exec<{ json: string }>(
+        `SELECT json FROM outbox
+           WHERE json_extract(json, '$.type') IN ('Create', 'Update')
+             AND json_extract(json, '$.object.id') = (
+               SELECT json_extract(json, '$.object.id') FROM outbox
+                 WHERE json_extract(json, '$.type') IN ('Create', 'Update')
+                   AND ?1 IN (json_extract(json, '$.object.id'),
+                              json_extract(json, '$.object.url'))
+                 ORDER BY json_extract(json, '$.object.id') = ?1 DESC, seq DESC
+                 LIMIT 1)
+           ORDER BY seq DESC`,
+        address,
+      )
+      .toArray()
+      .map(({ json }) => JSON.parse(json) as Record<string, JsonValue>);
+    const post = versions[0]?.object as Record<string, JsonValue> | undefined;
+    if (!post || this.#ownPostDeleted(post.id as string)) {
+      return json(200, null);
+    }
+    // An edit can leave out the author, and the addressing: then an earlier
+    // version has it.
+    const addressed = [post, ...versions].find(
+      ({ to, cc }) => (to ?? cc) !== undefined,
+    );
+    return json(200, {
+      ...post,
+      attributedTo: this.#config!.iris.id,
+      ...(addressed?.to === undefined ? {} : { to: addressed.to }),
+      ...(addressed?.cc === undefined ? {} : { cc: addressed.cc }),
+    });
   }
 
   /** The held post to like or boost. For someone's boost, the boosted post. */

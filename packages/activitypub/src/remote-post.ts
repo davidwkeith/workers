@@ -38,17 +38,32 @@ export interface PostDocument {
   readonly author: string;
   /** The community that the post is in. */
   readonly audience?: string;
-  /** `"direct"` for every post that is not for the public. */
-  readonly widest: "public" | "unlisted" | "direct";
+  /**
+   * `"private"` only for the owner's own post for the followers. Any other post
+   * that is not for the public is `"direct"`.
+   */
+  readonly widest: "public" | "unlisted" | "private" | "direct";
   /** The content warning, or `undefined` when it has none. */
   readonly warning?: string;
   /** The start of the text, one entry for each line. */
   readonly lines: readonly string[];
   readonly isPoll: boolean;
+  /** The accounts that it mentions: `@user@host`, and their ids. */
+  readonly mentions: readonly {
+    readonly handle: string;
+    readonly id: string;
+  }[];
 }
 
-/** The post in `doc`, or `null` when it is something else. */
-export function toPost(doc: ObjectDocument): PostDocument | null {
+/**
+ * The post in `doc`, or `null` when it is something else. `followers` is the
+ * owner's own collection, for a post of the owner: never for another one, which
+ * could name that collection without being for it.
+ */
+export function toPost(
+  doc: ObjectDocument,
+  followers?: string,
+): PostDocument | null {
   const types = Array.isArray(doc.type) ? doc.type : [doc.type];
   if (!types.some((type) => POST_TYPES.has(type))) return null;
   const authors = Array.isArray(doc.attributedTo)
@@ -66,6 +81,7 @@ export function toPost(doc: ObjectDocument): PostDocument | null {
     audience: fullIris(doc.audience),
   } as Record<string, JsonValue>;
   const to = addressees({ to: record.to ?? null });
+  const everyone = addressees(record);
   const { audience } = classifyActivity({ type: "Create", object: record });
   // On an `Article`, say, `summary` is only a summary when it is not marked.
   const isWarning =
@@ -80,9 +96,11 @@ export function toPost(doc: ObjectDocument): PostDocument | null {
     ...(audience ? { audience } : {}),
     widest: to.has(PUBLIC_AUDIENCE)
       ? "public"
-      : addressees(record).has(PUBLIC_AUDIENCE)
+      : everyone.has(PUBLIC_AUDIENCE)
         ? "unlisted"
-        : "direct",
+        : followers !== undefined && everyone.has(followers)
+          ? "private"
+          : "direct",
     ...(warning ? { warning } : {}),
     lines: htmlToLines(
       [doc.name, doc.content]
@@ -90,6 +108,17 @@ export function toPost(doc: ObjectDocument): PostDocument | null {
         .join("<br>"),
     ),
     isPoll: types.includes("Question"),
+    mentions: (Array.isArray(doc.tag) ? doc.tag : [doc.tag]).flatMap(
+      (tag: unknown) => {
+        const { type, name, href } = (tag ?? {}) as Record<string, unknown>;
+        return type === "Mention" &&
+          typeof name === "string" &&
+          /^@[^\s@]+@[^\s@]+$/.test(name) &&
+          typeof href === "string"
+          ? [{ handle: name, id: href }]
+          : [];
+      },
+    ),
   };
 }
 

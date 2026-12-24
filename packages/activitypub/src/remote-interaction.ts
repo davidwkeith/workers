@@ -137,7 +137,7 @@ type Target =
     }
   /** Something that is neither: a list, say. */
   | { readonly kind: "object"; readonly id: string }
-  /** An address on this site. */
+  /** An address on this site that is not a post of the owner. */
   | { readonly kind: "self" }
   | { readonly kind: "unreachable" };
 
@@ -186,11 +186,34 @@ export function createRemoteInteraction(
     }
   };
 
-  /** The forms for a post. `draft` is a reply that was refused. */
+  /**
+   * The owner's own post at `uri`, which another site shows too. A Worker cannot
+   * fetch its own hostname, so it is read from the Durable Object.
+   */
+  const ownTarget = async (uri: string): Promise<Target> => {
+    const doc = (await backend.named.own(uri)) as ObjectDocument | null;
+    const post = doc && toPost(doc, config.iris.followers);
+    if (!post || post.author !== me) return { kind: "self" };
+    return {
+      kind: "post",
+      post,
+      author: {
+        id: me,
+        name: config.actor.name ?? myHandle,
+        handle: myHandle,
+        page: me,
+        approvesFollowers: false,
+        alsoKnownAs: [],
+      },
+      page: webPage(doc),
+    };
+  };
+
+  /** The forms for a post. `draft` is `text` or a reply that was refused. */
   const postForms = async (
     facts: PostFacts,
     viewer: ClientViewer,
-    draft?: { readonly text: string; readonly visibility: string },
+    draft: { readonly text: string; readonly visibility?: string },
   ): Promise<string> => {
     const subject = JSON.stringify(facts);
     const signed = `<input type="hidden" name="post" value="${escapeHtml(subject)}">
@@ -206,7 +229,7 @@ export function createRemoteInteraction(
     const audiences = replyAudiences(facts)
       .map(
         ([value, label]) =>
-          `<option value="${value}"${value === draft?.visibility ? " selected" : ""}>${label}</option>`,
+          `<option value="${value}"${value === draft.visibility ? " selected" : ""}>${label}</option>`,
       )
       .join("");
     return `<form method="post">
@@ -216,7 +239,7 @@ ${like} ${boost}
 <form method="post">
 ${signed}
 <p><label for="text">Your reply</label><br>
-<textarea id="text" name="text" rows="6" cols="40" maxlength="${MAX_REPLY_LENGTH}" required>${escapeHtml(draft?.text ?? `@${facts.handle} `)}</textarea></p>
+<textarea id="text" name="text" rows="6" cols="40" maxlength="${MAX_REPLY_LENGTH}" required>${escapeHtml(draft.text)}</textarea></p>
 <p><label for="visibility">Who can see it</label><br>
 <select id="visibility" name="visibility">${audiences}</select></p>${
       facts.warning === undefined
@@ -258,7 +281,13 @@ ${signed}
         `${about}\n<p>Unblock it first if you want to reply to its posts, or like or boost them.</p>`,
       );
     }
-    const open = post.widest !== "direct";
+    const open = post.widest === "public" || post.widest === "unlisted";
+    // As in Mastodon, a reply starts with who gets it. For the owner's own post,
+    // these are the people in it.
+    const names =
+      author.id === me
+        ? post.mentions.flatMap(({ handle, id }) => (id === me ? [] : [handle]))
+        : [author.handle];
     const done = [
       ...(viewer.liked ? ["You like this post."] : []),
       ...(viewer.boosted ? ["You boosted this post."] : []),
@@ -277,6 +306,7 @@ ${signed}
         ...(post.warning === undefined ? {} : { warning: post.warning }),
       },
       viewer,
+      { text: names.map((name) => `${name} `).join("") },
     );
     return page(
       200,
@@ -304,7 +334,19 @@ ${signed}
         "<p>The address does not name an account or a post. Start again from the other site.</p>",
       );
     }
-    const target = await resolveTarget(uri, config);
+    const resolved = await resolveTarget(uri, config);
+    const target =
+      resolved.kind === "self"
+        ? await ownTarget(uri).catch(() => null)
+        : resolved;
+    if (!target) {
+      emit("warn", { outcome: "failed", host: hostOf(uri) });
+      return page(
+        500,
+        "Something went wrong",
+        "<p>This site could not read your post. Reload the page to try again.</p>",
+      );
+    }
     if (target.kind === "unreachable") {
       emit("warn", { outcome: "unreachable", host: hostOf(uri) });
       return page(
@@ -499,7 +541,7 @@ ${signed}
         `<p>${escapeHtml(why)}</p>\n${await postForms(
           facts,
           await backend.named.viewer(facts.object),
-          { text, visibility: visibility ?? "" },
+          { text, visibility },
         )}`,
       );
     if (!text) return refuse("Write something first.");

@@ -721,6 +721,9 @@ when the home server's WebFinger answer has no template.
     people it mentions. A reply that is not sent comes back with its text. A
     content warning of the post goes to the reply too. The
     same text from one form is published once.
+  - The owner's own post, which another site shows too, gets the same page. It is
+    read from the Durable Object, because a Worker cannot fetch its own hostname.
+    A reply to a followers-only post can go to the followers.
   - There is no form for a post by an account that the owner blocks, and a
     submit checks the block again. A poll cannot be voted in.
 - **State.** The page shows no form for an account that is followed, requested
