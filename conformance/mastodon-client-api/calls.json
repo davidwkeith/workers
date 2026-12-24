@@ -128,13 +128,6 @@
       "POST /api/v1/lists/{id}/accounts": "planned",
       "DELETE /api/v1/lists/{id}/accounts": "planned"
     },
-    "media": {
-      "POST /api/v1/media": "planned",
-      "GET /api/v1/media/{id}": "planned",
-      "DELETE /api/v1/media/{id}": "planned",
-      "PUT /api/v1/media/{id}": "planned",
-      "POST /api/v2/media": "planned"
-    },
     "notifications": {
       "GET /api/v1/notifications/{id}": "planned",
       "POST /api/v1/notifications/{id}/dismiss": "planned",

@@ -15,6 +15,7 @@ import {
   createMastodonApi,
   decodeSnowflake,
   encodeSnowflake,
+  repeatSeconds,
   RetryLaterError,
   type BackendAccount,
   type BackendActorProfile,
@@ -547,7 +548,19 @@ export function buildMastodonBackend(options: {
     const tags = hashtags(input.status);
     const body: Record<string, unknown> = {
       kind: "note",
-      content: textToHtml(input.status, mentions),
+      content: input.status ? textToHtml(input.status, mentions) : "",
+      ...(input.pictures
+        ? {
+            attachments: input.pictures.map(
+              ({ description, focus, ...picture }) => ({
+                type: "Image",
+                ...picture,
+                ...(description ? { name: description } : {}),
+                ...(focus ? { focalPoint: focus } : {}),
+              }),
+            ),
+          }
+        : {}),
       visibility,
       mentions: [...mentions].map(([handle, { actor: iri }]) => ({
         actor: iri,
@@ -567,18 +580,13 @@ export function buildMastodonBackend(options: {
     }
     if (input.sensitive !== undefined) body.sensitive = input.sensitive;
     const url = new URL(`${config.iris.id}/__client/publish`);
-    // An app that sends no `Idempotency-Key` (Ice Cubes) can still send one
-    // post twice. The same post again within seconds is such a repeat.
     url.searchParams.set(
       "key",
       input.idempotencyKey
         ? `app:${input.idempotencyKey}`
         : `post:${await sha256Hex(JSON.stringify(input))}`,
     );
-    url.searchParams.set(
-      "key_ttl",
-      String(input.idempotencyKey ? 60 * 60_000 : 10_000),
-    );
+    url.searchParams.set("key_ttl", String(repeatSeconds(input) * 1000));
     const response = await stub().fetch(
       new Request(url.toString(), {
         method: "POST",

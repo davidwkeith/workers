@@ -47,6 +47,11 @@ removed from `conformance/mastodon-client-api/calls.json`; else CI fails. Run
   `updateProfile`, not with `allowWrites`. `source` must hold the owner's real
   text (Markdown bio, plain fields): a client sends all of it back on a save, so
   an empty `source.fields` deletes the `rel="me"` links.
+- **Pictures are optional and cleaned.** The media routes exist only with
+  `allowWrites` and the `MEDIA` bucket (shared with `@dwk/micropub`). `images.ts`
+  keeps a list of permitted file parts: add a part there only when a viewer needs
+  it, never to be complete. The D1 row in `mastodon_media` decides whether a file
+  exists; claim it before a post or profile uses it.
 - **Opaque hashed bearer tokens.** 256-bit random, SHA-256-hashed at rest in
   D1, plain `Bearer` — the repo's documented exception to DPoP-everywhere.
   These tokens are accepted only by this package's routes; every DPoP-bound

@@ -143,6 +143,45 @@ describe("who gets a post", () => {
   );
 });
 
+describe("a post with pictures", () => {
+  const picture = {
+    url: "https://social.example/api/v1/media/files/a.jpg",
+    mediaType: "image/jpeg",
+    width: 1024,
+    height: 768,
+  };
+  const image = { type: "Image", ...picture };
+
+  it("carries them with their alternative text to other servers", async () => {
+    const owner = await makePoster();
+    const entry = await publish(owner, {
+      status: "The beach",
+      pictures: [
+        { ...picture, description: 'A "dog" & a <ball>', focus: [-0.5, 0.25] },
+        picture,
+      ],
+    });
+    const attachment = [
+      { ...image, name: 'A "dog" & a <ball>', focalPoint: [-0.5, 0.25] },
+      image,
+    ];
+    expect((entry.activity as Json).object).toMatchObject({ attachment });
+    const [sent] = await deliverAll(owner);
+    expect(sent?.activity.object).toMatchObject({ attachment });
+    expect((sent?.activity.object as Json).content).toBe("<p>The beach</p>");
+  });
+
+  it("needs no words", async () => {
+    const owner = await makePoster();
+    await publish(owner, { status: "", pictures: [picture] });
+    const [sent] = await deliverAll(owner);
+    expect(sent?.activity.object).toMatchObject({
+      content: "",
+      attachment: [image],
+    });
+  });
+});
+
 describe("a reply", () => {
   it("names the post, and reaches its author without a mention", async () => {
     const owner = await makePoster();

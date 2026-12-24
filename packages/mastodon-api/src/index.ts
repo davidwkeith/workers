@@ -50,10 +50,12 @@ export type {
   BackendSearchResults,
   BackendStatusFilter,
   BackendViewer,
+  BackendPicture,
   BackendPublishInput,
   BackendRefusal,
   Visibility,
 } from "./backend.js";
+export { repeatSeconds } from "./backend.js";
 export { htmlToMarkdown, markdownToHtml } from "./markdown.js";
 export { mastodonError, RetryLaterError } from "./errors.js";
 export {

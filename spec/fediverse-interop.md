@@ -89,6 +89,7 @@ New internal module `packages/activitypub/src/objects.ts`, exported from
     mediaType?: string; // e.g. "image/jpeg"
     name?: string; // alt text — required for images by lint, not by schema
     blurhash?: string; // toot:blurhash passthrough
+    focalPoint?: [number, number]; // toot:focalPoint passthrough
     width?: number;
     height?: number;
   }

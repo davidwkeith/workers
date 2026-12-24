@@ -11,6 +11,12 @@ import type { MastodonBackend } from "./backend.js";
 export interface MastodonApiEnv {
   /** D1 database holding apps, codes, tokens, and markers (shared `AUTH_DB`). */
   readonly AUTH_DB: D1Database;
+  /**
+   * Optional R2 bucket for the pictures that an app uploads. It has the name
+   * that `@dwk/micropub` uses, so that a site has one bucket for its media; the
+   * keys here start with `mastodon/`. Without it the media routes answer `404`.
+   */
+  readonly MEDIA?: R2Bucket;
 }
 
 /** Instance-level metadata served by the `instance` endpoints. */

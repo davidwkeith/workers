@@ -10,6 +10,14 @@ import type { ClientRecord } from "@dwk/oauth";
 
 import type { MastodonApiConfig } from "./config.js";
 import { OWNER_ACCOUNT_ID } from "./config.js";
+import { IMAGE_TYPES } from "./images.js";
+import {
+  MAX_ATTACHMENTS,
+  MAX_DESCRIPTION_CHARS,
+  MAX_IMAGE_BYTES,
+  MAX_IMAGE_PIXELS,
+  pictureId,
+} from "./media-limits.js";
 import type { MastodonMarkerRecord } from "./store.js";
 import type {
   BackendAccount,
@@ -88,8 +96,8 @@ export function credentialAccountEntity(
 ): Record<string, unknown> {
   const account = config.account;
   const note = profile?.note ?? account.note ?? "";
-  const avatar = account.avatar ?? TRANSPARENT_PIXEL;
-  const header = account.header ?? TRANSPARENT_PIXEL;
+  const avatar = profile?.avatar ?? account.avatar ?? TRANSPARENT_PIXEL;
+  const header = profile?.header ?? account.header ?? TRANSPARENT_PIXEL;
   return {
     id: OWNER_ACCOUNT_ID,
     username: account.username,
@@ -135,12 +143,44 @@ export function compatibilityVersion(config: MastodonApiConfig): string {
 }
 
 /**
+ * What an app may send, the same in both `Instance` documents. `uploads` is
+ * whether the deployment takes pictures: without it no type is permitted.
+ */
+function instanceConfiguration(uploads: boolean): Record<string, unknown> {
+  return {
+    accounts: { max_featured_tags: 0 },
+    statuses: {
+      max_characters: 500,
+      max_media_attachments: MAX_ATTACHMENTS,
+      characters_reserved_per_url: 23,
+    },
+    media_attachments: {
+      supported_mime_types: uploads ? Object.keys(IMAGE_TYPES) : [],
+      description_limit: MAX_DESCRIPTION_CHARS,
+      image_size_limit: MAX_IMAGE_BYTES,
+      image_matrix_limit: MAX_IMAGE_PIXELS,
+      // No video is accepted.
+      video_size_limit: 0,
+      video_frame_rate_limit: 0,
+      video_matrix_limit: 0,
+    },
+    polls: {
+      max_options: 4,
+      max_characters_per_option: 50,
+      min_expiration: 300,
+      max_expiration: 2629746,
+    },
+  };
+}
+
+/**
  * The v1 `Instance` document. No `urls.streaming_api` is advertised —
  * clients fall back to polling (design non-goal).
  */
 export function instanceV1Entity(
   config: MastodonApiConfig,
   host: string,
+  uploads: boolean,
 ): Record<string, unknown> {
   const description = config.instance.description ?? "";
   return {
@@ -157,6 +197,7 @@ export function instanceV1Entity(
     registrations: false,
     approval_required: true,
     invites_enabled: false,
+    configuration: instanceConfiguration(uploads),
     contact_account: null,
     rules: [],
   };
@@ -166,6 +207,7 @@ export function instanceV1Entity(
 export function instanceV2Entity(
   config: MastodonApiConfig,
   host: string,
+  uploads: boolean,
 ): Record<string, unknown> {
   return {
     domain: host,
@@ -178,19 +220,7 @@ export function instanceV2Entity(
     thumbnail: { url: config.instance.thumbnail ?? TRANSPARENT_PIXEL },
     languages: config.instance.languages ?? ["en"],
     configuration: {
-      accounts: { max_featured_tags: 0 },
-      statuses: {
-        max_characters: 500,
-        max_media_attachments: 4,
-        characters_reserved_per_url: 23,
-      },
-      media_attachments: { supported_mime_types: [] },
-      polls: {
-        max_options: 4,
-        max_characters_per_option: 50,
-        min_expiration: 300,
-        max_expiration: 2629746,
-      },
+      ...instanceConfiguration(uploads),
       translation: { enabled: false },
     },
     registrations: { enabled: false, approval_required: true, message: null },
@@ -379,6 +409,58 @@ function mediaUrl(value: unknown): string | null {
   }
 }
 
+/** The objects in an AS2 `attachment`. */
+export function attachmentList(raw: unknown): Record<string, unknown>[] {
+  return (Array.isArray(raw) ? raw : [raw]).filter(
+    (item): item is Record<string, unknown> =>
+      typeof item === "object" && item !== null,
+  );
+}
+
+/** `meta`: only what the attachment gives in a usable form. */
+function mediaMeta({
+  width,
+  height,
+  focalPoint,
+}: Record<string, unknown>): Record<string, unknown> {
+  const isLength = (value: unknown): value is number =>
+    Number.isInteger(value) && Number(value) > 0;
+  const [x, y] = Array.isArray(focalPoint) ? (focalPoint as unknown[]) : [];
+  return {
+    ...(isLength(width) && isLength(height)
+      ? {
+          original: {
+            width,
+            height,
+            size: `${width}x${height}`,
+            aspect: width / height,
+          },
+        }
+      : {}),
+    ...(typeof x === "number" && typeof y === "number"
+      ? { focus: { x, y } }
+      : {}),
+  };
+}
+
+/** One AS2 attachment, whose media is at `url`, as a `MediaAttachment`. */
+export function mediaAttachmentEntity(
+  id: string,
+  url: string,
+  attachment: Record<string, unknown>,
+): Record<string, unknown> {
+  const { name, blurhash } = attachment;
+  return {
+    id,
+    type: mediaKind(attachment),
+    url,
+    preview_url: url,
+    description: typeof name === "string" ? name : null,
+    blurhash: typeof blurhash === "string" ? blurhash : null,
+    meta: mediaMeta(attachment),
+  };
+}
+
 /**
  * AS2 `attachment` → `media_attachments`. An attachment without a usable media
  * URL is left out, as Mastodon does on ingest: Mastodon also federates a post's
@@ -386,24 +468,18 @@ function mediaUrl(value: unknown): string | null {
  * not media. An empty `url` is worse than a missing attachment: strict clients
  * (Ice Cubes) decode it as a URL, fail, and drop the whole page of statuses.
  */
-function mediaAttachments(raw: unknown): Record<string, unknown>[] {
-  const list: unknown[] = Array.isArray(raw) ? raw : [raw];
+function mediaAttachments(
+  raw: unknown,
+  baseUrl: string,
+): Record<string, unknown>[] {
   const media: Record<string, unknown>[] = [];
-  for (const item of list) {
-    if (typeof item !== "object" || item === null) continue;
-    const attachment = item as Record<string, unknown>;
+  for (const attachment of attachmentList(raw)) {
     const url = mediaUrl(attachment.url);
     if (url === null) continue;
-    media.push({
-      id: String(media.length),
-      type: mediaKind(attachment),
-      url,
-      preview_url: url,
-      description: typeof attachment.name === "string" ? attachment.name : null,
-      blurhash:
-        typeof attachment.blurhash === "string" ? attachment.blurhash : null,
-      meta: {},
-    });
+    // An app that deletes a post to write it again sends the ids of its
+    // pictures, so one from here has its real id.
+    const id = pictureId(url, baseUrl) ?? String(media.length);
+    media.push(mediaAttachmentEntity(id, url, attachment));
   }
   return media;
 }
@@ -644,7 +720,7 @@ export function statusEntity(
         : actorIri
           ? remoteAccountEntity(actorIri, entry.actorProfiles?.[actorIri])
           : remoteAccountEntity(opts.baseUrl),
-    media_attachments: mediaAttachments(object.attachment),
+    media_attachments: mediaAttachments(object.attachment, opts.baseUrl),
     mentions: mentions(object.tag, opts.baseUrl),
     tags: [],
     emojis: [],

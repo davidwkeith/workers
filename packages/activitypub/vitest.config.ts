@@ -16,6 +16,8 @@ export default defineConfig({
         // auth/app/token store) at request time — needed here so
         // `mastodon-api.test.ts` can drive the composed handler end-to-end.
         d1Databases: ["AUTH_DB"],
+        // Optional there: the pictures that an app uploads.
+        r2Buckets: ["MEDIA"],
       },
     }),
   ],

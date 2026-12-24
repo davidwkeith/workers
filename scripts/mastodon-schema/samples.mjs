@@ -347,10 +347,28 @@ const get = (call, path = call.slice("GET ".length)) => ({ call, path });
 /**
  * @typedef {object} Sample
  * @property {string} call `METHOD /path/{parameter}`, as the schema has it.
- * @property {string} path The path and query to request.
+ * @property {string | ((answers: Record<string, any>) => string)} path The path
+ *   and query to request. A function gets the answers so far, by their call.
  * @property {RequestInit} [init]
  * @property {boolean} [fixed] The answer is a constant, and so a stub.
  */
+
+/** An upload of one transparent pixel, with all that an app can say about it. */
+function upload() {
+  const body = new FormData();
+  const pixel = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=",
+    "base64",
+  );
+  body.set("file", new File([pixel], "pixel.png", { type: "image/png" }));
+  body.set("description", "Nothing");
+  body.set("focus", "0.5,-0.5");
+  return { method: "POST", body };
+}
+
+/** The picture that the last upload stored. */
+const uploaded = (answers) =>
+  `/api/v1/media/${answers["POST /api/v2/media"].id}`;
 
 /** @type {Sample[]} */
 export const SAMPLES = [
@@ -387,6 +405,19 @@ export const SAMPLES = [
   get("GET /api/v2/notifications"),
   get("GET /api/v1/statuses/{id}", "/api/v1/statuses/101"),
   get("GET /api/v1/statuses/{id}/context", "/api/v1/statuses/101/context"),
+  { call: "POST /api/v1/media", path: "/api/v1/media", init: upload() },
+  { call: "POST /api/v2/media", path: "/api/v2/media", init: upload() },
+  { call: "GET /api/v1/media/{id}", path: uploaded },
+  {
+    call: "PUT /api/v1/media/{id}",
+    path: uploaded,
+    init: { ...json({ description: "Still nothing" }), method: "PUT" },
+  },
+  {
+    call: "DELETE /api/v1/media/{id}",
+    path: uploaded,
+    init: { method: "DELETE" },
+  },
   {
     call: "POST /api/v1/statuses",
     path: "/api/v1/statuses",
@@ -467,6 +498,8 @@ export const ANSWER_SCHEMAS = {
   "GET /api/v1/preferences": ref("Preferences"),
   // The schema says one V1::Filter; the documentation says a list of them.
   "GET /api/v1/filters": { type: "array", items: ref("V1Filter") },
+  // The schema gives no shape. Mastodon answers an empty object.
+  "DELETE /api/v1/media/{id}": { type: "object" },
   // The schema also permits a ScheduledStatus, which no sample asks for.
   "POST /api/v1/statuses": ref("Status"),
 };

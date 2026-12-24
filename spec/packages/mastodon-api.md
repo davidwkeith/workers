@@ -21,6 +21,8 @@ spec records the implemented surface.
   `(request, env, ctx) => Promise<Response>` over the `Env` fragment
   `{ AUTH_DB: D1Database }` (the shared auth-database binding name;
   `mastodon_`-prefixed tables). Fails loudly when the binding is missing.
+- Optional binding `MEDIA: R2Bucket`, for [pictures](#pictures). It has the name
+  that `@dwk/micropub` uses, so that a site has one bucket for its media.
 - Config is factory-injected: `baseUrl`, `instance` metadata, the owner
   `account`, the `approveAuthorization` hook, optional `softwareVersion`,
   code lifetime, page-size bounds, and the optional `backend`.
@@ -126,10 +128,11 @@ That extension is therefore **opt-in and owner-scoped**, not on by default:
     tagged and delivered to. In a `private` or `direct` post, a handle that
     cannot be found is `422`: the owner would think that this account got the
     post. A `direct` post that names nobody is `422` too.
-  - What the package cannot do yet is `422`, never a post without it:
-    `media_ids`, `poll`, `quoted_status_id` and `scheduled_at`. `language` is
-    ignored.
-  - A blank text is `422`, and so is one over 500 characters, counted [as
+  - `media_ids` names at most 4 uploaded [pictures](#pictures), which show in
+    that order.
+  - What the package cannot do yet is `422`, never a post without it: `poll`,
+    `quoted_status_id` and `scheduled_at`. `language` is ignored.
+  - A blank text without a picture is `422`, and so is one over 500 characters, counted [as
     Mastodon does](https://docs.joinmastodon.org/user/posting/#text): 23 for a
     web address, and a mention without its server.
   - **Two presses make one post.** The same `Idempotency-Key` within one hour,
@@ -137,6 +140,7 @@ That extension is therefore **opt-in and owner-scoped**, not on by default:
     answers the first post again.
 - **`DELETE /api/v1/statuses/:id`** deletes a post of the owner and answers it as
   it was. Each account that got the post gets a `Delete`. Any other id is `404`.
+  Its pictures stay for one more day (see [Pictures](#pictures)).
 - **`POST /api/v1/statuses/:id/favourite`, `/reblog`, `/bookmark`** and their
   undos (`/unfavourite`, `/unreblog`, `/unbookmark`), with the scope
   `write:favourites`, `write:statuses` or `write:bookmarks`. Backed by `MastodonBackend.setInteraction?`, which MUST send
@@ -206,10 +210,66 @@ That extension is therefore **opt-in and owner-scoped**, not on by default:
     becomes a `rel="me"` link when it is published.
   - `locked`, `bot`, `discoverable`, `source[…]` and other settings are ignored,
     not refused: clients send the whole screen at once. The answer holds the
-    real values. A picture (`avatar`, `header`) is refused with `422`, because a
-    client sends it alone and would take a `200` as done.
+    real values.
+  - `avatar` and `header` are files, with the same rules as other
+    [pictures](#pictures). The backend gets their addresses, and they win over
+    the configured ones. A replaced picture stays for one more day. Without the
+    `MEDIA` bucket they are refused with `422`, because a client sends one alone
+    and would take a `200` as done.
   - Limits: name 100, note 2000, field label and value 255 characters each, 10
     fields. A field needs both parts, and a URL with credentials is refused.
+
+## Pictures
+
+The owner's app can upload pictures, with an alternative text for each, and put
+them in a post. The routes are part of the write surface: without `allowWrites`,
+`MastodonBackend.publishStatus?` or the `MEDIA` bucket they answer `404`. They
+need the owner's token with `write` or `write:media`.
+
+| Endpoint | Answer |
+| --- | --- |
+| `POST /api/v2/media`, `POST /api/v1/media` | the `MediaAttachment` with its `url`, always `200`: nothing continues later, so there is no `202` |
+| `GET /api/v1/media/:id` | the same, `404` after a post has it |
+| `PUT /api/v1/media/:id` | the same with a new `description` or `focus`; `404` after a post has it |
+| `DELETE /api/v1/media/:id` | `{}`; `404` after a post has it |
+| `GET /api/v1/media/files/<id>.<extension>` | the file, with no token |
+
+- **Types:** JPEG, PNG, GIF and WebP. The type MUST come from the bytes and not
+  from the client; anything else is `422`. Video and audio are not accepted. The
+  instance documents give the types, so an app converts a HEIC photo itself.
+- **Limits:** 10 MiB and 33 177 600 pixels, 1500 characters of `description`.
+  Above a limit is `422`, never a shorter text. A body MUST NOT be read past the
+  limit, also when it does not say how long it is. An upload is in memory while
+  its structure is read, which is why the limit is lower than Mastodon's 16 MB.
+- **Private data:** `images.ts` keeps only the parts of a file that are necessary
+  to show it. EXIF (with the position of the camera), XMP, IPTC, comments, small
+  copies, and all that comes after the end of the picture MUST go before the file
+  is stored. The direction of a JPEG and the color profile stay. The pixels are
+  not changed, so what the picture shows stays too.
+- **Alternative text and focus:** `description` is published as the AS2 `name` of
+  the attachment, and `focus` as `toot:focalPoint`. `thumbnail` is ignored, as it
+  is for pictures in Mastodon. There is no `blurhash`, because that needs the
+  pixels.
+- **Who can see a file:** anyone who has its address, as in Mastodon, also for a
+  `private` or `direct` post: other servers ask for it without saying for whom.
+  The address has 122 random bits and is only in the post, and nothing lists the
+  files. A file is served with the type that was found in it, `nosniff` and a
+  `Content-Security-Policy` that permits nothing.
+- **A picture has one use.** A post takes its pictures in one step before it goes
+  out. One that is missing, or that another post has, is `422`, and then the post
+  takes none of them. The same request again gets them again (see "Two presses
+  make one post").
+- **Files that nothing uses:** a picture without a post is gone after one day:
+  its address answers `404` from then on, and the next upload or delete removes
+  the file. The pictures of a deleted post get one more day, because "delete and
+  redraft" in an app uses them again; `delete_media=true` on the delete removes
+  them at once.
+- **Known gap:** only a delete through this API lets go of the pictures. After a
+  `Delete` that is sent straight to the actor's outbox, the files stay.
+
+The pictures use the R2 keys `mastodon/<id>.<extension>` and the D1 table
+`mastodon_media`. `@dwk/micropub` serves no key with a `/`, so the row in that
+table is the only way to a file.
 
 ## Bio text (`markdown.ts`)
 
@@ -243,13 +303,15 @@ because other servers show it.
   `email`, `version` (`"4.2.0 (compatible; dwk-workers/<v>)"`), `urls: {}`
   (**no streaming URL**), `stats`, `thumbnail`, `languages`,
   `registrations:false`, `approval_required:true`, `invites_enabled:false`,
-  `contact_account:null`, `rules:[]`.
+  `configuration` (as in v2, without `translation`), `contact_account:null`,
+  `rules:[]`.
 - **`Instance` v2**: `domain`, `title`, `version`, `source_url`,
   `description`, `usage.users.active_month`, `thumbnail.url`
   (transparent-pixel data URI fallback), `languages`,
   `configuration{accounts,statuses,media_attachments,polls,translation}`,
   `registrations{enabled:false,approval_required,message}`,
-  `contact{email,account}`, `rules:[]`.
+  `contact{email,account}`, `rules:[]`. `media_attachments` has the limits for
+  pictures, `0` for each video limit, and no types where nothing can be uploaded.
 - **`Marker`**: `last_read_id`, `version` (incremented per save),
   `updated_at` (ISO 8601).
 
@@ -258,7 +320,8 @@ because other servers show it.
 `mastodon_apps` (`ClientRecord` rows: metadata JSON + secret hash),
 `mastodon_codes` (single-use via conditional UPDATE, expiry-indexed,
 opportunistically pruned), `mastodon_tokens` (hash-keyed), and
-`mastodon_markers` (≤2 rows). Strongly consistent reads on every request —
+`mastodon_markers` (≤2 rows), and `mastodon_media` (one row for each uploaded
+picture, for as long as it is there). Strongly consistent reads on every request —
 **never KV**. No `requires` edge onto `indieauth`; the binding name is shared
 so composers deduplicate onto one auth database.
 
@@ -405,7 +468,8 @@ for the full cursor contract (`max_received_at`/`since_received_at`/
   attributed to the relaying group's account), `account` (best-effort
   remote `Account`, see below), `media_attachments` (only attachments with
   an absolute http(s) `url`; never an empty one; the `type` of an AS2
-  `Document` comes from its `mediaType`), `mentions` (from the
+  `Document` comes from its `mediaType`; `meta` has the size and the focus that
+  the attachment gives; an uploaded picture has its real `id`), `mentions` (from the
   `Mention` tags),
   `tags: []`, `emojis: []`, `card: null`, `poll: null`, and `quote`
   (Mastodon 4.5's `Quote`; see below).

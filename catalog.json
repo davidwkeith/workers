@@ -359,20 +359,25 @@
         {
           "type": "d1",
           "binding": "AUTH_DB"
+        },
+        {
+          "type": "r2",
+          "binding": "MEDIA",
+          "optional": true
         }
       ],
       "routes": [
         {
           "path": "/api/v1/",
           "match": "prefix",
-          "methods": ["GET", "POST", "PATCH", "DELETE"],
+          "methods": ["GET", "POST", "PUT", "PATCH", "DELETE"],
           "handler": "createMastodonApi",
           "specificationURL": "https://docs.joinmastodon.org/api/"
         },
         {
           "path": "/api/v2/",
           "match": "prefix",
-          "methods": ["GET"],
+          "methods": ["GET", "POST"],
           "handler": "createMastodonApi",
           "specificationURL": "https://docs.joinmastodon.org/api/"
         },

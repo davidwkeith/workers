@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type {
   BackendAccount,
@@ -9,9 +9,11 @@ import { RetryLaterError } from "./errors.js";
 import {
   api,
   obtainAccessToken,
+  photo,
   registerApp,
   resetDb,
   testConfig,
+  testEnv,
 } from "./test-harness.js";
 
 const URL_ = "https://owner.example/api/v1/accounts/update_credentials";
@@ -232,12 +234,59 @@ describe("PATCH /api/v1/accounts/update_credentials", () => {
     expect(await res.json()).toEqual({ error: "Try again." });
   });
 
-  it("refuses a picture, which it cannot store", async () => {
+  it("refuses a picture that it cannot store, and changes nothing", async () => {
     const backend = editableBackend();
     const token = await obtainAccessToken();
-    const form = new FormData();
-    form.set("avatar", new File(["x"], "avatar", { type: "image/jpeg" }));
-    const res = await api({ ...testConfig, backend })(patch(token, form));
+    const withPhoto = new FormData();
+    withPhoto.set("display_name", "Pat");
+    withPhoto.set("avatar", new File([photo()], "a"));
+    const noBucket = { AUTH_DB: testEnv.AUTH_DB };
+    const res = await api(
+      { ...testConfig, backend },
+      noBucket,
+    )(patch(token, withPhoto));
     expect(res.status).toBe(422);
+
+    const withText = new FormData();
+    withText.set("avatar", new File([photo()], "a"));
+    withText.set("header", new File(["x"], "b", { type: "image/jpeg" }));
+    const site = api({ ...testConfig, backend });
+    expect((await site(patch(token, withText))).status).toBe(422);
+    expect((await site(patch(token, { avatar: "x" }))).status).toBe(422);
+    expect(backend.updates).toEqual([]);
+  });
+
+  it("stores a new avatar and header, and lets go of the ones before", async () => {
+    const backend = editableBackend();
+    const token = await obtainAccessToken();
+    const site = api({ ...testConfig, backend });
+    const save = async (...names: ("avatar" | "header")[]) => {
+      const form = new FormData();
+      for (const name of names) form.set(name, new File([photo()], name));
+      expect((await site(patch(token, form))).status).toBe(200);
+      return backend.updates.at(-1)!;
+    };
+    const status = async (url: string) => (await site(new Request(url))).status;
+
+    const first = await save("avatar", "header");
+    expect(first).toEqual({
+      avatar: {
+        url: expect.stringMatching(
+          /^https:\/\/owner\.example\/api\/v1\/media\/files\/[0-9a-f]{32}\.jpg$/,
+        ) as string,
+        mediaType: "image/jpeg",
+        width: 2,
+        height: 4,
+      },
+      header: expect.objectContaining({ mediaType: "image/jpeg" }) as unknown,
+    });
+    const second = await save("avatar");
+    expect(second.header).toBeUndefined();
+
+    vi.spyOn(Date, "now").mockReturnValue(Date.now() + 2 * 86_400_000);
+    expect(await status(first.avatar!.url)).toBe(404);
+    expect(await status(first.header!.url)).toBe(200);
+    expect(await status(second.avatar!.url)).toBe(200);
+    vi.restoreAllMocks();
   });
 });
