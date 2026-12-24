@@ -282,6 +282,7 @@ the binding acceptance test is real clients (see Conformance).
 | `GET /api/v1/timelines/home` | `__client/timeline` |
 | `GET`/`POST /api/v1/markers` | D1 `mastodon_markers` (two rows: `home` + `notifications` read positions) |
 | `GET /api/v1/notifications` | `__client/notifications` |
+| `GET /api/v2/notifications` | `__client/notifications`, each notification as a group of one. Added for the 2026-12-24 client-QA run — the Metrics view of Ice Cubes reads only this one, and shows zeros without it. |
 | `GET /api/v1/statuses/:id` | `entry(id)` |
 | `GET /api/v1/statuses/:id/context` | `__client/context` (held posts only). Added for the 2026-12-23 client-QA run — Ice Cubes closes a post again when this answers `404`. |
 | `GET /api/v1/accounts/:id/statuses` | `__client/timeline?source=1` via the `ownStatuses` seam (owner id → own outbox posts); `__client/timeline?author=<iri>` via `accountStatuses` (remote id → the posts already held; no remote history is fetched). Added for the 2026-07-23 client-QA run — Ice Cubes' profile view hard-errors on a `404` here. An app-level token gets `422`: both kinds of post can be followers-only or direct, and an app gets that token with no owner approval. |
@@ -299,7 +300,9 @@ body: `/api/v1/filters`, `/api/v2/filters`, `/api/v1/lists`,
 `/api/v1/custom_emojis`, `/api/v1/announcements`, `/api/v1/follow_requests`,
 `/api/v1/conversations`, `/api/v1/favourites`, `/api/v1/bookmarks`,
 `/api/v1/preferences` (defaults object), and — added by the 2026-07-23
-client-QA run — the dynamic profile companions `accounts/:id/{followers,following,featured_tags}`. The
+client-QA run — the dynamic profile companions `accounts/:id/{followers,following,featured_tags}`,
+and — added by the 2026-12-24 run — `/api/v1/trends/{tags,statuses,links}`,
+`/api/v1/suggestions` and `/api/v2/suggestions` (the Trending and Explore views). The
 stub roster is data-driven
 in the router so conformance
 runs can grow it without new code paths. Everything else under `/api/`
