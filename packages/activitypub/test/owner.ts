@@ -78,6 +78,7 @@ export async function makeOwner(overrides: Partial<ActivityPubConfig> = {}) {
     config,
     backend,
     stub,
+    actors: testEnv.ACTOR,
     sql,
     follow: (actor = ALICE) => backend.setFollowing!(actor, true),
     unfollow: (actor = ALICE) => backend.setFollowing!(actor, false),

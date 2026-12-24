@@ -8,6 +8,7 @@ import {
   makeOwner,
   type Json,
 } from "../test/owner.js";
+import { publishOnce } from "./mastodon-api.js";
 
 /**
  * Posts, replies and deletes from a Mastodon app: `publishStatus` and
@@ -100,6 +101,52 @@ describe("who gets a post", () => {
       });
     },
   );
+
+  it.each([
+    ["the followers", (followers: string) => [followers], [FOLLOWER]],
+    ["one account", () => [ALICE], [ALICE]],
+  ])(
+    "keeps a raw post for %s private, as one from an app",
+    async (_label, to, receivers) => {
+      const owner = await makePoster();
+      const { iris } = owner.config;
+      const object = {
+        id: `${iris.outbox}/raw/object`,
+        type: "Note",
+        content: "for a few",
+      };
+      await publishOnce(owner.config, owner.actors, {
+        type: "Create",
+        to: to(iris.followers),
+        audience: "https://lemmy.example/c/birds",
+        object,
+      });
+      expect(inboxes(await deliverAll(owner))).toEqual(
+        receivers.map((iri) => `${iri}/in`),
+      );
+      const [activity] = await owner.outbox();
+      for (const iri of [
+        `${iris.outbox}?page=1`,
+        object.id,
+        activity!.id as string,
+      ]) {
+        const read = await owner.read(iri);
+        expect(await read.text()).not.toContain("for a few");
+      }
+    },
+  );
+
+  it("keeps a raw post to `as:Public` public", async () => {
+    const owner = await makePoster();
+    await publishOnce(owner.config, owner.actors, {
+      type: "Create",
+      to: ["as:Public"],
+      object: { type: "Note", content: "for all" },
+    });
+    expect(inboxes(await deliverAll(owner))).toEqual([`${FOLLOWER}/in`]);
+    const page = await owner.read(`${owner.config.iris.outbox}?page=1`);
+    expect(await page.text()).toContain("for all");
+  });
 
   it("sends a public post without a mention to the followers only", async () => {
     const owner = await makePoster();

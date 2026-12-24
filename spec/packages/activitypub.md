@@ -545,6 +545,11 @@ The concrete consumer is Anglesite's contacts-only posting tier
   carrying `bto` therefore derives **empty** default addressing instead of
   the public default, and a bare object wrapped by the outbox keeps its blind
   fields hoisted onto the `Create` rather than gaining the public defaults.
+- **A post for named readers is restricted too.** A `Create` or `Update`, raw or
+  shaped, whose `to`/`cc` name someone but not the Public collection is never
+  served in public. It goes to the followers only when it names them, and to
+  each account it names, never to a community `audience`. One with no addressing
+  at all stays public, as before.
 - **Public-plus-blind is allowed.** Explicit public addressing alongside
   `bto` keeps the ordinary fan-out and public listing; the blind recipients
   are simply additional targeted deliveries, invisible in every served copy.

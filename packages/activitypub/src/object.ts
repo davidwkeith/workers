@@ -2007,8 +2007,15 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     // individually; an activity addressed ONLY blindly is restricted — stored
     // out of the public outbox collection and never fanned out to followers.
     const blind = blindRecipients(activity, config.iris);
+    // A post that names its readers, but not the public, is for them alone.
+    const named = addressees(activity);
+    const isPrivatePost =
+      (activity.type === "Create" || activity.type === "Update") &&
+      named.size > 0 &&
+      !named.has(PUBLIC_AUDIENCE);
     const restricted =
-      blind.length > 0 && !isPubliclyAddressed(activity, config.iris);
+      isPrivatePost ||
+      (blind.length > 0 && !isPubliclyAddressed(activity, config.iris));
     this.#sql.exec(
       `INSERT OR IGNORE INTO outbox (id, json, published_at, restricted) VALUES (?, ?, ?, ?)`,
       id,
@@ -2031,6 +2038,12 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     // record the relationship and deliver to the target's inbox — resolved
     // from the alarm like every other outbound actor fetch (§2.1).
     if (this.#routeRelationshipActivity(activity, body)) {
+      await this.#armAlarm();
+      return json(201, activity as JsonValue, { location: id });
+    }
+
+    if (isPrivatePost) {
+      this.#deliverAddressed(activity);
       await this.#armAlarm();
       return json(201, activity as JsonValue, { location: id });
     }
@@ -6508,10 +6521,15 @@ function addressingSources(
 /** Everyone the visible addressing (`to`/`cc`) names, collections included. */
 function addressees(activity: Record<string, JsonValue>): Set<string> {
   return new Set(
-    addressingSources(activity).flatMap((source) => [
-      ...audienceValues(source.to),
-      ...audienceValues(source.cc),
-    ]),
+    addressingSources(activity)
+      .flatMap((source) => [
+        ...audienceValues(source.to),
+        ...audienceValues(source.cc),
+      ])
+      // The short names that AP §5.6 allows for the Public collection.
+      .map((iri) =>
+        iri === "as:Public" || iri === "Public" ? PUBLIC_AUDIENCE : iri,
+      ),
   );
 }
 
