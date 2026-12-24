@@ -365,7 +365,7 @@
         {
           "path": "/api/v1/",
           "match": "prefix",
-          "methods": ["GET", "POST", "PATCH"],
+          "methods": ["GET", "POST", "PATCH", "DELETE"],
           "handler": "createMastodonApi",
           "specificationURL": "https://docs.joinmastodon.org/api/"
         },
