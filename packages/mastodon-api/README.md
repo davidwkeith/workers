@@ -2,9 +2,9 @@
 
 A Mastodon-compatible client API subset for Cloudflare Workers: log in with an
 off-the-shelf fediverse client (Pixelfed's app, Tusky, Elk) and browse this
-deployment's account — **read-only** by default. Two opt-ins let the owner
-write: `allowWrites` (posts and follow requests), and a backend with
-`updateProfile` (the profile: see `editableProfile` in `@dwk/activitypub`).
+deployment's account. It is **read-only** by default. Two opt-ins let the owner
+write: [`allowWrites`](#writes-opt-in), and a backend with `updateProfile` (the
+profile: see `editableProfile` in `@dwk/activitypub`).
 
 ## What phase 1 ships
 
@@ -58,8 +58,26 @@ Access tokens are opaque 256-bit random strings stored as SHA-256 hashes in
 D1 — plain `Bearer`, because compatibility with real Mastodon clients is the
 point. This is the repo's documented, mitigated exception to the
 DPoP-everywhere rule: the surface is read-only unless the deployment opts in to
-the owner's writes, the tokens are accepted by no other package, and RFC 7009 revocation is the lifecycle. See
+the owner's writes, the tokens are accepted by no other package, and RFC 7009
+revocation is the lifecycle. See
 `spec/mastodon-client-api.md`.
+
+## Writes (opt-in)
+
+With `allowWrites: true` in the config, an app that the owner approved with the
+`write` scope can also:
+
+- post, and reply to a post: `POST /api/v1/statuses` (text only; a request with
+  media, a poll or a quote is refused)
+- delete a post: `DELETE /api/v1/statuses/:id`
+- like and boost: `POST /api/v1/statuses/:id/favourite` and `/reblog`, and
+  `/unfavourite` and `/unreblog` to take them back
+- follow and unfollow: `POST /api/v1/accounts/:id/follow` and `/unfollow`
+- answer follow requests: `POST /api/v1/follow_requests/:id/authorize` and
+  `/reject`
+
+Without it, each of these answers `404`. A stolen token can then do these things
+too, until you revoke it.
 
 ## Spec
 

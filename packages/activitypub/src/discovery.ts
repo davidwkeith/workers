@@ -9,9 +9,10 @@
  * @see spec/fediverse-interop.md §2.4
  */
 
-import { createTimeoutSignal } from "@dwk/safe-fetch";
+import { createTimeoutSignal, safeFetch } from "@dwk/safe-fetch";
 import { resolveHandle } from "@dwk/webfinger";
 
+import type { ResolvedConfig } from "./config.js";
 import { assertPublicHttpsTarget } from "./delivery.js";
 import { signGetRequest, type SignerKey } from "./signature.js";
 
@@ -64,6 +65,26 @@ export async function resolveHandleGuarded(
     return null;
   }
   return actor !== null && /^https:\/\//i.test(actor) ? actor : null;
+}
+
+const HANDLE_TIMEOUT_MS = 10_000;
+
+/** Ask the server in `handle` for its actor IRI, or `null`. Never throws. */
+export function lookupHandle(
+  handle: string,
+  config: ResolvedConfig,
+): Promise<string | null> {
+  return resolveHandleGuarded(
+    handle,
+    async (input, init) =>
+      (
+        await safeFetch(config.fetch, String(input), init ?? {}, {
+          allowedSchemes: ["https:"],
+          timeoutMs: HANDLE_TIMEOUT_MS,
+        })
+      ).response,
+    config.userAgent,
+  );
 }
 
 /** A dereferenced actor's identity facts, for `activitypub_resolve`. */

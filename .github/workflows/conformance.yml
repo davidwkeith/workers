@@ -1,8 +1,8 @@
 name: Conformance
 
 # Wires conformance + the release gate into CI (issue #12). The cheap, always-on
-# jobs (release-gate, integration) run on every PR/push and gate stable
-# releases. deploy-target auto-deploys packages/conformance-target to
+# jobs (release-gate, mastodon-schema, integration) run on every PR/push and
+# gate stable releases. deploy-target auto-deploys packages/conformance-target to
 # conformance.dwk.io on every push to main, in addition to on demand
 # (workflow_dispatch) or the weekly schedule. The hosted conformance suites
 # need a deployed, publicly reachable Worker, so they only run on demand or on
@@ -66,6 +66,27 @@ jobs:
         run: pnpm test:catalog
       - name: Enforce catalog gate (catalog.json covers every package)
         run: pnpm catalog:check
+
+  # Compares the answers of @dwk/mastodon-api with a pinned OpenAPI schema of the
+  # Mastodon client API, and the calls in it with the committed list of what is
+  # not supported (conformance/mastodon-client-api/README.md). Runs in-process;
+  # the only network access is the download of the schema at a fixed commit.
+  mastodon-schema:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Build the package under test and the Node D1 shim
+        run: pnpm --filter "@dwk/mastodon-api..." --filter "@dwk/cf-shims..." build
+      - name: Unit-test the check
+        run: pnpm test:mastodon-schema
+      - name: Compare the answers with the schema
+        run: node scripts/mastodon-schema/check.mjs --report >> "$GITHUB_STEP_SUMMARY"
 
   # Verb-lifecycle integration tests (authenticated GET-through-WAC; PATCH with
   # where/conflict; If-Match preconditioned writes) under workerd/Miniflare.

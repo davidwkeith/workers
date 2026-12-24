@@ -41,6 +41,23 @@ export const POST_KINDS = {
 } as const;
 export type PostKind = keyof typeof POST_KINDS;
 
+/** Who can see a post, in Mastodon's terms. */
+export const VISIBILITIES = [
+  "public",
+  "unlisted",
+  "private",
+  "direct",
+] as const;
+export type Visibility = (typeof VISIBILITIES)[number];
+
+/** An account that a post mentions. */
+export interface PostMention {
+  /** The actor IRI. */
+  readonly actor: string;
+  /** The handle, `@user@host`. */
+  readonly name: string;
+}
+
 /** One media attachment on a post. */
 export interface PostAttachment {
   readonly type: AttachmentType;
@@ -87,6 +104,14 @@ export interface PostInput {
   readonly audience?: string;
   /** Hashtags, with or without the leading `#`. */
   readonly tags?: readonly string[];
+  /** Accounts the post mentions: addressed, tagged and delivered to. */
+  readonly mentions?: readonly PostMention[];
+  /**
+   * Who can see the post. `"private"` is for followers, `"direct"` for the
+   * mentioned accounts only. It derives the collections in `to` and `cc`; an
+   * explicit `to` is then ignored, and `cc` names more actors.
+   */
+  readonly visibility?: Visibility;
   /** Advanced addressing override; replaces the derived `to` entirely. */
   readonly to?: readonly string[];
   /** Advanced addressing override — mentions / secondary audiences (`cc`). */
@@ -128,6 +153,7 @@ export type ParsedPostInput =
 
 const MAX_ATTACHMENTS = 16;
 const MAX_TAGS = 32;
+const MAX_MENTIONS = 32;
 
 function isHttpUrl(value: string): boolean {
   try {
@@ -252,6 +278,8 @@ export function parsePostInput(value: unknown): ParsedPostInput {
     url?: string;
     audience?: string;
     tags?: string[];
+    mentions?: PostMention[];
+    visibility?: Visibility;
     to?: string[];
     cc?: string[];
     bto?: string[];
@@ -337,6 +365,54 @@ export function parsePostInput(value: unknown): ParsedPostInput {
     if (tags.length > 0) input.tags = tags;
   }
 
+  if (record.mentions !== undefined) {
+    const value = record.mentions;
+    const isMention = (entry: unknown): entry is PostMention => {
+      const { actor, name } = (entry ?? {}) as Record<string, unknown>;
+      return (
+        typeof actor === "string" &&
+        actor !== PUBLIC_AUDIENCE &&
+        isHttpUrl(actor) &&
+        typeof name === "string" &&
+        name.length > 0
+      );
+    };
+    if (!Array.isArray(value) || !value.every(isMention)) {
+      return {
+        ok: false,
+        error: "`mentions` must be an array of { actor, name }",
+      };
+    }
+    if (value.length > MAX_MENTIONS) {
+      return {
+        ok: false,
+        error: `\`mentions\` must have at most ${MAX_MENTIONS} entries`,
+      };
+    }
+    if (value.length > 0) input.mentions = value;
+  }
+
+  if (record.visibility !== undefined) {
+    const visibility = VISIBILITIES.find((v) => v === record.visibility);
+    if (!visibility) {
+      return {
+        ok: false,
+        error: `\`visibility\` must be one of ${VISIBILITIES.join(", ")}`,
+      };
+    }
+    // A community announces what it gets to all its members.
+    if (
+      input.audience &&
+      (visibility === "private" || visibility === "direct")
+    ) {
+      return {
+        ok: false,
+        error: `a ${visibility} post cannot have an \`audience\``,
+      };
+    }
+    input.visibility = visibility;
+  }
+
   for (const key of ["to", "cc"] as const) {
     const value = record[key];
     if (value === undefined) continue;
@@ -380,18 +456,47 @@ export function parsePostInput(value: unknown): ParsedPostInput {
  * recipients alone mean a restricted post, and implicitly adding `as:Public`
  * or the followers collection would silently publish it (#496). Explicit
  * `to`/`cc` overrides still win either way.
+ *
+ * With a `visibility`, only that decides about the public and the followers, so
+ * that a post for a few accounts can never fall back to the public default.
  */
 export function postAddressing(
-  input: PostInput,
+  input: Pick<
+    PostInput,
+    "mentions" | "visibility" | "audience" | "to" | "cc" | "bto"
+  >,
   iris: ActorIris,
 ): { to: readonly string[]; cc: readonly string[] } {
+  const mentioned = (input.mentions ?? []).map(({ actor }) => actor);
+  if (input.visibility) {
+    const group = input.audience ? [input.audience] : [];
+    const people = [...new Set([...mentioned, ...(input.cc ?? [])])].filter(
+      (iri) => iri !== PUBLIC_AUDIENCE && iri !== iris.followers,
+    );
+    switch (input.visibility) {
+      case "public":
+        return {
+          to: [...group, PUBLIC_AUDIENCE],
+          cc: [iris.followers, ...people],
+        };
+      case "unlisted":
+        return {
+          to: [...group, iris.followers],
+          cc: [PUBLIC_AUDIENCE, ...people],
+        };
+      case "private":
+        return { to: [iris.followers], cc: people };
+      case "direct":
+        return { to: people, cc: [] };
+    }
+  }
   if (input.bto?.length) {
-    return { to: input.to ?? [], cc: input.cc ?? [] };
+    return { to: input.to ?? [], cc: [...(input.cc ?? []), ...mentioned] };
   }
   const to =
     input.to ??
     (input.audience ? [input.audience, PUBLIC_AUDIENCE] : [PUBLIC_AUDIENCE]);
-  const cc = input.cc ?? [iris.followers];
+  const cc = [...(input.cc ?? [iris.followers]), ...mentioned];
   return { to, cc };
 }
 
@@ -446,11 +551,18 @@ export function buildPostObject(
       return entry;
     });
   }
-  if (input.tags !== undefined) {
-    object.tag = input.tags.map((tag) => ({
-      type: "Hashtag",
-      name: `#${tag}`,
-    }));
+  if (input.tags !== undefined || input.mentions !== undefined) {
+    object.tag = [
+      ...(input.mentions ?? []).map(({ actor, name }) => ({
+        type: "Mention",
+        href: actor,
+        name,
+      })),
+      ...(input.tags ?? []).map((tag) => ({
+        type: "Hashtag",
+        name: `#${tag}`,
+      })),
+    ];
   }
   return object;
 }

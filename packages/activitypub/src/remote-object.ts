@@ -13,7 +13,7 @@ import { readBodyCapped, safeFetch } from "@dwk/safe-fetch";
 
 import { sameOrigin } from "./as2.js";
 import type { ResolvedConfig } from "./config.js";
-import { isHandleShaped, resolveHandleGuarded } from "./discovery.js";
+import { isHandleShaped, lookupHandle } from "./discovery.js";
 import { signGetRequest } from "./signature.js";
 
 const FETCH_TIMEOUT_MS = 10_000;
@@ -50,17 +50,7 @@ export async function resolveObject(
   let address: string | null = uri;
   if (isHandleShaped(uri)) {
     if (uri.toLowerCase().endsWith(`@${myHost}`)) return "self";
-    address = await resolveHandleGuarded(
-      uri,
-      async (input, init) =>
-        (
-          await safeFetch(config.fetch, String(input), init ?? {}, {
-            allowedSchemes: ["https:"],
-            timeoutMs: FETCH_TIMEOUT_MS,
-          })
-        ).response,
-      config.userAgent,
-    );
+    address = await lookupHandle(uri, config);
   }
   if (address === null || !URL.canParse(address)) return null;
   if (new URL(address).host === myHost) return "self";

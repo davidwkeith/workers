@@ -60,6 +60,38 @@ large media; bodies **MUST** stream and **MUST NOT** be buffered in the DO.
   original human-facing page — e.g. the POSSE permalink a Micropub entry was
   syndicated from — emitted as the object's AS2 `url` so fediverse clients'
   "open original" links back to it.
+- A shaped `PostInput` may carry **`visibility`** and **`mentions`** (at most
+  32 `{ actor, name }`, each emitted as a `Mention` tag and addressed).
+  `visibility` alone decides whether the post names the Public collection and
+  `followers`: `public`, `unlisted` (Public in `cc`), `private` (`followers`
+  only) or `direct` (the mentioned accounts only). So a post for a few accounts
+  can never fall back to the public default. An `audience` with `private` or
+  `direct` is refused, because a community announces what it gets.
+- **A shaped post goes to everyone it is addressed to**: the followers when it
+  names them or the public, and each account in `to`/`cc`. One that does not
+  name the Public collection is never served in public, not at its own address
+  and not in the outbox collection; it reaches its readers by delivery alone.
+- **The Mastodon client API posts and deletes** over the internal
+  `__client/publish` and `__client/delete` routes. `client_post` keeps the key
+  of each request for a short time, checked together with the insert, so that a
+  repeat answers the first post. A delete publishes a `Delete` with a
+  `Tombstone` to the addressees of the post, drops the deliveries of the post
+  that still wait, and hides the post from every client read.
+- **The Mastodon client API likes and boosts** over the internal
+  `__client/interact` route. `client_interaction` keeps one row for each post,
+  with the activity that was sent, checked together with the insert, so that two
+  presses act once. An undo drops the deliveries that still wait and sends an
+  `Undo` with that activity to the same accounts.
+  - A `Like` goes to the author alone (and the community of the post). It is
+    never in the outbox, so nobody else can read what the owner liked.
+  - An `Announce` goes to the author and to whom its visibility names, and is in
+    the outbox collection until it is undone. Only a post that names the Public
+    collection can be boosted.
+  - The remote-interaction page uses the same route with the address and the
+    author of a post that the actor need not hold.
+- **A deleted post leaves the outbox collection** and `totalItems`; its `Delete`
+  stays. The number of posts (`__stats`, NodeInfo `localPosts`) counts the
+  public `Create`s that are not deleted, and no other activity.
 - When the owner sets them, the actor document federates the Mastodon 4.6
   **profile-preference flags** `showFeatured` / `showMedia` /
   `showRepliesInMedia` (toot namespace), advertising which profile tabs are
@@ -285,7 +317,8 @@ owner change the display name, the bio and the profile fields from a client app
   The alarm resolves the target's actor document and requires its
   `alsoKnownAs` to contain the mover, as Mastodon does. If it does, this actor
   follows the target (a `pending` `following` row plus a `Follow`, skipped if
-  it already follows the target), deletes the mover's `following` row, and
+  it already follows the target; a `Follow` whose delivery was given up does not
+  count), deletes the mover's `following` row, and
   sends the mover an `Undo(Follow)`. If it doesn't, nothing changes
   (`activitypub.move.rejected`). An owner unfollow of the mover before the
   alarm runs cancels the queued move. At most one `move` row is queued per
@@ -303,6 +336,22 @@ owner change the display name, the bio and the profile fields from a client app
   owner, or stays unreachable for all attempts: the `Follow` then goes to the
   old address, and `activitypub.move.rejected` records the `reason`. An owner
   unfollow of the old address before the check completes cancels it.
+- **Which address is followed** (`moved_follow`). When a follow goes to a new
+  address, after a `Move` or as above, this actor remembers that for the old
+  one. The Mastodon client API then shows the old profile as followed, and an
+  unfollow there sends the `Undo` to the new address. The row is deleted when
+  the owner follows the old address itself, or when the old account's actor
+  document no longer has a `movedTo`, so that it can be followed again.
+- **A newer `Follow` or `Undo(Follow)` replaces the queued ones** for the same
+  account. Each queued row has its own retries, so a `Follow` that failed once
+  could otherwise arrive after the owner's `Undo`, and the peer would keep a
+  follow that the owner ended.
+- **Follow and unfollow act once** when the owner uses the Mastodon client API
+  or the remote-interaction page: the Durable Object checks the state together
+  with the insert, so two presses at the same time send one activity, and a
+  press that changes nothing sends none. The `Undo` carries the id of the
+  last `Follow` that was sent (`following.follow_id`), because some servers find
+  the follow only by that id.
 - Outbound delivery: fan out activities to follower inboxes with retry/backoff
   via **DO alarms** (and a Queue where composed), signing each request. Every
   outbound fetch (key resolution, delivery, discovery) carries a configurable
@@ -534,6 +583,23 @@ The concrete consumer is Anglesite's contacts-only posting tier
   carrying `bto` therefore derives **empty** default addressing instead of
   the public default, and a bare object wrapped by the outbox keeps its blind
   fields hoisted onto the `Create` rather than gaining the public defaults.
+- **A post for named readers is restricted too.** A `Create`, `Update`, `Delete`
+  or `Announce`, raw or shaped, whose `to`/`cc` name someone but not the Public
+  collection is never served in public. It goes to the followers only when it
+  names them, and to each account it names; its community `audience` gets
+  nothing, because that would announce it to all its members.
+  - A bare object keeps its own addressing on the `Create`. One with no
+    addressing at all stays public, as before.
+  - An `Update` or `Delete` that names nobody takes the addressing of the
+    restricted `Create` that it is about.
+  - A public post stays public: an `Update` of it that names fewer readers is
+    `400`, because the old text would stay readable, and its `Delete` is public
+    whoever it names.
+  - `as:Public` and `Public` (AP §5.6) count as the Public collection, and so
+    does that collection in `audience`. An entry of `to`/`cc`/`bto`/`bcc` that
+    has no id is `400`.
+  - Rows that an older version stored as public are marked once, on the first
+    start.
 - **Public-plus-blind is allowed.** Explicit public addressing alongside
   `bto` keeps the ordinary fan-out and public listing; the blind recipients
   are simply additional targeted deliveries, invisible in every served copy.
@@ -596,25 +662,28 @@ design; summary:
 
 ### Remote interactions (`createRemoteInteraction`)
 
-When a visitor to another fediverse site presses Follow and names this site as
-their home server, the browser is sent here with the web address of the account
+When a visitor to another fediverse site presses Follow, Reply, Boost or
+Favourite and names this site as their home server, the browser is sent here with the web address of the account
 or post. `createRemoteInteraction({ config, actor, authenticateOwner,
 signingKey })` is that page. The composer mounts it; its usual path is
 `/authorize_interaction`, because
 [Mastodon uses that path](https://github.com/mastodon/mastodon/blob/main/app/javascript/entrypoints/remote_interaction_helper.ts)
 when the home server's WebFinger answer has no template.
 `remoteInteractionLinks(url)` gives the templates for that answer: OStatus
-`subscribe`, and the `Follow` intent of
+`subscribe`, and the `Follow` and `Object` intents of
 [FEP-3b86](https://w3id.org/fep/3b86).
 
 - **Input.** `uri` (or `acct`): an `https:` web address, an object id, or a
-  handle. Mastodon does not say which button the visitor pressed.
+  handle. Mastodon does not say which button the visitor pressed, so the page
+  for a post offers every action.
 - **Owner only.** `authenticateOwner(request)` MUST answer `true` before
   anything is fetched, shown or changed, on `GET` and on `POST`. Any `Response`
   it returns is sent as it is. The package ships no sign-in.
-- **A `GET` MUST NOT follow.** It shows who would be followed. The follow needs
-  the form, whose token is an HMAC over this actor, the target's id and an
-  expiry (15 minutes). A form that `Sec-Fetch-Site` or `Origin` shows to come
+- **A `GET` MUST NOT change anything.** It shows the account or the post. Each
+  action needs the form, whose token is an HMAC over this actor, the target and
+  an expiry (15 minutes, or 1 hour for a post, whose form holds a text). For a
+  post, the target is all that the page read about it, so the submit asks the
+  other server nothing. A form that `Sec-Fetch-Site` or `Origin` shows to come
   from another site is refused. The page cannot be framed.
 - **Fetches** go through `@dwk/safe-fetch`, `https:` only, signed as this actor.
   Only an AS2 media type is read, and an object counts only when the document
@@ -623,14 +692,33 @@ when the home server's WebFinger answer has no template.
 - **Moved accounts.** When the account names a new address that lists it in
   `alsoKnownAs`, the page shows and follows the new one, as the delivery path
   does (#645).
+- **Posts.** A `Note`, `Article`, `Page`, `Question`, `Event`, `Image`, `Audio`
+  or `Video` whose `attributedTo` names an account on its own origin. The page
+  shows the author and the start of the text, or only the content warning when
+  it has one.
+  - **Like and boost** act and are delivered as from the Mastodon client API,
+    with an undo. The actor need not hold the post. A boost of a post that is
+    not held is delivered, but does not show on the owner's profile in an app.
+  - **Reply:** plain text, 500 characters at most, published as from the Mastodon
+    client API. The owner chooses who can see it, but it MUST NOT be for more
+    people than the post: for a post that is not public or unlisted, only the
+    people it mentions. A reply that is not sent comes back with its text. A
+    content warning of the post goes to the reply too. The
+    same text from one form is published once.
+  - There is no form for a post by an account that the owner blocks, and a
+    submit checks the block again. A poll cannot be voted in.
 - **State.** The page shows no form for an account that is followed, requested
   or blocked, or whose old address is blocked. The Durable Object makes the same
   check together with the insert, so two submits at the same time send one
   `Follow`.
-- **Not covered yet:** reply, `Like` and `Announce`. A post gets a page that
-  says so. They need more than this page: an owner's `Like` or `Announce` goes
-  to the followers and a named `audience`, not to the author of the post. The
-  FEP's `Object`, `Like` and `Announce` intents are not advertised until then.
+- **Waiting for the answer.** While a follow is requested, a script on the page
+  asks for its state (`?check=<account id>`, owner only like the rest) and shows
+  the answer when it comes. The state is read from this site, never from the
+  other server. The time between two questions grows, and a hidden page does not
+  ask. This is the only page here with a script; its CSP allows that one script
+  by nonce. Without scripts, the page says to reload it.
+- The FEP's `Like`, `Announce` and `Create` intents are not advertised, because
+  the page is the same for all of them.
 
 There is no route claim for it in `catalog.json`: it needs an owner sign-in from
 the composer, so a composer that only reads the catalog cannot mount it.

@@ -1,5 +1,18 @@
 # @dwk/activitypub
 
+## 1.0.0-beta.25
+
+### Minor Changes
+
+- d287340: Search in the Mastodon client API: the accounts and posts that the site knows, and an account that is not known yet by its full handle (`@name@host`) or its `https:` address. It does not search the network or hashtags.
+
+### Patch Changes
+
+- 1676dfb: List a boost as a `reblog` notification in the Mastodon client API only when it is a boost of the owner's own post. Each boost by a followed account of someone else's post was listed too.
+- Updated dependencies [d287340]
+- Updated dependencies [1676dfb]
+  - @dwk/mastodon-api@1.0.0-beta.7
+
 ## 1.0.0-beta.24
 
 ### Patch Changes

@@ -6,7 +6,7 @@
  * zeros otherwise (clients render zeros fine).
  */
 
-import { authenticateBearer } from "./auth.js";
+import { authenticateBearer, tokenHasScope } from "./auth.js";
 import type {
   BackendEntry,
   BackendPage,
@@ -21,7 +21,13 @@ import {
   remoteAccountEntity,
   statusEntity,
 } from "./entities.js";
-import { accountRequired, invalidToken, recordNotFound } from "./errors.js";
+import {
+  accountRequired,
+  insufficientScope,
+  invalidToken,
+  mastodonError,
+  recordNotFound,
+} from "./errors.js";
 import type { RouteContext } from "./handler.js";
 import { buildLinkHeader, pageQuery } from "./pagination.js";
 import { createMastodonStore } from "./store.js";
@@ -127,6 +133,52 @@ export async function handleRelationships(
       : []),
     ...rows.map(({ actor, ...state }) => relationshipEntity(actor, state)),
   ]);
+}
+
+/**
+ * `POST /api/v1/accounts/:id/follow` and `/unfollow` — part of the opt-in write
+ * surface, with the same gate as `POST /api/v1/statuses`. The `reblogs` and
+ * `notify` options are not supported, and are ignored.
+ *
+ * @see https://docs.joinmastodon.org/methods/accounts/#follow
+ */
+export async function handleSetFollowing(
+  ctx: RouteContext,
+  id: string,
+  following: boolean,
+): Promise<Response> {
+  const { allowWrites, backend } = ctx.config;
+  if (!allowWrites || !backend?.setFollowing) return recordNotFound();
+  const token = await authenticateBearer(
+    ctx.request,
+    createMastodonStore(ctx.env),
+  );
+  if (!token) return invalidToken();
+  if (token.accountId === null) return accountRequired();
+  if (!tokenHasScope(token.scope, "write:follows")) return insufficientScope();
+  if (id === OWNER_ACCOUNT_ID) {
+    return mastodonError(403, "Following your own account is not allowed");
+  }
+  const actorIri = decodeRemoteAccountId(id);
+  if (!actorIri) return recordNotFound();
+
+  let state = await backend.setFollowing(actorIri, following);
+  if (following) {
+    if (state.blocking) {
+      return mastodonError(403, "This action is not allowed");
+    }
+    // The id does not name an account that can be followed.
+    if (!state.following && !state.requested) return recordNotFound();
+    // As Mastodon does: the `Accept` of an account that approves everyone is a
+    // matter of seconds, so the button need not say "requested" until then.
+    if (state.requested) {
+      const profile = await backend.actorProfile?.(actorIri);
+      if (profile?.locked === false) {
+        state = { ...state, following: true, requested: false };
+      }
+    }
+  }
+  return Response.json(relationshipEntity(actorIri, state));
 }
 
 /** Whether a boolean query param is set (`true` or `1`). */

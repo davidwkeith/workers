@@ -13,19 +13,8 @@
  * is running now finds nothing to re-arm, then delete the alarm. This file is
  * outside `src/`, so it is never built or published.
  */
-import { env, listDurableObjectIds, runInDurableObject } from "cloudflare:test";
 import { afterAll } from "vitest";
 
-import type { ActivityPubEnv } from "../src/config.js";
-import { ALARM_QUEUES } from "../src/object.js";
+import { clearActorAlarms } from "./actor-alarms.js";
 
-afterAll(async () => {
-  const namespace = (env as unknown as ActivityPubEnv).ACTOR;
-  for (const id of await listDurableObjectIds(namespace)) {
-    await runInDurableObject(namespace.get(id), async (_instance, state) => {
-      for (const table of ALARM_QUEUES)
-        state.storage.sql.exec(`DELETE FROM ${table}`);
-      await state.storage.deleteAlarm();
-    });
-  }
-});
+afterAll(clearActorAlarms);

@@ -77,12 +77,14 @@ export async function registerApp(
 /**
  * Complete the whole login flow through the real endpoints and return a
  * usable bearer token. `grantType` selects an owner-bound token
- * (`authorization_code`) or an app-level one (`client_credentials`).
+ * (`authorization_code`) or an app-level one (`client_credentials`); `scopes`
+ * replaces the usual ones.
  */
 export async function obtainAccessToken(
   grantType: "authorization_code" | "client_credentials" = "authorization_code",
+  scopes?: string,
 ): Promise<string> {
-  const app = await registerApp();
+  const app = await registerApp(scopes === undefined ? {} : { scopes });
   const fields: Record<string, string> = {
     grant_type: grantType,
     client_id: app.client_id,

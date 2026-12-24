@@ -25,6 +25,13 @@ describe("tokenHasScope", () => {
     expect(tokenHasScope("read", "write")).toBe(false);
   });
 
+  it("follow covers the relationship scopes, and nothing else", () => {
+    for (const resource of ["follows", "blocks", "mutes"]) {
+      expect(tokenHasScope("read follow", `write:${resource}`)).toBe(true);
+    }
+    expect(tokenHasScope("read follow", "write")).toBe(false);
+  });
+
   it("tolerates arbitrary whitespace and empty segments", () => {
     expect(tokenHasScope("  read   write  ", "write")).toBe(true);
     expect(tokenHasScope("", "write")).toBe(false);

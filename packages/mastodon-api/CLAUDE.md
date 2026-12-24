@@ -12,21 +12,31 @@ OAuth flow, instance documents, `verify_credentials`, markers, and a
 data-driven stub roster. Phase 2 (#349) adds timelines/notifications through
 the `MastodonBackend` seam, implemented by `@dwk/activitypub`'s
 `createActivitypubMastodonApi` adapter. With `config.allowWrites` enabled, the
-owner can also post statuses and manage pending follow requests
-(authorize/reject) — see "Key constraints" below.
+owner can also post, reply and delete, like and boost, follow and unfollow accounts, and manage pending
+follow requests (authorize/reject) — see "Key constraints" below.
 
 ## Spec
 
 `spec/packages/mastodon-api.md` — authoritative requirements. Design doc:
 `spec/mastodon-client-api.md` (#327).
 
+## Schema check
+
+A new route needs a sample in `scripts/mastodon-schema/samples.mjs`, and its line
+removed from `conformance/mastodon-client-api/calls.json`; else CI fails. Run
+`pnpm build && pnpm mastodon-schema:check`. See
+`conformance/mastodon-client-api/README.md`.
+
 ## Key constraints
 
 - **Read-only by default; opt-in owner-scoped write surface.** With
   `config.allowWrites` absent/`false`, every write route answers `404` and
   the bearer-token exception stays strictly read-only. When enabled, a
-  `write`-scoped, owner-bound bearer may post statuses
-  (`POST /api/v1/statuses`) and manage pending follow requests
+  `write`-scoped, owner-bound bearer may post, reply and delete
+  (`POST /api/v1/statuses`, `DELETE /api/v1/statuses/:id`), like and
+  boost (`POST /api/v1/statuses/:id/favourite`/`reblog` and their undos),
+  follow and unfollow (`POST /api/v1/accounts/:id/follow`/`unfollow`) and
+  manage pending follow requests
   (`POST /api/v1/follow_requests/:id/authorize`/`reject`). See
   `spec/packages/mastodon-api.md` § Write surface.
 - **Profile edits have their own opt-in.** `PATCH

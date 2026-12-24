@@ -10,6 +10,7 @@ import {
   handleAccountStatuses,
   handleGetAccount,
   handleRelationships,
+  handleSetFollowing,
   handleVerifyAccountCredentials,
 } from "./accounts.js";
 import { handleUpdateCredentials } from "./accounts-update.js";
@@ -21,6 +22,7 @@ import {
   handleFollowRequests,
 } from "./follow-requests.js";
 import { handleInstanceV1, handleInstanceV2 } from "./instance.js";
+import { handleInteractedWith, handleSetInteraction } from "./interactions.js";
 import { handleGetMarkers, handleSaveMarkers } from "./markers.js";
 import {
   handleGroupedNotifications,
@@ -29,7 +31,7 @@ import {
 import { handleAuthorize, handleRevoke, handleToken } from "./oauth-flow.js";
 import { handleAccountSearch, handleSearch } from "./search.js";
 import { handleGetStatus, handleGetStatusContext } from "./statuses.js";
-import { handleCreateStatus } from "./statuses-write.js";
+import { handleCreateStatus, handleDeleteStatus } from "./statuses-write.js";
 import { stubRouteEntries } from "./stubs.js";
 import { handleHomeTimeline } from "./timelines.js";
 
@@ -64,6 +66,7 @@ const ROUTES: ReadonlyMap<string, RouteHandler> = new Map<string, RouteHandler>(
     ["GET /api/v1/notifications", handleNotifications],
     ["GET /api/v2/notifications", handleGroupedNotifications],
     ["GET /api/v1/follow_requests", handleFollowRequests],
+    ["GET /api/v1/favourites", (ctx) => handleInteractedWith(ctx, "favourite")],
     ["GET /oauth/authorize", handleAuthorize],
     ["POST /oauth/token", handleToken],
     ["POST /oauth/revoke", handleRevoke],
@@ -80,6 +83,18 @@ const DYNAMIC_ROUTES: readonly [string, RegExp, DynamicRouteHandler][] = [
     /^\/api\/v1\/statuses\/([^/]+)$/,
     (ctx, id) => handleGetStatus(ctx, id),
   ],
+  [
+    "DELETE",
+    /^\/api\/v1\/statuses\/([^/]+)$/,
+    (ctx, id) => handleDeleteStatus(ctx, id),
+  ],
+  ...(["favourite", "reblog"] as const).flatMap((kind) =>
+    [true, false].map((active): (typeof DYNAMIC_ROUTES)[number] => [
+      "POST",
+      new RegExp(`^/api/v1/statuses/([^/]+)/${active ? "" : "un"}${kind}$`),
+      (ctx, id) => handleSetInteraction(ctx, id, kind, active),
+    ]),
+  ),
   [
     "GET",
     /^\/api\/v1\/statuses\/([^/]+)\/context$/,
@@ -99,6 +114,16 @@ const DYNAMIC_ROUTES: readonly [string, RegExp, DynamicRouteHandler][] = [
     "GET",
     /^\/api\/v1\/accounts\/([^/]+)\/(?:followers|following|featured_tags)$/,
     (ctx, id) => handleAccountCompanionStub(ctx, id),
+  ],
+  [
+    "POST",
+    /^\/api\/v1\/accounts\/([^/]+)\/follow$/,
+    (ctx, id) => handleSetFollowing(ctx, id, true),
+  ],
+  [
+    "POST",
+    /^\/api\/v1\/accounts\/([^/]+)\/unfollow$/,
+    (ctx, id) => handleSetFollowing(ctx, id, false),
   ],
   [
     "POST",

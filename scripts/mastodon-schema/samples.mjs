@@ -1,0 +1,438 @@
+/**
+ * The requests that the Mastodon schema check sends to `@dwk/mastodon-api`, and
+ * the fixed data behind them. One sample per supported call is enough; each one
+ * must answer 2xx for the signed-in owner.
+ *
+ * To add a call: remove its line from conformance/mastodon-client-api/calls.json
+ * and add a sample here. When the call needs a new `MastodonBackend` method, add
+ * that method to `backend` with data that fills as many fields as possible.
+ */
+
+/** The origin of the site under test. */
+export const ORIGIN = "https://owner.example";
+const REMOTE = "https://remote.example/users/alice";
+const GROUP = "https://group.example/c/cats";
+const AT = Date.UTC(2026, 11, 24, 16, 0, 0);
+
+/** The id of the remote account, as `@dwk/mastodon-api` encodes it. */
+export const REMOTE_ACCOUNT_ID = `r_${Buffer.from(REMOTE).toString("base64url")}`;
+
+const actorProfiles = {
+  [REMOTE]: {
+    actor: REMOTE,
+    preferredUsername: "alice",
+    name: "Alice",
+    summary: "<p>Hello</p>",
+    url: "https://remote.example/@alice",
+    icon: "https://remote.example/avatar.png",
+    image: "https://remote.example/header.png",
+    published: "2020-01-02T00:00:00Z",
+    locked: true,
+    bot: false,
+    group: false,
+    fields: [{ name: "Site", value: '<a href="https://a.example">a</a>' }],
+    counts: { followers: 3, following: 2, statuses: 1 },
+  },
+};
+
+function note(id, fields = {}) {
+  return {
+    id: `https://remote.example/notes/${id}`,
+    type: "Note",
+    content: `<p>Post ${id}</p>`,
+    published: "2026-12-24T15:00:00Z",
+    ...fields,
+  };
+}
+
+function entry(id, activity, fields = {}) {
+  return {
+    id,
+    activity: {
+      id: `https://remote.example/activities/${id}`,
+      type: "Create",
+      actor: REMOTE,
+      ...activity,
+    },
+    receivedAt: AT,
+    objectType: "Note",
+    relayedBy: null,
+    source: 0,
+    actorProfiles,
+    ...fields,
+  };
+}
+
+const ownerPost = entry(
+  "100",
+  {
+    actor: `${ORIGIN}/users/owner`,
+    object: note("100", { id: `${ORIGIN}/notes/100` }),
+  },
+  { source: 1, interactions: { replies: 1, favourites: 2, reblogs: 3 } },
+);
+
+/** One entry for each way that a status can look. */
+const timeline = [
+  ownerPost,
+  entry("101", {
+    object: note("101", {
+      summary: "Content warning",
+      sensitive: true,
+      attachment: [
+        {
+          type: "Document",
+          mediaType: "image/png",
+          url: "https://remote.example/a.png",
+          name: "Alternative text",
+          blurhash: "LEHV6nWB2yk8pyo0adR*.7kCMdnj",
+        },
+        { type: "Video", url: "https://remote.example/b.mp4" },
+        { type: "Audio", url: "https://remote.example/c.mp3" },
+        { type: "Document", url: "https://remote.example/d.bin" },
+        { type: "Link", href: "https://a.example/preview" },
+      ],
+    }),
+  }),
+  // A reply to the owner's post.
+  entry(
+    "102",
+    { object: note("102", { inReplyTo: `${ORIGIN}/notes/100` }) },
+    { inReplyTo: { id: "100", authorIri: null, authorIsOwner: true } },
+  ),
+  // A boost of a held post, and a boost of a post that is not held.
+  entry(
+    "103",
+    { type: "Announce", object: `${ORIGIN}/notes/100` },
+    {
+      objectType: null,
+      boost: {
+        id: "100",
+        authorIri: null,
+        authorIsOwner: true,
+        object: ownerPost.activity.object,
+      },
+    },
+  ),
+  entry(
+    "104",
+    { type: "Announce", object: "https://other.example/notes/1" },
+    { objectType: null },
+  ),
+  // A quote of a held post.
+  entry(
+    "105",
+    { object: note("105") },
+    {
+      quote: {
+        id: "101",
+        authorIri: REMOTE,
+        authorIsOwner: false,
+        object: note("101"),
+      },
+    },
+  ),
+  // A post that a group relayed.
+  entry("106", { object: note("106") }, { relayedBy: GROUP }),
+  // An author with no cached profile.
+  entry("107", { object: note("107") }, { actorProfiles: {} }),
+];
+
+const notifications = [
+  entry("201", { type: "Like", object: `${ORIGIN}/notes/100` }),
+  entry("202", { type: "Announce", object: `${ORIGIN}/notes/100` }),
+  entry("203", { type: "Follow", object: `${ORIGIN}/users/owner` }),
+  timeline[2],
+];
+
+const relationship = (actor) => ({
+  actor,
+  following: true,
+  requested: false,
+  followedBy: true,
+  requestedBy: false,
+  blocking: false,
+});
+
+const page = (entries) => async () => ({ entries });
+
+/** @type {import("../../packages/mastodon-api/src/backend.js").MastodonBackend} */
+const backend = {
+  account: async () => ({
+    counts: { followers: 5, following: 4, statuses: 3 },
+    profile: {
+      displayName: "Owner",
+      note: "<p>About <strong>me</strong></p>",
+      fields: [{ name: "Site", value: '<a href="https://a.example">a</a>' }],
+      source: {
+        note: "About **me**",
+        fields: [{ name: "Site", value: "https://a.example" }],
+      },
+    },
+  }),
+  updateProfile: async () => {},
+  timeline: page(timeline),
+  ownStatuses: page([ownerPost]),
+  accountStatuses: page([timeline[1]]),
+  notifications: page(notifications),
+  entry: async (id) => timeline.find((item) => item.id === id) ?? null,
+  context: async () => ({
+    ancestors: [ownerPost],
+    descendants: [timeline[1]],
+  }),
+  actorProfile: async (actor) => actorProfiles[actor] ?? null,
+  relationships: async (actors) => actors.map((actor) => relationship(actor)),
+  setFollowing: async (actor, following) => ({
+    ...relationship(actor),
+    following,
+  }),
+  search: async () => ({
+    accounts: [actorProfiles[REMOTE]],
+    statuses: [ownerPost, timeline[1]],
+  }),
+  followRequests: async () => [{ actor: REMOTE, addedAt: AT }],
+  respondToFollowRequest: async () => {},
+  publishStatus: async () => ownerPost,
+  deleteStatus: async () => ownerPost,
+  setInteraction: async (id, kind, active) => ({
+    ...timeline.find((item) => item.id === id),
+    viewer: {
+      favourited: kind === "favourite" && active,
+      reblogged: kind === "reblog" && active,
+    },
+  }),
+  interactedWith: page([
+    { ...timeline[1], viewer: { favourited: true, reblogged: false } },
+  ]),
+};
+
+const base = {
+  baseUrl: ORIGIN,
+  approveAuthorization: async () => ({ approved: true }),
+  allowWrites: true,
+  backend,
+};
+
+/**
+ * Every sample runs once per configuration: a site that fills in each optional
+ * setting, and a site that gives only the required ones.
+ */
+export const CONFIGS = {
+  full: {
+    ...base,
+    softwareVersion: "1.2.3",
+    instance: {
+      title: "Owner's site",
+      description: "A site",
+      contactEmail: "owner@owner.example",
+      languages: ["en"],
+      thumbnail: `${ORIGIN}/thumbnail.png`,
+    },
+    account: {
+      username: "owner",
+      displayName: "Owner",
+      note: "<p>About</p>",
+      url: `${ORIGIN}/`,
+      avatar: `${ORIGIN}/avatar.png`,
+      header: `${ORIGIN}/header.png`,
+      createdAt: "2020-01-02T00:00:00Z",
+    },
+  },
+  minimal: {
+    ...base,
+    instance: { title: "Owner's site" },
+    account: { username: "owner" },
+  },
+};
+
+const REDIRECT_URI = "app://oauth-callback";
+
+const json = (body) => ({
+  method: "POST",
+  headers: { "content-type": "application/json" },
+  body: JSON.stringify(body),
+});
+
+const form = (fields) => ({
+  method: "POST",
+  headers: { "content-type": "application/x-www-form-urlencoded" },
+  body: new URLSearchParams(fields).toString(),
+});
+
+/**
+ * The login flow. Its answers are checked like all others, and it gives the
+ * tokens for the other samples.
+ *
+ * @param {(call: string, path: string, init?: RequestInit) => Promise<Response>} send
+ */
+export async function signIn(send) {
+  const app = await (
+    await send(
+      "POST /api/v1/apps",
+      "/api/v1/apps",
+      json({
+        client_name: "Schema check",
+        redirect_uris: REDIRECT_URI,
+        scopes: "read write follow push",
+        website: "https://app.example",
+      }),
+    )
+  ).json();
+  const query = new URLSearchParams({
+    client_id: app.client_id,
+    redirect_uri: REDIRECT_URI,
+    response_type: "code",
+    scope: "read write follow push",
+  });
+  const redirect = await send(
+    "GET /oauth/authorize",
+    `/oauth/authorize?${query}`,
+  );
+  const client = {
+    client_id: app.client_id,
+    client_secret: app.client_secret,
+  };
+  const code = new URL(redirect.headers.get("location")).searchParams.get(
+    "code",
+  );
+  const token = async (fields) =>
+    (
+      await (
+        await send(
+          "POST /oauth/token",
+          "/oauth/token",
+          form({ ...client, ...fields }),
+        )
+      ).json()
+    ).access_token;
+  const owner = await token({
+    grant_type: "authorization_code",
+    redirect_uri: REDIRECT_URI,
+    code,
+  });
+  const application = await token({ grant_type: "client_credentials" });
+  await send(
+    "POST /oauth/revoke",
+    "/oauth/revoke",
+    form({
+      ...client,
+      token: await token({ grant_type: "client_credentials" }),
+    }),
+  );
+  return { owner, application };
+}
+
+const get = (call, path = call.slice("GET ".length)) => ({ call, path });
+
+/**
+ * @typedef {object} Sample
+ * @property {string} call `METHOD /path/{parameter}`, as the schema has it.
+ * @property {string} path The path and query to request.
+ * @property {RequestInit} [init]
+ * @property {boolean} [fixed] The answer is a constant, and so a stub.
+ */
+
+/** @type {Sample[]} */
+export const SAMPLES = [
+  get("GET /api/v1/apps/verify_credentials"),
+  get("GET /api/v1/instance"),
+  get("GET /api/v2/instance"),
+  get("GET /api/v1/accounts/verify_credentials"),
+  {
+    call: "PATCH /api/v1/accounts/update_credentials",
+    path: "/api/v1/accounts/update_credentials",
+    init: { ...json({ display_name: "Owner" }), method: "PATCH" },
+  },
+  get(
+    "GET /api/v1/accounts/relationships",
+    `/api/v1/accounts/relationships?id[]=${REMOTE_ACCOUNT_ID}`,
+  ),
+  get("GET /api/v1/accounts/search", "/api/v1/accounts/search?q=e"),
+  get("GET /api/v2/search", "/api/v2/search?q=e"),
+  get("GET /api/v1/accounts/{id}", "/api/v1/accounts/1"),
+  get("GET /api/v1/accounts/{id}", `/api/v1/accounts/${REMOTE_ACCOUNT_ID}`),
+  get("GET /api/v1/accounts/{id}/statuses", "/api/v1/accounts/1/statuses"),
+  get(
+    "GET /api/v1/accounts/{id}/statuses",
+    `/api/v1/accounts/${REMOTE_ACCOUNT_ID}/statuses`,
+  ),
+  get("GET /api/v1/accounts/{id}/followers", "/api/v1/accounts/1/followers"),
+  get("GET /api/v1/accounts/{id}/following", "/api/v1/accounts/1/following"),
+  get(
+    "GET /api/v1/accounts/{id}/featured_tags",
+    "/api/v1/accounts/1/featured_tags",
+  ),
+  get("GET /api/v1/timelines/home"),
+  get("GET /api/v1/notifications"),
+  get("GET /api/v2/notifications"),
+  get("GET /api/v1/statuses/{id}", "/api/v1/statuses/101"),
+  get("GET /api/v1/statuses/{id}/context", "/api/v1/statuses/101/context"),
+  {
+    call: "POST /api/v1/statuses",
+    path: "/api/v1/statuses",
+    init: json({ status: "Hello" }),
+  },
+  {
+    call: "DELETE /api/v1/statuses/{id}",
+    path: "/api/v1/statuses/100",
+    init: { method: "DELETE" },
+  },
+  ...["favourite", "unfavourite", "reblog", "unreblog"].map((action) => ({
+    call: `POST /api/v1/statuses/{id}/${action}`,
+    path: `/api/v1/statuses/101/${action}`,
+    init: { method: "POST" },
+  })),
+  {
+    call: "POST /api/v1/markers",
+    path: "/api/v1/markers",
+    init: json({ home: { last_read_id: "100" } }),
+  },
+  get("GET /api/v1/markers", "/api/v1/markers?timeline[]=home"),
+  {
+    call: "POST /api/v1/accounts/{id}/follow",
+    path: `/api/v1/accounts/${REMOTE_ACCOUNT_ID}/follow`,
+    init: { method: "POST" },
+  },
+  {
+    call: "POST /api/v1/accounts/{id}/unfollow",
+    path: `/api/v1/accounts/${REMOTE_ACCOUNT_ID}/unfollow`,
+    init: { method: "POST" },
+  },
+  get("GET /api/v1/follow_requests"),
+  {
+    call: "POST /api/v1/follow_requests/{account_id}/authorize",
+    path: `/api/v1/follow_requests/${REMOTE_ACCOUNT_ID}/authorize`,
+    init: { method: "POST" },
+  },
+  {
+    call: "POST /api/v1/follow_requests/{account_id}/reject",
+    path: `/api/v1/follow_requests/${REMOTE_ACCOUNT_ID}/reject`,
+    init: { method: "POST" },
+  },
+  get("GET /api/v1/filters"),
+  get("GET /api/v2/filters"),
+  get("GET /api/v1/lists"),
+  get("GET /api/v1/custom_emojis"),
+  get("GET /api/v1/announcements"),
+  get("GET /api/v1/conversations"),
+  get("GET /api/v1/favourites"),
+  get("GET /api/v1/bookmarks"),
+  { ...get("GET /api/v1/preferences"), fixed: true },
+  get("GET /api/v1/suggestions"),
+  get("GET /api/v2/suggestions"),
+  get("GET /api/v1/trends/links"),
+  get("GET /api/v1/trends/statuses"),
+  get("GET /api/v1/trends/tags"),
+];
+
+const ref = (name) => ({ $ref: `#/components/schemas/${name}` });
+
+/** Shapes that the schema leaves out, or has wrong. */
+export const ANSWER_SCHEMAS = {
+  // The schema gives no shape, although it has the entity.
+  "GET /api/v1/preferences": ref("Preferences"),
+  // The schema says one V1::Filter; the documentation says a list of them.
+  "GET /api/v1/filters": { type: "array", items: ref("V1Filter") },
+  // The schema also permits a ScheduledStatus, which no sample asks for.
+  "POST /api/v1/statuses": ref("Status"),
+};

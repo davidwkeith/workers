@@ -197,6 +197,8 @@ export function configsFor(env: ConformanceEnv): TargetConfigs {
         createdAt: "2026-07-05T18:30:44.000Z",
       },
       approveAuthorization: approveMastodonAuthorization(env),
+      // So that the write routes get a client-QA run here before a release.
+      allowWrites: true,
     },
     micropub: { baseUrl: base, me, acceptBearerTokens: true },
     microsub: { baseUrl: base, me },

@@ -5,8 +5,10 @@
  * Mastodon-API clients (Pixelfed's app, Tusky, Elk) log in via the
  * Mastodon-shaped app OAuth flow — built on `@dwk/oauth`'s building blocks,
  * with opaque SHA-256-hashed bearer tokens in D1 as the repo's documented,
- * mitigated exception to the DPoP-everywhere rule — and browse a surface that is
- * **read-only** unless the deployment opts in to the owner's writes. The Durable-Object-backed data arrives through the injected
+ * mitigated exception to the DPoP-everywhere rule — and browse. The surface is
+ * **read-only** unless the deployment opts in to the owner's writes: posts,
+ * likes, boosts and follows (`allowWrites`), or the profile (a backend with
+ * `updateProfile`). The Durable-Object-backed data arrives through the injected
  * {@link MastodonBackend} seam, which `@dwk/activitypub`'s
  * `createActivitypubMastodonApi` adapter implements (the webdav/solid-pod
  * precedent); the protocol core here has no DO knowledge and tests against
@@ -34,6 +36,9 @@ export type {
   BackendOwnerProfile,
   BackendProfileField,
   BackendProfileUpdate,
+  BackendCursorPage,
+  BackendHeldPost,
+  BackendInteraction,
   BackendPage,
   BackendPageQuery,
   BackendEntry,
@@ -43,7 +48,10 @@ export type {
   BackendSearchQuery,
   BackendSearchResults,
   BackendStatusFilter,
+  BackendViewer,
   BackendPublishInput,
+  BackendRefusal,
+  Visibility,
 } from "./backend.js";
 export { htmlToMarkdown, markdownToHtml } from "./markdown.js";
 export { mastodonError, RetryLaterError } from "./errors.js";

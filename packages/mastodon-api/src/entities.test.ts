@@ -99,6 +99,7 @@ describe("credentialAccountEntity", () => {
       created_at: "2024-01-01T00:00:00.000Z",
       note: "<p>hi</p>",
       url: "https://owner.example/@owner",
+      uri: "https://owner.example/users/owner",
       avatar: "https://owner.example/avatar.png",
       avatar_static: "https://owner.example/avatar.png",
       header: TRANSPARENT_PIXEL,
@@ -127,6 +128,7 @@ describe("credentialAccountEntity", () => {
     expect(entity.display_name).toBe("owner");
     expect(entity.note).toBe("");
     expect(entity.url).toBe("https://owner.example/users/owner");
+    expect(entity.uri).toBe("https://owner.example/users/owner");
     expect(entity.avatar).toBe(TRANSPARENT_PIXEL);
     expect(entity.created_at).toBe("1970-01-01T00:00:00.000Z");
   });
@@ -189,6 +191,7 @@ describe("instance entities", () => {
     });
     expect(v1.registrations).toBe(false);
     expect(v1.version).toBe("4.2.0 (compatible; dwk-workers/0.1.0)");
+    expect(v1.rules).toEqual([]);
   });
 
   it("emits v2 with domain, usage, and closed registrations", () => {
@@ -202,6 +205,13 @@ describe("instance entities", () => {
     });
     expect(v2.contact).toEqual({ email: "me@owner.example", account: null });
     expect(v2.rules).toEqual([]);
+    expect(v2.configuration).toMatchObject({ translation: { enabled: false } });
+  });
+
+  it("always gives v2 a thumbnail URL, which is not nullable there", () => {
+    expect(instanceV2Entity(minimal, "owner.example").thumbnail).toEqual({
+      url: TRANSPARENT_PIXEL,
+    });
   });
 });
 
@@ -602,6 +612,52 @@ describe("statusEntity", () => {
     expect(status.reblog).toBeNull();
   });
 
+  it("never gives a row id as the url of a boost", () => {
+    const entry = (id?: string): BackendEntry => ({
+      id: encodeSnowflake(1_753_000_000_002, 1),
+      receivedAt: 1_753_000_000_002,
+      objectType: null,
+      relayedBy: null,
+      activity: {
+        ...(id ? { id } : {}),
+        type: "Announce",
+        actor: "https://remote.example/users/booster",
+        object: "https://origin.example/notes/unknown",
+      },
+    });
+    const id = "https://remote.example/activities/boost3";
+    const status = statusEntity(entry(id), { baseUrl });
+    expect(status.uri).toBe(id);
+    expect(status.url).toBe(id);
+    expect(statusEntity(entry(), { baseUrl }).url).toBeNull();
+  });
+
+  it("serializes a remote id for url, and keeps uri as received", () => {
+    for (const [id, url] of [
+      ["https://remote.example/a b", "https://remote.example/a%20b"],
+      [" https://remote.example/x\n", "https://remote.example/x"],
+      ["javascript:alert(1)", null],
+    ]) {
+      const status = statusEntity(
+        {
+          id: encodeSnowflake(1_753_000_000_002, 1),
+          receivedAt: 1_753_000_000_002,
+          objectType: null,
+          relayedBy: null,
+          activity: {
+            id,
+            type: "Announce",
+            actor: "https://remote.example/users/booster",
+            object: "https://origin.example/notes/unknown",
+          },
+        },
+        { baseUrl },
+      );
+      expect(status.uri).toBe(id);
+      expect(status.url).toBe(url);
+    }
+  });
+
   it("does not throw and produces safe empty content when object.content is a number", () => {
     const entry: BackendEntry = {
       id: encodeSnowflake(1_753_000_000_002, 1),
@@ -684,6 +740,7 @@ describe("remote account id round trip", () => {
     expect(account.username).toBe("alice");
     expect(account.acct).toBe("alice@remote.example");
     expect(account.url).toBe("https://remote.example/users/alice");
+    expect(account.uri).toBe("https://remote.example/users/alice");
     expect(account.avatar).toBeTruthy();
   });
 
@@ -699,6 +756,82 @@ describe("remote account id round trip", () => {
     const iri = "https://remote.example/users/名前🎉café";
     const id = encodeRemoteAccountId(iri);
     expect(decodeRemoteAccountId(id)).toBe(iri);
+  });
+});
+
+describe("statusEntity visibility and mentions", () => {
+  const PUBLIC = "https://www.w3.org/ns/activitystreams#Public";
+  const followers = "https://remote.example/users/alice/followers";
+  const status = (object: Record<string, unknown>) =>
+    statusEntity(
+      {
+        id: encodeSnowflake(1_753_000_000_020, 1),
+        receivedAt: 1_753_000_000_020,
+        objectType: "Note",
+        relayedBy: null,
+        activity: {
+          id: "https://remote.example/activities/v1",
+          type: "Create",
+          actor: "https://remote.example/users/alice",
+          object: { id: "https://remote.example/o/1", type: "Note", ...object },
+        },
+      },
+      { baseUrl: "https://owner.example" },
+    );
+
+  it.each([
+    ["public", { to: [PUBLIC], cc: [followers] }],
+    ["public", { to: "as:Public" }],
+    ["unlisted", { to: [followers], cc: [PUBLIC] }],
+    ["private", { to: followers }],
+    ["direct", { to: ["https://owner.example/users/owner"] }],
+    ["direct", {}],
+    ["direct", { to: 5, cc: { id: null } }],
+  ])("answers %s for %j", (visibility, addressing) => {
+    expect(status(addressing).visibility).toBe(visibility);
+  });
+
+  it("lists the accounts that a post mentions, each one once", () => {
+    const { mentions } = status({
+      tag: [
+        { type: "Hashtag", href: "https://remote.example/t/x", name: "#x" },
+        {
+          type: "Mention",
+          href: "https://a.example/users/bob",
+          name: "@bob@a.example",
+        },
+        { type: "Mention", href: "https://a.example/users/bob" },
+        { type: "Mention", href: "https://a.example/users/eve", name: "@eve" },
+        {
+          type: "Mention",
+          href: "https://owner.example/users/owner",
+          name: "@owner@owner.example",
+        },
+        { type: "Mention", href: "javascript:alert(1)", name: "@x@y.example" },
+        { type: "Mention", href: 5 },
+        null,
+      ],
+    });
+    expect(mentions).toEqual([
+      {
+        id: encodeRemoteAccountId("https://a.example/users/bob"),
+        username: "bob",
+        acct: "bob@a.example",
+        url: "https://a.example/users/bob",
+      },
+      {
+        id: encodeRemoteAccountId("https://a.example/users/eve"),
+        username: "eve",
+        acct: "eve@a.example",
+        url: "https://a.example/users/eve",
+      },
+      {
+        id: "1",
+        username: "owner",
+        acct: "owner",
+        url: "https://owner.example/users/owner",
+      },
+    ]);
   });
 });
 

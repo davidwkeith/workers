@@ -1,0 +1,256 @@
+{
+  "description": "Calls of the Mastodon client API that @dwk/mastodon-api does not support, grouped by the page of https://docs.joinmastodon.org/methods/ that describes them. \"planned\": no route answers it; \"(new in X)\" shows that it is newer than the version that the package reports. \"stub\": the answer has the correct shape, but it is always empty or fixed. \"left out: <reason>\": the owner decided not to support it. A call that is not here is supported. See README.md.",
+  "calls": {
+    "accounts": {
+      "POST /api/v1/accounts": "planned",
+      "GET /api/v1/accounts": "planned (new in 4.3.0)",
+      "POST /api/v1/accounts/{id}/block": "planned",
+      "POST /api/v1/accounts/{id}/endorse": "planned (new in 4.4.0)",
+      "GET /api/v1/accounts/{id}/endorsements": "planned (new in 4.4.0)",
+      "GET /api/v1/accounts/{id}/featured_tags": "stub",
+      "GET /api/v1/accounts/{id}/followers": "stub",
+      "GET /api/v1/accounts/{id}/following": "stub",
+      "GET /api/v1/accounts/{id}/identity_proofs": "planned",
+      "GET /api/v1/accounts/{id}/lists": "planned",
+      "POST /api/v1/accounts/{id}/mute": "planned",
+      "POST /api/v1/accounts/{id}/note": "planned",
+      "POST /api/v1/accounts/{id}/pin": "planned",
+      "POST /api/v1/accounts/{id}/remove_from_followers": "planned",
+      "POST /api/v1/accounts/{id}/unblock": "planned",
+      "POST /api/v1/accounts/{id}/unendorse": "planned (new in 4.4.0)",
+      "POST /api/v1/accounts/{id}/unmute": "planned",
+      "POST /api/v1/accounts/{id}/unpin": "planned",
+      "GET /api/v1/accounts/familiar_followers": "planned",
+      "GET /api/v1/accounts/lookup": "planned"
+    },
+    "announcements": {
+      "GET /api/v1/announcements": "stub",
+      "POST /api/v1/announcements/{id}/dismiss": "planned",
+      "PUT /api/v1/announcements/{id}/reactions/{name}": "planned",
+      "DELETE /api/v1/announcements/{id}/reactions/{name}": "planned"
+    },
+    "annual_reports": {
+      "GET /api/v1/annual_reports": "planned (new in 4.3.0)",
+      "GET /api/v1/annual_reports/{year}": "planned (new in 4.4.0)",
+      "POST /api/v1/annual_reports/{year}/generate": "planned (new in 4.6.0)",
+      "POST /api/v1/annual_reports/{year}/read": "planned (new in 4.3.0)",
+      "GET /api/v1/annual_reports/{year}/state": "planned (new in 4.6.0)"
+    },
+    "async_refreshes": {
+      "GET /api/v1_alpha/async_refreshes/{id}": "planned (new in 4.4.0)"
+    },
+    "blocks": {
+      "GET /api/v1/blocks": "planned"
+    },
+    "bookmarks": {
+      "GET /api/v1/bookmarks": "stub"
+    },
+    "collections": {
+      "GET /api/v1/accounts/{account_id}/collections": "planned (new in 4.6.0)",
+      "GET /api/v1/accounts/{account_id}/in_collections": "planned (new in 4.6.0)",
+      "POST /api/v1/collections": "planned (new in 4.6.0)",
+      "POST /api/v1/collections/{collection_id}/items": "planned (new in 4.6.0)",
+      "DELETE /api/v1/collections/{collection_id}/items/{id}": "planned (new in 4.6.0)",
+      "POST /api/v1/collections/{collection_id}/items/{id}/revoke": "planned (new in 4.6.0)",
+      "GET /api/v1/collections/{id}": "planned (new in 4.6.0)",
+      "PATCH /api/v1/collections/{id}": "planned (new in 4.6.0)",
+      "DELETE /api/v1/collections/{id}": "planned (new in 4.6.0)"
+    },
+    "conversations": {
+      "GET /api/v1/conversations": "stub",
+      "DELETE /api/v1/conversations/{id}": "planned",
+      "POST /api/v1/conversations/{id}/read": "planned"
+    },
+    "custom_emojis": {
+      "GET /api/v1/custom_emojis": "stub"
+    },
+    "directory": {
+      "GET /api/v1/directory": "planned"
+    },
+    "domain_blocks": {
+      "GET /api/v1/domain_blocks": "planned",
+      "POST /api/v1/domain_blocks": "planned",
+      "DELETE /api/v1/domain_blocks": "planned"
+    },
+    "emails": {
+      "POST /api/v1/emails/confirmations": "planned"
+    },
+    "endorsements": {
+      "GET /api/v1/endorsements": "planned"
+    },
+    "featured_tags": {
+      "GET /api/v1/featured_tags": "planned",
+      "POST /api/v1/featured_tags": "planned",
+      "DELETE /api/v1/featured_tags/{id}": "planned",
+      "GET /api/v1/featured_tags/suggestions": "planned"
+    },
+    "filters": {
+      "GET /api/v1/filters": "stub",
+      "POST /api/v1/filters": "planned",
+      "GET /api/v1/filters/{id}": "planned",
+      "PUT /api/v1/filters/{id}": "planned",
+      "DELETE /api/v1/filters/{id}": "planned",
+      "GET /api/v2/filters": "stub",
+      "POST /api/v2/filters": "planned",
+      "GET /api/v2/filters/{filter_id}/keywords": "planned",
+      "POST /api/v2/filters/{filter_id}/keywords": "planned",
+      "GET /api/v2/filters/{filter_id}/statuses": "planned",
+      "POST /api/v2/filters/{filter_id}/statuses": "planned",
+      "GET /api/v2/filters/{id}": "planned",
+      "PUT /api/v2/filters/{id}": "planned",
+      "DELETE /api/v2/filters/{id}": "planned",
+      "GET /api/v2/filters/keywords/{id}": "planned",
+      "PUT /api/v2/filters/keywords/{id}": "planned",
+      "DELETE /api/v2/filters/keywords/{id}": "planned",
+      "GET /api/v2/filters/statuses/{id}": "planned",
+      "DELETE /api/v2/filters/statuses/{id}": "planned"
+    },
+    "followed_tags": {
+      "GET /api/v1/followed_tags": "planned"
+    },
+    "grouped_notifications": {
+      "GET /api/v2/notifications/{group_key}": "planned (new in 4.3.0)",
+      "GET /api/v2/notifications/{group_key}/accounts": "planned (new in 4.3.0)",
+      "POST /api/v2/notifications/{group_key}/dismiss": "planned (new in 4.3.0)",
+      "GET /api/v2/notifications/unread_count": "planned"
+    },
+    "health": {
+      "GET /health": "planned"
+    },
+    "instance": {
+      "GET /api/v1/instance/activity": "planned",
+      "GET /api/v1/instance/domain_blocks": "planned",
+      "GET /api/v1/instance/extended_description": "planned",
+      "GET /api/v1/instance/peers": "planned",
+      "GET /api/v1/instance/privacy_policy": "planned",
+      "GET /api/v1/instance/rules": "planned",
+      "GET /api/v1/instance/terms_of_service": "planned (new in 4.4.0)",
+      "GET /api/v1/instance/terms_of_service/{date}": "planned (new in 4.4.0)",
+      "GET /api/v1/instance/translation_languages": "planned"
+    },
+    "lists": {
+      "GET /api/v1/lists": "stub",
+      "POST /api/v1/lists": "planned",
+      "GET /api/v1/lists/{id}": "planned",
+      "PUT /api/v1/lists/{id}": "planned",
+      "DELETE /api/v1/lists/{id}": "planned",
+      "GET /api/v1/lists/{id}/accounts": "planned",
+      "POST /api/v1/lists/{id}/accounts": "planned",
+      "DELETE /api/v1/lists/{id}/accounts": "planned"
+    },
+    "media": {
+      "POST /api/v1/media": "planned",
+      "GET /api/v1/media/{id}": "planned",
+      "DELETE /api/v1/media/{id}": "planned",
+      "PUT /api/v1/media/{id}": "planned",
+      "POST /api/v2/media": "planned"
+    },
+    "mutes": {
+      "GET /api/v1/mutes": "planned"
+    },
+    "notifications": {
+      "GET /api/v1/notifications/{id}": "planned",
+      "POST /api/v1/notifications/{id}/dismiss": "planned",
+      "POST /api/v1/notifications/clear": "planned",
+      "GET /api/v1/notifications/requests": "planned (new in 4.3.0)",
+      "GET /api/v1/notifications/requests/{id}": "planned (new in 4.3.0)",
+      "POST /api/v1/notifications/requests/{id}/accept": "planned (new in 4.3.0)",
+      "POST /api/v1/notifications/requests/{id}/dismiss": "planned (new in 4.3.0)",
+      "POST /api/v1/notifications/requests/accept": "planned (new in 4.3.0)",
+      "POST /api/v1/notifications/requests/dismiss": "planned (new in 4.3.0)",
+      "GET /api/v1/notifications/requests/merged": "planned (new in 4.3.0)",
+      "GET /api/v1/notifications/unread_count": "planned",
+      "GET /api/v2/notifications/policy": "planned (new in 4.3.0)",
+      "PATCH /api/v2/notifications/policy": "planned (new in 4.3.0)"
+    },
+    "oauth": {
+      "GET /oauth/userinfo": "planned (new in 4.4.0)",
+      "GET /.well-known/oauth-authorization-server": "planned (new in 4.3.0)"
+    },
+    "oembed": {
+      "GET /api/oembed": "planned"
+    },
+    "polls": {
+      "GET /api/v1/polls/{id}": "planned",
+      "POST /api/v1/polls/{id}/votes": "planned"
+    },
+    "preferences": {
+      "GET /api/v1/preferences": "stub"
+    },
+    "profile": {
+      "GET /api/v1/profile": "planned (new in 4.6.0)",
+      "PATCH /api/v1/profile": "planned (new in 4.6.0)",
+      "DELETE /api/v1/profile/avatar": "planned",
+      "DELETE /api/v1/profile/header": "planned"
+    },
+    "push": {
+      "POST /api/v1/push/subscription": "planned",
+      "GET /api/v1/push/subscription": "planned",
+      "PUT /api/v1/push/subscription": "planned",
+      "DELETE /api/v1/push/subscription": "planned"
+    },
+    "reports": {
+      "POST /api/v1/reports": "planned"
+    },
+    "scheduled_statuses": {
+      "GET /api/v1/scheduled_statuses": "planned",
+      "GET /api/v1/scheduled_statuses/{id}": "planned",
+      "PUT /api/v1/scheduled_statuses/{id}": "planned",
+      "DELETE /api/v1/scheduled_statuses/{id}": "planned"
+    },
+    "statuses": {
+      "GET /api/v1/statuses": "planned (new in 4.3.0)",
+      "PUT /api/v1/statuses/{id}": "planned",
+      "POST /api/v1/statuses/{id}/bookmark": "planned",
+      "GET /api/v1/statuses/{id}/favourited_by": "planned",
+      "GET /api/v1/statuses/{id}/history": "planned",
+      "PUT /api/v1/statuses/{id}/interaction_policy": "planned (new in 4.5.0)",
+      "POST /api/v1/statuses/{id}/mute": "planned",
+      "POST /api/v1/statuses/{id}/pin": "planned",
+      "GET /api/v1/statuses/{id}/quotes": "planned (new in 4.5.0)",
+      "POST /api/v1/statuses/{id}/quotes/{quoting_status_id}/revoke": "planned (new in 4.5.0)",
+      "GET /api/v1/statuses/{id}/reblogged_by": "planned",
+      "GET /api/v1/statuses/{id}/source": "planned",
+      "POST /api/v1/statuses/{id}/translate": "planned",
+      "POST /api/v1/statuses/{id}/unbookmark": "planned",
+      "POST /api/v1/statuses/{id}/unmute": "planned",
+      "POST /api/v1/statuses/{id}/unpin": "planned"
+    },
+    "streaming": {
+      "GET /api/v1/streaming/direct": "planned",
+      "GET /api/v1/streaming/hashtag": "planned",
+      "GET /api/v1/streaming/hashtag/local": "planned",
+      "GET /api/v1/streaming/health": "planned",
+      "GET /api/v1/streaming/list": "planned",
+      "GET /api/v1/streaming/public": "planned",
+      "GET /api/v1/streaming/public/local": "planned",
+      "GET /api/v1/streaming/public/remote": "planned",
+      "GET /api/v1/streaming/user": "planned",
+      "GET /api/v1/streaming/user/notification": "planned"
+    },
+    "suggestions": {
+      "GET /api/v1/suggestions": "stub",
+      "DELETE /api/v1/suggestions/{account_id}": "planned",
+      "GET /api/v2/suggestions": "stub"
+    },
+    "tags": {
+      "POST /api/v1/tags/{id}/feature": "planned (new in 4.4.0)",
+      "POST /api/v1/tags/{id}/unfeature": "planned (new in 4.4.0)",
+      "GET /api/v1/tags/{name}": "planned",
+      "POST /api/v1/tags/{name}/follow": "planned",
+      "POST /api/v1/tags/{name}/unfollow": "planned"
+    },
+    "timelines": {
+      "GET /api/v1/timelines/direct": "planned",
+      "GET /api/v1/timelines/link": "planned (new in 4.3.0)",
+      "GET /api/v1/timelines/list/{list_id}": "planned",
+      "GET /api/v1/timelines/public": "planned",
+      "GET /api/v1/timelines/tag/{hashtag}": "planned"
+    },
+    "trends": {
+      "GET /api/v1/trends/links": "stub",
+      "GET /api/v1/trends/statuses": "stub",
+      "GET /api/v1/trends/tags": "stub"
+    }
+  }
+}

@@ -47,7 +47,7 @@ spec records the implemented surface.
 **Stubs** (`200`, empty-but-valid, data-driven roster): `/api/v1/filters`,
 `/api/v2/filters`, `/api/v1/lists`, `/api/v1/custom_emojis` (public),
 `/api/v1/announcements`, `/api/v1/follow_requests`, `/api/v1/conversations`,
-`/api/v1/favourites`, `/api/v1/bookmarks`, `/api/v1/preferences` (defaults
+`/api/v1/bookmarks`, `/api/v1/preferences` (defaults
 object), `/api/v1/trends/{tags,statuses,links}` (public, as in Mastodon), and
 `/api/v1/suggestions` and `/api/v2/suggestions`. The last five are what the
 Trending and Explore views ask for: Ice Cubes shows an error in place of the
@@ -111,22 +111,52 @@ That extension is therefore **opt-in and owner-scoped**, not on by default:
   revocable. The accepted blast radius: a leaked write token can author as the
   owner until revoked, matching how any Mastodon instance treats an access
   token.
-- **v1 endpoint:** `POST /api/v1/statuses` (create). The plain-text `status`
-  is rendered to the HTML an AS2 `Note` carries (`\n\n`→paragraph, `\n`→`<br>`,
-  escaped), with `spoiler_text`→`summary` and `sensitive` carried through; it
-  is published through the actor DO's existing outbox/fan-out path and returned
-  as the owner-attributed `Status`. Over the 500-character ceiling or a blank
-  body is `422`. **Not yet in v1** (a follow-up increment): delete
-  (`DELETE /api/v1/statuses/:id`), the interaction verbs
-  (`favourite`/`reblog`/`bookmark` and their undos), `follow`/`unfollow`, and
-  `in_reply_to_id` on create (the write path does not yet resolve a reply
-  target snowflake back to its object IRI).
-- **Backend seam:** `MastodonBackend.publishStatus?` (optional — a backend
-  without it leaves the route `404` even when `allowWrites` is set).
-  `@dwk/activitypub`'s adapter implements it over a new internal
-  `POST <actor>/__client/publish` DO route that shares the outbox-write path
-  with the AS2 `/publish` endpoint and returns the stored row's snowflake
-  coordinates.
+- **`POST /api/v1/statuses`** (create). The backend renders the plain-text
+  `status` to the HTML of an AS2 `Note` (paragraphs, line breaks, web
+  addresses, mentions, hashtags), and publishes it through the actor DO's
+  outbox. The answer is the owner's `Status`.
+  - `visibility` is `public` (also when it is absent), `unlisted`, `private` or
+    `direct`. The post MUST NOT reach more people than the app asked for, so any
+    other value is `422`, and the answer gives the visibility that the stored
+    addressing has.
+  - `in_reply_to_id` names the post that the reply answers. Its author gets the
+    reply, also without a mention, when the reply is `public` or `unlisted`. A
+    post that is not held is `404`.
+  - `@user@host` in the text is resolved to an account, which is addressed,
+    tagged and delivered to. In a `private` or `direct` post, a handle that
+    cannot be found is `422`: the owner would think that this account got the
+    post. A `direct` post that names nobody is `422` too.
+  - What the package cannot do yet is `422`, never a post without it:
+    `media_ids`, `poll`, `quoted_status_id` and `scheduled_at`. `language` is
+    ignored.
+  - A blank text is `422`, and so is one over 500 characters, counted [as
+    Mastodon does](https://docs.joinmastodon.org/user/posting/#text): 23 for a
+    web address, and a mention without its server.
+  - **Two presses make one post.** The same `Idempotency-Key` within one hour,
+    or without one the same post within 10 seconds (Ice Cubes sends no key),
+    answers the first post again.
+- **`DELETE /api/v1/statuses/:id`** deletes a post of the owner and answers it as
+  it was. Each account that got the post gets a `Delete`. Any other id is `404`.
+- **`POST /api/v1/statuses/:id/favourite`, `/reblog`** and their undos
+  (`/unfavourite`, `/unreblog`), with the scope `write:favourites` or
+  `write:statuses`. Backed by `MastodonBackend.setInteraction?`, which MUST send
+  nothing when there is nothing to change, also when two presses arrive
+  together.
+  - Each answers the `Status` in its new state (`favourited`, `reblogged` and the
+    counts, the owner's own included); `reblog` answers the boost, with the
+    status in `reblog`. An id of a boost stands for the boosted status.
+  - A status that is not held is `404`, and so is a boost of one that is not
+    `public` or `unlisted`: it would show the post to people whom the author did
+    not choose.
+  - `visibility` on a `reblog` is `public` (also when it is absent), `unlisted`
+    or `private`. Any other value is `422`.
+- **Not yet:** `bookmark` and its undo, and an edit (`PUT
+  /api/v1/statuses/:id`).
+- **Backend seam:** `MastodonBackend.publishStatus?` and `.deleteStatus?`
+  (optional — a backend without one leaves its route `404` even when
+  `allowWrites` is set). `publishStatus` answers a `BackendRefusal` when it
+  publishes nothing. `@dwk/activitypub`'s adapter implements them over the
+  internal `POST <actor>/__client/publish` and `/__client/delete` DO routes.
 - **`follow_requests` (#473):** `GET /api/v1/follow_requests` (read, not
   `allowWrites`-gated — matches the other read routes) lists pending
   followers as synthesized remote `Account`s. `POST
@@ -134,6 +164,19 @@ That extension is therefore **opt-in and owner-scoped**, not on by default:
   `allowWrites` + `write`/`write:follows` scope gate as `POST
   /api/v1/statuses`, and return a `Relationship` entity. Backed by
   `MastodonBackend.followRequests?`/`.respondToFollowRequest?`.
+- **`follow`/`unfollow`:** `POST /api/v1/accounts/:id/follow` and
+  `.../unfollow` require `allowWrites`, an account token and one of the scopes
+  `write`, `write:follows` or `follow` (Mastodon's older scope for
+  relationships). Backed by `MastodonBackend.setFollowing?`, which MUST send
+  nothing when there is nothing to change, also when two presses arrive
+  together.
+  - Both answer the new `Relationship`. A follow that waits for an `Accept`
+    reads `requested`, but, as in Mastodon, `following` in this one answer when
+    the account is known to approve everyone.
+  - Following a blocked account or the owner is `403`; an id that does not name
+    an account that can be followed is `404`.
+  - `reblogs`, `notify` and `languages` are ignored: `showing_reblogs` is always
+    `true` and `notifying` always `false`.
 
 - **`PATCH /api/v1/accounts/update_credentials`** (the owner edits the
   profile): has its own opt-in, not `allowWrites`, so a deployment can allow it
@@ -174,7 +217,8 @@ because other servers show it.
   response. **No `vapid_key`.**
 - **`CredentialAccount`**: `id` (constant `"1"` — single owner), `username`,
   `acct` (local), `display_name`, `locked:false`, `bot:false`,
-  `discoverable:true`, `group:false`, `created_at`, `note`, `url`,
+  `discoverable:true`, `group:false`, `created_at`, `note`, `url`, `uri` (the
+  actor IRI),
   `avatar`/`avatar_static`/`header`/`header_static` (transparent-pixel data
   URI fallback), `followers_count`/`following_count`/`statuses_count`
   (backend counts or zeros), `last_status_at:null`, `emojis:[]`,
@@ -186,10 +230,11 @@ because other servers show it.
   `email`, `version` (`"4.2.0 (compatible; dwk-workers/<v>)"`), `urls: {}`
   (**no streaming URL**), `stats`, `thumbnail`, `languages`,
   `registrations:false`, `approval_required:true`, `invites_enabled:false`,
-  `contact_account:null`.
+  `contact_account:null`, `rules:[]`.
 - **`Instance` v2**: `domain`, `title`, `version`, `source_url`,
-  `description`, `usage.users.active_month`, `thumbnail.url`, `languages`,
-  `configuration{accounts,statuses,media_attachments,polls}`,
+  `description`, `usage.users.active_month`, `thumbnail.url`
+  (transparent-pixel data URI fallback), `languages`,
+  `configuration{accounts,statuses,media_attachments,polls,translation}`,
   `registrations{enabled:false,approval_required,message}`,
   `contact{email,account}`, `rules:[]`.
 - **`Marker`**: `last_read_id`, `version` (incremented per save),
@@ -223,6 +268,7 @@ two entry endpoints) rather than erroring.
 | `GET /api/v1/statuses/:id/context` | account token | `MastodonBackend.context(id)`: the held posts above (at most 40) and below (at most 60) in the thread; what is not held is left out |
 | `GET /api/v1/accounts/:id` | bearer | owner (config) or reversibly-decoded remote id + `MastodonBackend.actorProfile()` (cached profile and counts) |
 | `GET /api/v1/accounts/:id/statuses` | account token | owner id → `MastodonBackend.ownStatuses()` (own outbox posts); remote ids → `MastodonBackend.accountStatuses()` (only the posts already held; nothing is fetched); undecodable ids → `404` |
+| `GET /api/v1/favourites` | account token | `MastodonBackend.interactedWith()`: the held posts that the owner liked, the latest like first. The `Link` cursors belong to the list, not to the statuses; without a backend member it answers `[]` |
 | `GET /api/v1/accounts/:id/{followers,following,featured_tags}` | bearer | valid-but-empty `[]` (follower/following IRIs are not exposed through the client API) |
 | `GET /api/v2/search` | account token | `MastodonBackend.search()`; `404` without it (see [Search](#search)) |
 | `GET /api/v1/accounts/search` | account token | `MastodonBackend.search()`, accounts alone; `404` without it |
@@ -332,15 +378,21 @@ for the full cursor contract (`max_received_at`/`since_received_at`/
   `created_at` (AS2 `published`, in UTC with milliseconds; the received time
   when it is missing or invalid), `in_reply_to_id: null`, `in_reply_to_account_id: null`
   (reply-threading to a local snowflake is a known v1 gap — see below),
-  `sensitive`, `spoiler_text`, `visibility: "public"`, `language: null`,
-  `uri`/`url` (the embedded object's `id`, falling back to the entry id),
+  `sensitive`, `spoiler_text`, `visibility`
+  (from `to`/`cc`: the public collection in `to` is `public`, in `cc` is
+  `unlisted`; else a followers collection is `private`, and anything else is
+  `direct`), `language: null`,
+  `uri` (the embedded object's `id`, then the activity's `id`, which a
+  bare-IRI boost needs, then the entry id) and `url` (the same in serialized form,
+  or `null` when that is not an http(s) URL),
   `replies_count`/`reblogs_count`/`favourites_count: 0`, `content`
   (sanitized HTML — see below), `reblog` (non-null only for a
   `relayed_by` row — FEP-1b12 group-relay provenance, wrapped as a boost
   attributed to the relaying group's account), `account` (best-effort
   remote `Account`, see below), `media_attachments` (only attachments with
   an absolute http(s) `url`; never an empty one; the `type` of an AS2
-  `Document` comes from its `mediaType`), `mentions: []`,
+  `Document` comes from its `mediaType`), `mentions` (from the
+  `Mention` tags),
   `tags: []`, `emojis: []`, `card: null`, `poll: null`, and `quote`
   (Mastodon 4.5's `Quote`; see below).
 - **`quote`**: `null` unless the post quotes another post the backend holds

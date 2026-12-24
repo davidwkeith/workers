@@ -21,7 +21,7 @@
  *   and redirects back to `GET /oauth/authorize`.
  *
  * Good enough for a test identity, not a real IdP: both HMACs reuse
- * TOKEN_SIGNING_KEY (domain-separated by the "consent:v1"/"mastodon-consent:v1"
+ * TOKEN_SIGNING_KEY (domain-separated by the "consent:v1"/"mastodon-consent:v2"
  * prefixes) and replay within the 5-minute TTL is acceptable.
  */
 
@@ -91,9 +91,16 @@ async function signConsent(
  * Echo the authorization request back as hidden fields on the consent form,
  * posting to `action` (`/consent` for IndieAuth, `/mastodon-consent` for the
  * Mastodon app OAuth flow — both consent submissions share this rendering).
+ * `scope`, when given, is what the approval grants: it is shown, and submitted
+ * in place of the request's own `scope` (which an app can leave out).
  */
-function consentForm(action: string, httpRequest: Request): string {
+function consentForm(
+  action: string,
+  httpRequest: Request,
+  scope?: string,
+): string {
   const params = new URL(httpRequest.url).searchParams;
+  if (scope !== undefined) params.set("scope", scope);
   const hidden = [...params.entries()]
     .filter(([name]) => !CONSENT_PARAMS.includes(name))
     .map(
@@ -107,6 +114,7 @@ function consentForm(action: string, httpRequest: Request): string {
 <head><meta charset="utf-8"><title>Authorize</title></head>
 <body>
 <h1>Authorize ${clientId}</h1>
+${scope === undefined ? "" : `<p>Requested scopes: ${escapeHtml(scope)}</p>`}
 <form method="post" action="${action}">
 ${hidden}
 <label>Password <input type="password" name="password" autocomplete="current-password"></label>
@@ -157,7 +165,8 @@ export function approveAuthorization(
 /**
  * HMAC-SHA256 over the fields the Mastodon authorization decision depends
  * on, keyed by TOKEN_SIGNING_KEY and domain-separated by the
- * `mastodon-consent:v1` prefix. No PKCE `code_challenge` here — unlike
+ * `mastodon-consent:v2` prefix. The scope is part of it, so that the approval
+ * covers only the scopes that the form showed. No PKCE `code_challenge` here — unlike
  * IndieAuth, the Mastodon app OAuth flow supports PKCE but doesn't require
  * it (see oauth-flow.ts), so it isn't part of the validated request shape
  * `approveAuthorization` receives.
@@ -167,6 +176,7 @@ async function signMastodonConsent(
   clientId: string,
   redirectUri: string,
   state: string,
+  scope: string,
   exp: string,
 ): Promise<string> {
   const encoder = new TextEncoder();
@@ -177,7 +187,7 @@ async function signMastodonConsent(
     false,
     ["sign"],
   );
-  const message = `mastodon-consent:v1\n${clientId}\n${redirectUri}\n${state}\n${exp}`;
+  const message = `mastodon-consent:v2\n${clientId}\n${redirectUri}\n${state}\n${scope}\n${exp}`;
   const sig = await crypto.subtle.sign(
     "HMAC",
     cryptoKey,
@@ -206,16 +216,20 @@ export function approveMastodonAuthorization(
         request.clientId,
         request.redirectUri,
         request.state ?? "",
+        request.scope,
         exp,
       );
       if (timingSafeEqual(sig, expected) && Number(exp) > Date.now()) {
         return { approved: true };
       }
     }
-    return new Response(consentForm("/mastodon-consent", httpRequest), {
-      status: 200,
-      headers: { "content-type": "text/html; charset=utf-8" },
-    });
+    return new Response(
+      consentForm("/mastodon-consent", httpRequest, request.scope),
+      {
+        status: 200,
+        headers: { "content-type": "text/html; charset=utf-8" },
+      },
+    );
   };
 }
 
@@ -318,6 +332,7 @@ export function createMastodonConsent(
       params.get("client_id") ?? "",
       params.get("redirect_uri") ?? "",
       params.get("state") ?? "",
+      params.get("scope") ?? "",
       exp,
     );
     params.set("consent_exp", exp);

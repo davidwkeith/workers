@@ -142,8 +142,9 @@ The list is never public.
 
 On another Mastodon site, a visitor can press Follow and enter their own server.
 That site then opens `https://<server>/authorize_interaction?uri=<profile>`.
-`createRemoteInteraction` is this page. It shows the account, and follows it
-when the owner presses Follow:
+The same happens with Reply, Boost and Favourite on a post.
+`createRemoteInteraction` is this page. It shows the account or the post, and
+does nothing until the owner presses a button there:
 
 ```ts
 import {
@@ -169,8 +170,10 @@ remoteInteractionLinks("https://example.com/authorize_interaction");
 `authenticateOwner` runs on every request, before anything is fetched. The
 address in `uri` comes from a stranger, so never answer `true` for a visitor.
 
-The page can only follow accounts. For a post, it says that reply, like and
-boost are not possible there yet.
+After a follow, the page updates itself when the other server answers.
+
+For a post, the page offers reply, like and boost. A reply is never for more
+people than the post, and only a public or unlisted post can be boosted.
 
 ## Profile changes
 
