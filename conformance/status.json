@@ -28,9 +28,9 @@
       "standard": "Mastodon client API",
       "suites": {
         "mastodon-client-api": {
-          "status": "passing",
+          "status": "failing",
           "report": null,
-          "lastRun": "2026-07-27T22:37:57Z",
+          "lastRun": "2026-12-24T16:24:00Z",
           "targets": {
             "pixelfed-app": {
               "status": "not-applicable",
@@ -43,9 +43,9 @@
               "lastRun": "2026-07-27T22:37:57Z"
             },
             "ice-cubes": {
-              "status": "passing",
+              "status": "failing",
               "report": null,
-              "lastRun": "2026-07-23T19:10:00Z"
+              "lastRun": "2026-12-24T16:24:00Z"
             }
           }
         }

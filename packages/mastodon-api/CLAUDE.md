@@ -20,6 +20,13 @@ follow requests (authorize/reject) — see "Key constraints" below.
 `spec/packages/mastodon-api.md` — authoritative requirements. Design doc:
 `spec/mastodon-client-api.md` (#327).
 
+## Schema check
+
+A new route needs a sample in `scripts/mastodon-schema/samples.mjs`, and its line
+removed from `conformance/mastodon-client-api/calls.json`; else CI fails. Run
+`pnpm build && pnpm mastodon-schema:check`. See
+`conformance/mastodon-client-api/README.md`.
+
 ## Key constraints
 
 - **Read-only by default; opt-in owner-scoped write surface.** With

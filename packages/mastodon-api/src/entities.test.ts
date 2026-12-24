@@ -99,6 +99,7 @@ describe("credentialAccountEntity", () => {
       created_at: "2024-01-01T00:00:00.000Z",
       note: "<p>hi</p>",
       url: "https://owner.example/@owner",
+      uri: "https://owner.example/users/owner",
       avatar: "https://owner.example/avatar.png",
       avatar_static: "https://owner.example/avatar.png",
       header: TRANSPARENT_PIXEL,
@@ -129,6 +130,7 @@ describe("credentialAccountEntity", () => {
     expect(entity.display_name).toBe("owner");
     expect(entity.note).toBe("");
     expect(entity.url).toBe("https://owner.example/users/owner");
+    expect(entity.uri).toBe("https://owner.example/users/owner");
     expect(entity.avatar).toBe(TRANSPARENT_PIXEL);
     expect(entity.created_at).toBe("1970-01-01T00:00:00.000Z");
   });
@@ -157,6 +159,7 @@ describe("instance entities", () => {
     });
     expect(v1.registrations).toBe(false);
     expect(v1.version).toBe("4.2.0 (compatible; dwk-workers/0.1.0)");
+    expect(v1.rules).toEqual([]);
   });
 
   it("emits v2 with domain, usage, and closed registrations", () => {
@@ -170,6 +173,13 @@ describe("instance entities", () => {
     });
     expect(v2.contact).toEqual({ email: "me@owner.example", account: null });
     expect(v2.rules).toEqual([]);
+    expect(v2.configuration).toMatchObject({ translation: { enabled: false } });
+  });
+
+  it("always gives v2 a thumbnail URL, which is not nullable there", () => {
+    expect(instanceV2Entity(minimal, "owner.example").thumbnail).toEqual({
+      url: TRANSPARENT_PIXEL,
+    });
   });
 });
 
@@ -570,6 +580,52 @@ describe("statusEntity", () => {
     expect(status.reblog).toBeNull();
   });
 
+  it("never gives a row id as the url of a boost", () => {
+    const entry = (id?: string): BackendEntry => ({
+      id: encodeSnowflake(1_753_000_000_002, 1),
+      receivedAt: 1_753_000_000_002,
+      objectType: null,
+      relayedBy: null,
+      activity: {
+        ...(id ? { id } : {}),
+        type: "Announce",
+        actor: "https://remote.example/users/booster",
+        object: "https://origin.example/notes/unknown",
+      },
+    });
+    const id = "https://remote.example/activities/boost3";
+    const status = statusEntity(entry(id), { baseUrl });
+    expect(status.uri).toBe(id);
+    expect(status.url).toBe(id);
+    expect(statusEntity(entry(), { baseUrl }).url).toBeNull();
+  });
+
+  it("serializes a remote id for url, and keeps uri as received", () => {
+    for (const [id, url] of [
+      ["https://remote.example/a b", "https://remote.example/a%20b"],
+      [" https://remote.example/x\n", "https://remote.example/x"],
+      ["javascript:alert(1)", null],
+    ]) {
+      const status = statusEntity(
+        {
+          id: encodeSnowflake(1_753_000_000_002, 1),
+          receivedAt: 1_753_000_000_002,
+          objectType: null,
+          relayedBy: null,
+          activity: {
+            id,
+            type: "Announce",
+            actor: "https://remote.example/users/booster",
+            object: "https://origin.example/notes/unknown",
+          },
+        },
+        { baseUrl },
+      );
+      expect(status.uri).toBe(id);
+      expect(status.url).toBe(url);
+    }
+  });
+
   it("does not throw and produces safe empty content when object.content is a number", () => {
     const entry: BackendEntry = {
       id: encodeSnowflake(1_753_000_000_002, 1),
@@ -652,6 +708,7 @@ describe("remote account id round trip", () => {
     expect(account.username).toBe("alice");
     expect(account.acct).toBe("alice@remote.example");
     expect(account.url).toBe("https://remote.example/users/alice");
+    expect(account.uri).toBe("https://remote.example/users/alice");
     expect(account.avatar).toBeTruthy();
   });
 

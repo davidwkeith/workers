@@ -2494,8 +2494,6 @@ describe("FEP-8b32 integrity proofs", () => {
 describe("inbound Move", () => {
   const NEW = "https://new.example/users/alice";
 
-  beforeEach(clearActorAlarms);
-
   /** Drive Move(s) into a fresh actor that follows REMOTE (when `follows`). */
   async function runMove(opts: {
     follows?: boolean;

@@ -74,6 +74,16 @@ pnpm test        # full vitest suite, Node + workerd projects
    pnpm --filter @dwk/server bundle
    ```
 
+   Nor does it compare `@dwk/mastodon-api` with the schema of the Mastodon
+   client API. If your change adds a route or changes an answer there, also run:
+
+   ```bash
+   pnpm mastodon-schema:check
+   ```
+
+   A new route needs a sample and a change in the list of unsupported calls; see
+   [`conformance/mastodon-client-api/README.md`](./conformance/mastodon-client-api/README.md).
+
 5. **Record a changeset** for any user-visible change to a publishable
    package:
 
