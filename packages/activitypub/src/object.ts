@@ -357,6 +357,14 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
          try_status INTEGER, rejected_at INTEGER NOT NULL,
          next_at INTEGER NOT NULL)`,
     );
+    // Follows of ours that went to another address, because the account moved
+    // there (#645). The owner can still open the old profile, and an unfollow
+    // there must reach the address that is really followed. `follow_id` is the
+    // `Follow` we sent to `target`; NULL when it was already followed.
+    this.#sql.exec(
+      `CREATE TABLE IF NOT EXISTS moved_follow (
+         actor TEXT PRIMARY KEY, target TEXT NOT NULL, follow_id TEXT)`,
+    );
     this.#sql.exec(
       `CREATE TABLE IF NOT EXISTS seen (id TEXT PRIMARY KEY, seen_at INTEGER NOT NULL)`,
     );
@@ -1844,15 +1852,10 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
 
     // No `await` between this check and the insert below, so two requests that
     // arrive together cannot both pass it.
-    if (
-      input.type === "Follow" &&
-      request.headers.get(INTERNAL_HEADERS.followOnce) === "1"
-    ) {
-      const target = objectId(input.object as JsonValue);
-      const now = target === undefined ? null : this.#relationship(target);
-      if (now && (now.following || now.requested || now.blocking)) {
-        return json(200, now);
-      }
+    if (request.headers.get(INTERNAL_HEADERS.once) === "1") {
+      const needed = this.#neededFollowChange(input, config.iris);
+      if (!needed) return json(200, null);
+      input = needed;
     }
 
     const activity = this.#asOutboxActivity(input, config.iris);
@@ -1985,6 +1988,74 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     await this.#armAlarm();
 
     return json(201, activity as JsonValue, { location: id });
+  }
+
+  /**
+   * What to publish for an owner's `Follow` or `Undo(Follow)` that must act
+   * once, or `null` when there is nothing to change. The `Undo` names the
+   * address that is really followed and, when we know it, the id of the
+   * `Follow` we sent, because some servers find the follow only by that id.
+   */
+  #neededFollowChange(
+    input: ActivityObject,
+    iris: ActorIris,
+  ): ActivityObject | null {
+    if (input.type === "Follow") {
+      const target = objectId(input.object as JsonValue);
+      if (!target || target === iris.id || !isSafeTarget(target)) return null;
+      const now = this.#relationship(target);
+      return now.following || now.requested || now.blocking ? null : input;
+    }
+    const object = input.object as JsonValue;
+    if (input.type !== "Undo" || objectType(object) !== "Follow") return input;
+    const target = objectId((object as Record<string, JsonValue>).object);
+    const followed = target && this.#followedAddress(target);
+    if (!followed) return null;
+    const sent = this.#sql
+      .exec<{ id: string | null }>(
+        `SELECT id FROM (
+           SELECT id, seq FROM outbox
+             WHERE json_extract(json, '$.type') = 'Follow'
+               AND COALESCE(json_extract(json, '$.object.id'),
+                            json_extract(json, '$.object')) = ?1
+           UNION ALL
+           SELECT follow_id, 0 FROM moved_follow
+             WHERE target = ?1 AND follow_id IS NOT NULL
+         ) ORDER BY seq DESC LIMIT 1`,
+        followed,
+      )
+      .toArray()[0];
+    return {
+      type: "Undo",
+      object: {
+        ...(sent?.id ? { id: sent.id } : {}),
+        type: "Follow",
+        actor: iris.id,
+        object: followed,
+      },
+    };
+  }
+
+  /**
+   * The address that we really follow (or asked to follow) for `actor`: its
+   * own, or the one it moved to (`moved_follow`). `undefined` when neither.
+   */
+  #followedAddress(actor: string): string | undefined {
+    const seen = new Set<string>();
+    let address: string | undefined = actor;
+    while (address && !seen.has(address)) {
+      seen.add(address);
+      const row: { followed: number; target: string | null } = this.#sql
+        .exec<{ followed: number; target: string | null }>(
+          `SELECT EXISTS (SELECT 1 FROM following WHERE actor = ?1) AS followed,
+                  (SELECT target FROM moved_follow WHERE actor = ?1) AS target`,
+          address,
+        )
+        .one();
+      if (row.followed) return address;
+      address = row.target ?? undefined;
+    }
+    return undefined;
   }
 
   /**
@@ -2188,9 +2259,9 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     },
     json: string,
   ): void {
-    let bodies: { follow: unknown; undo: unknown };
+    let bodies: { follow: { id?: string }; undo: unknown };
     try {
-      bodies = JSON.parse(json) as { follow: unknown; undo: unknown };
+      bodies = JSON.parse(json) as typeof bodies;
     } catch {
       return;
     }
@@ -2215,6 +2286,13 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       this.#forgetRejectedFollow(target);
       this.#enqueueDelivery(resolved.inbox, JSON.stringify(bodies.follow));
     }
+    this.#sql.exec(
+      `INSERT OR REPLACE INTO moved_follow (actor, target, follow_id)
+         VALUES (?, ?, ?)`,
+      mover,
+      target,
+      alreadyFollowing ? null : (bodies.follow.id ?? null),
+    );
     const old = this.#sql
       .exec<{ inbox: string | null }>(
         `DELETE FROM following WHERE actor = ? RETURNING inbox`,
@@ -2255,6 +2333,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         Date.now(),
       );
       this.#forgetRejectedFollow(target);
+      this.#dropQueued((queued) => undoneFollowTarget(queued) === target);
       this.#enqueuePendingDelivery(target, body);
       return true;
     }
@@ -2267,6 +2346,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       if (!target) return true;
       this.#sql.exec(`DELETE FROM following WHERE actor = ?`, target);
       this.#forgetRejectedFollow(target);
+      this.#dropQueued((queued) => followTarget(queued) === target);
       if (isSafeTarget(target)) this.#enqueuePendingDelivery(target, body);
       return true;
     }
@@ -2440,6 +2520,28 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     }
     if (objectType(object) !== "Follow") return undefined;
     return actorIri((object as Record<string, JsonValue>).actor);
+  }
+
+  /**
+   * Drop the queued follow activities that a newer one replaces. Each row has
+   * its own retries, so without this a `Follow` that failed once could arrive
+   * after the `Undo` that the owner sent later (or the reverse), and the peer
+   * would keep the state that the owner changed.
+   */
+  #dropQueued(replaced: (body: string) => boolean): void {
+    for (const table of ["pending_accept", "delivery"]) {
+      const rows = this.#sql
+        .exec<{ seq: number; json: string }>(
+          `SELECT seq, json FROM ${table} WHERE instr(json, '"Follow"')${
+            table === "pending_accept" ? " AND kind = 'deliver'" : ""
+          }`,
+        )
+        .toArray();
+      for (const row of rows) {
+        if (!replaced(row.json)) continue;
+        this.#sql.exec(`DELETE FROM ${table} WHERE seq = ?`, row.seq);
+      }
+    }
   }
 
   /** Queue a delivery to one actor whose inbox resolves from the alarm. */
@@ -4345,8 +4447,12 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     return json(200, { items });
   }
 
-  /** The owner's follow and block state for one actor. */
+  /**
+   * The owner's follow and block state for one actor. When the account moved
+   * and we follow its new address, the old one reads as followed too.
+   */
   #relationship(actor: string, queuedFollows = () => this.#queuedFollows()) {
+    const followed = this.#followedAddress(actor) ?? actor;
     const row = this.#sql
       .exec<{
         follow_state: string | null;
@@ -4354,11 +4460,12 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         follower: number;
         accepted_at: number | null;
       }>(
-        `SELECT (SELECT state FROM following WHERE actor = ?1) AS follow_state,
-                (SELECT delivery FROM following WHERE actor = ?1) AS delivery,
+        `SELECT (SELECT state FROM following WHERE actor = ?2) AS follow_state,
+                (SELECT delivery FROM following WHERE actor = ?2) AS delivery,
                 (SELECT COUNT(*) FROM followers WHERE actor = ?1) AS follower,
                 (SELECT accepted_at FROM followers WHERE actor = ?1) AS accepted_at`,
         actor,
+        followed,
       )
       .one();
     return {
@@ -4367,7 +4474,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       // A follow whose delivery was given up (#646) waits for nobody.
       requested:
         row.follow_state === "pending" &&
-        (row.delivery !== "undelivered" || queuedFollows().has(actor)),
+        (row.delivery !== "undelivered" || queuedFollows().has(followed)),
       followedBy: row.follower > 0 && row.accepted_at !== null,
       requestedBy: row.follower > 0 && row.accepted_at === null,
       blocking: this.#isBlocked(actor),
@@ -5265,6 +5372,8 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         continue;
       }
       const resolved = await this.#resolveInbox(row.actor);
+      // Replaced by a newer activity during the fetch (`#dropQueued`).
+      if (!this.#isQueued(row.seq)) continue;
       const movedTo = row.kind === "deliver" ? resolved?.movedTo : null;
       const moved = movedTo
         ? await this.#followMovedAccount(row, movedTo)
@@ -5363,6 +5472,17 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     }
 
     return due.length;
+  }
+
+  /** Whether a `pending_accept` row still exists. */
+  #isQueued(seq: number): boolean {
+    return (
+      this.#sql
+        .exec<{
+          n: number;
+        }>(`SELECT COUNT(*) AS n FROM pending_accept WHERE seq = ?`, seq)
+        .one().n > 0
+    );
   }
 
   /**
@@ -5993,6 +6113,15 @@ function followTarget(body: string): string | undefined {
   if (!body.includes('"Follow"')) return undefined;
   const activity = JSON.parse(body) as Record<string, JsonValue>;
   return activity.type === "Follow" ? objectId(activity.object) : undefined;
+}
+
+/** The actor whose follow a queued activity undoes, or `undefined`. */
+function undoneFollowTarget(body: string): string | undefined {
+  if (!body.includes('"Follow"')) return undefined;
+  const activity = JSON.parse(body) as Record<string, JsonValue>;
+  return activity.type === "Undo" && objectType(activity.object) === "Follow"
+    ? objectId((activity.object as Record<string, JsonValue>).object)
+    : undefined;
 }
 
 /** Whether two IRIs share an origin (scheme, host and port); false if either is malformed. */

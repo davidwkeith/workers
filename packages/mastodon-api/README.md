@@ -2,8 +2,8 @@
 
 A Mastodon-compatible client API subset for Cloudflare Workers: log in with an
 off-the-shelf fediverse client (Pixelfed's app, Tusky, Elk) and browse this
-deployment's account — **read-only**. Publishing stays with Micropub/MCP; this
-package adds no write path.
+deployment's account. It is **read-only** unless you turn on
+[writes](#writes-opt-in).
 
 ## What phase 1 ships
 
@@ -56,9 +56,22 @@ tables are `mastodon_`-prefixed and coexist with other packages').
 Access tokens are opaque 256-bit random strings stored as SHA-256 hashes in
 D1 — plain `Bearer`, because compatibility with real Mastodon clients is the
 point. This is the repo's documented, mitigated exception to the
-DPoP-everywhere rule: the surface is read-only, the tokens are accepted by no
-other package, and RFC 7009 revocation is the lifecycle. See
+DPoP-everywhere rule: the surface is read-only by default, the tokens are
+accepted by no other package, and RFC 7009 revocation is the lifecycle. See
 `spec/mastodon-client-api.md`.
+
+## Writes (opt-in)
+
+With `allowWrites: true` in the config, an app that the owner approved with the
+`write` scope can also:
+
+- post a status: `POST /api/v1/statuses`
+- follow and unfollow: `POST /api/v1/accounts/:id/follow` and `/unfollow`
+- answer follow requests: `POST /api/v1/follow_requests/:id/authorize` and
+  `/reject`
+
+Without it, each of these answers `404`. A stolen token can then do these things
+too, until you revoke it.
 
 ## Spec
 

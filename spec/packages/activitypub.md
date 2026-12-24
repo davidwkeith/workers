@@ -272,6 +272,19 @@ week for Mastodon).
   owner, or stays unreachable for all attempts: the `Follow` then goes to the
   old address, and `activitypub.move.rejected` records the `reason`. An owner
   unfollow of the old address before the check completes cancels it.
+- **Which address is followed** (`moved_follow`). When a follow goes to a new
+  address, after a `Move` or as above, this actor remembers that for the old
+  one. The Mastodon client API then shows the old profile as followed, and an
+  unfollow there sends the `Undo` to the new address.
+- **A newer `Follow` or `Undo(Follow)` replaces the queued ones** for the same
+  account. Each queued row has its own retries, so a `Follow` that failed once
+  could otherwise arrive after the owner's `Undo`, and the peer would keep a
+  follow that the owner ended.
+- **Follow and unfollow act once** when the owner uses the Mastodon client API
+  or the remote-interaction page: the Durable Object checks the state together
+  with the insert, so two presses at the same time send one activity, and a
+  press that changes nothing sends none. The `Undo` carries the id of the
+  `Follow` that was sent, because some servers find the follow only by that id.
 - Outbound delivery: fan out activities to follower inboxes with retry/backoff
   via **DO alarms** (and a Queue where composed), signing each request. Every
   outbound fetch (key resolution, delivery, discovery) carries a configurable

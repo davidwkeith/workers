@@ -193,6 +193,15 @@ export interface MastodonBackend {
   relationships?(
     actors: readonly string[],
   ): Promise<readonly BackendRelationship[]>;
+  /**
+   * Follow or unfollow an account, and answer the new relationship. When there
+   * is nothing to change (a second press, a blocked account), nothing is sent.
+   * Optional and `allowWrites`-gated like `publishStatus`.
+   */
+  setFollowing?(
+    actor: string,
+    following: boolean,
+  ): Promise<BackendRelationship>;
   /** Newest-first page of notification entries. */
   notifications(query: BackendPageQuery): Promise<BackendPage<BackendEntry>>;
   /** Single stored entry by snowflake id. */

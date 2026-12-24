@@ -113,7 +113,7 @@ That extension is therefore **opt-in and owner-scoped**, not on by default:
   as the owner-attributed `Status`. Over the 500-character ceiling or a blank
   body is `422`. **Not yet in v1** (a follow-up increment): delete
   (`DELETE /api/v1/statuses/:id`), the interaction verbs
-  (`favourite`/`reblog`/`bookmark` and their undos), `follow`/`unfollow`, and
+  (`favourite`/`reblog`/`bookmark` and their undos), and
   `in_reply_to_id` on create (the write path does not yet resolve a reply
   target snowflake back to its object IRI).
 - **Backend seam:** `MastodonBackend.publishStatus?` (optional — a backend
@@ -129,6 +129,19 @@ That extension is therefore **opt-in and owner-scoped**, not on by default:
   `allowWrites` + `write`/`write:follows` scope gate as `POST
   /api/v1/statuses`, and return a `Relationship` entity. Backed by
   `MastodonBackend.followRequests?`/`.respondToFollowRequest?`.
+- **`follow`/`unfollow`:** `POST /api/v1/accounts/:id/follow` and
+  `.../unfollow` require `allowWrites`, an account token and one of the scopes
+  `write`, `write:follows` or `follow` (Mastodon's older scope for
+  relationships). Backed by `MastodonBackend.setFollowing?`, which MUST send
+  nothing when there is nothing to change, also when two presses arrive
+  together.
+  - Both answer the new `Relationship`. A follow that waits for an `Accept`
+    reads `requested`, but, as in Mastodon, `following` in this one answer when
+    the account is known to approve everyone.
+  - Following a blocked account or the owner is `403`; an id that does not name
+    an account that can be followed is `404`.
+  - `reblogs`, `notify` and `languages` are ignored: `showing_reblogs` is always
+    `true` and `notifying` always `false`.
 
 ## Entity fields emitted (phase 1)
 

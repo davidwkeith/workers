@@ -26,11 +26,10 @@ import { readBodyCapped, safeFetch } from "@dwk/safe-fetch";
 
 import { objectId, type JsonValue } from "./as2.js";
 import { readRequestBodyCapped } from "./body.js";
-import { INTERNAL_HEADERS, type ResolvedConfig } from "./config.js";
+import type { ResolvedConfig } from "./config.js";
 import { isHandleShaped, resolveHandleGuarded } from "./discovery.js";
-import { forwardedConfig } from "./handler.js";
 import { ActivityPubLogEvent } from "./log.js";
-import { buildMastodonBackend } from "./mastodon-api.js";
+import { buildMastodonBackend, publishOnce } from "./mastodon-api.js";
 import type { ActivityPubObject } from "./object.js";
 import { signGetRequest } from "./signature.js";
 
@@ -156,21 +155,14 @@ export function createRemoteInteraction(
   const follow = async (
     id: string,
   ): Promise<"followed" | "unchanged" | "failed"> => {
-    const response = await actor.get(actor.idFromName(me)).fetch(
-      new Request(config.iris.outbox, {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          [INTERNAL_HEADERS.config]: JSON.stringify(forwardedConfig(config)),
-          [INTERNAL_HEADERS.publish]: "1",
-          [INTERNAL_HEADERS.followOnce]: "1",
-        },
-        body: JSON.stringify({ type: "Follow", object: id }),
-      }),
-    );
-    await response.body?.cancel();
-    if (!response.ok) return "failed";
-    return response.status === 201 ? "followed" : "unchanged";
+    try {
+      const follow = { type: "Follow", object: id };
+      return (await publishOnce(config, actor, follow))
+        ? "followed"
+        : "unchanged";
+    } catch {
+      return "failed";
+    }
   };
 
   const emit = (level: "info" | "warn", fields: LogFields): void => {

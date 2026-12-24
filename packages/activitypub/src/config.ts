@@ -280,11 +280,12 @@ export const INTERNAL_HEADERS = {
    */
   skipDelivery: "x-ap-skip-delivery",
   /**
-   * On an owner's `Follow`: do nothing, and answer `200`, when the target is
-   * already followed, requested or blocked. The check is in the Durable Object
-   * because two submits of one form can arrive together.
+   * On an owner's `Follow`, or `Undo` of one: do nothing, and answer `200`,
+   * when there is nothing to change (the target is already followed, requested
+   * or blocked, or is not followed). The check is in the Durable Object because
+   * two presses of one button can arrive together.
    */
-  followOnce: "x-ap-follow-once",
+  once: "x-ap-once",
   /**
    * Marks a request for an owner-only **internal** DO route (`__inbox`,
    * `__following`, `__profile`) that has no public front-door equivalent. Set
