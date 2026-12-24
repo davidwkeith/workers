@@ -21,8 +21,7 @@
       "POST /api/v1/accounts/{id}/unmute": "planned",
       "POST /api/v1/accounts/{id}/unpin": "planned",
       "GET /api/v1/accounts/familiar_followers": "planned",
-      "GET /api/v1/accounts/lookup": "planned",
-      "PATCH /api/v1/accounts/update_credentials": "planned"
+      "GET /api/v1/accounts/lookup": "planned"
     },
     "announcements": {
       "GET /api/v1/announcements": "stub",

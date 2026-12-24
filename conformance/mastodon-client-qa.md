@@ -200,6 +200,20 @@ follows about 140 accounts.
    opens, and goes back when the answer is `404`. The route did not exist.
    Fixed: it answers the held posts of the thread. Fixture-tested.
 
+## Profile editing (not run yet)
+
+`conformance.dwk.io` sets `editableProfile`, so this can be tested there before
+a release. In Ice Cubes: open your own profile, then **Edit profile**.
+
+- [ ] About shows text without HTML tags.
+- [ ] Change the name and About (`**bold**`, a link), add a field with a web
+      address, and save. The profile then shows the change.
+- [ ] Open the screen again: About shows the Markdown, and the fields are there.
+- [ ] After 5 minutes, a Mastodon server that follows the account shows the
+      change.
+- [ ] Privacy, sensitive, private, bot, discoverable and the pictures do not
+      change. **Expected, not a bug**: this server does not have these settings.
+
 ## Quirks surfaced (2026-12-24 Ice Cubes on iPhone, dwk.io)
 
 Not a full run of this procedure: the owner used the app on a live site. Sign-in
@@ -212,6 +226,7 @@ and the home timeline work. These views failed:
 3. **Search** — no route for `GET /api/v2/search`.
    Added in #661, not yet seen in the app.
 4. **Edit profile** — no route for `PATCH /api/v1/accounts/update_credentials`.
+   Added in #664, not yet seen in the app.
 5. **Unfollow** — no route for `POST /api/v1/accounts/:id/unfollow`.
    Added in #662, not yet seen in the app.
 

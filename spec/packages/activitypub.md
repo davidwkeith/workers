@@ -183,6 +183,32 @@ week for Mastodon).
   contradicts. `?skipDelivery=1` records the current profile as sent and sends
   nothing.
 
+### Profile edits by the owner
+
+With `editableProfile` (default `false`), `createActivitypubMastodonApi` lets the
+owner change the display name, the bio and the profile fields from a client app
+(`PATCH /api/v1/accounts/update_credentials`, `spec/packages/mastodon-api.md`).
+
+- The DO stores the edit (`kv` `profileEdit`: `name`, `note` as Markdown,
+  `fields`) behind an internal-only route (`__client/profile`). It is part of
+  the actor's own data, so it moves with the followers.
+- **The edit wins over the config, part by part.** Only a part that differs
+  from the config is stored; the others follow later changes of the config. A
+  part saved with the config's own text is removed from the edit. With the
+  option off, the config is served, and the edit is kept but not used.
+- The actor document, the client API and the `Update` MUST show the same
+  profile. The front door reads the edit from the DO for each request of the
+  actor document, and answers `503` when it cannot: the configured profile in
+  its place would look like a change back.
+- The DO puts the edit over each reported profile, so an edit goes the way of
+  any other profile change (above): one `Update` after 5 minutes without a
+  further change, and none when it is undone. The DO records whether the option
+  was on in the last report it accepted, so an isolate of a previous deploy, with
+  the option on or off, MUST NOT undo the edit or bring it back. A save that such
+  an isolate makes is refused, and the client API answers `503`.
+- While no edit is stored, the recorded profile MUST be the same as without the
+  option, so that turning it on sends nothing.
+
 ### Server-to-server (federation)
 
 - Inbound `POST /inbox`: verify the HTTP signature, dedup by activity `id`, and

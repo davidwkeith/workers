@@ -15,6 +15,7 @@ import {
   createMastodonApi,
   decodeSnowflake,
   encodeSnowflake,
+  RetryLaterError,
   type BackendAccount,
   type BackendActorProfile,
   type BackendContext,
@@ -23,6 +24,7 @@ import {
   type BackendInteraction,
   type BackendPage,
   type BackendPageQuery,
+  type BackendProfileUpdate,
   type BackendPublishInput,
   type BackendRefusal,
   type BackendRelationship,
@@ -56,9 +58,14 @@ import {
   type ResolvedConfig,
 } from "./config.js";
 import { lookupHandle } from "./discovery.js";
-import { forwardedConfig } from "./handler.js";
+import { currentProfile, forwardedConfig, readProfileEdit } from "./handler.js";
 import type { ActivityPubObject } from "./object.js";
 import { classifyActivity } from "./objects.js";
+import {
+  ownerProfile,
+  profileEditChange,
+  type ProfileEditRequest,
+} from "./profile.js";
 import { isActorDocument, resolveObject } from "./remote-object.js";
 
 /** Most accounts and hashtags that one post from an app can name. */
@@ -74,7 +81,8 @@ export interface ActivitypubMastodonApiOptions {
   readonly actor: DurableObjectNamespace<ActivityPubObject>;
   /**
    * Everything `MastodonApiConfig` needs except `backend`, which this
-   * adapter supplies.
+   * adapter supplies. With `editableProfile` in {@link config}, the name and the
+   * bio come from its `actor` and not from `account` here.
    */
   readonly mastodonConfig: Omit<MastodonApiConfig, "backend">;
 }
@@ -533,11 +541,14 @@ export function buildMastodonBackend(options: {
 
   return {
     async account(): Promise<BackendAccount> {
-      const response = await stub().fetch(
-        new Request(`${config.iris.id}/__stats`, {
-          headers: internalHeaders(),
-        }),
-      );
+      const [response, edit] = await Promise.all([
+        stub().fetch(
+          new Request(`${config.iris.id}/__stats`, {
+            headers: internalHeaders(),
+          }),
+        ),
+        readProfileEdit(config, actor),
+      ]);
       const stats = response.ok
         ? ((await response.json()) as Record<string, number>)
         : {};
@@ -547,8 +558,41 @@ export function buildMastodonBackend(options: {
           following: stats.following ?? 0,
           statuses: stats.statuses ?? 0,
         },
+        // While the owner cannot edit it here, the profile stays the one that
+        // `mastodonConfig.account` gives.
+        ...(config.editableProfile
+          ? { profile: ownerProfile(config.actor, edit) }
+          : {}),
       };
     },
+
+    ...(config.editableProfile
+      ? {
+          async updateProfile(update: BackendProfileUpdate): Promise<void> {
+            const headers = internalHeaders();
+            headers.set("content-type", "application/json");
+            const body: ProfileEditRequest = {
+              change: profileEditChange(config.actor, update),
+              report: currentProfile(config, actor),
+            };
+            const response = await stub().fetch(
+              new Request(`${config.iris.id}/__client/profile`, {
+                method: "POST",
+                headers,
+                body: JSON.stringify(body),
+              }),
+            );
+            if (response.status === 409) {
+              throw new RetryLaterError(await response.text());
+            }
+            if (!response.ok) {
+              throw new Error(
+                `__client/profile failed (${response.status}): ${await response.text()}`,
+              );
+            }
+          },
+        }
+      : {}),
 
     timeline: (query) => listEntries("timeline", query),
     // Owner posts only (`source=1` skips the DO's inbox scan) — backs

@@ -229,7 +229,7 @@ function escapeHtml(value: string): string {
 }
 
 /** A field value as the HTML Mastodon expects: a `rel="me"` link for a URL, else text. */
-function fieldValueHtml(raw: string): string {
+export function fieldValueHtml(raw: string): string {
   const value = raw.trim();
   const url = URL.canParse(value) ? new URL(value) : undefined;
   if (url && (url.protocol === "https:" || url.protocol === "http:")) {
@@ -247,6 +247,15 @@ function fieldValueHtml(raw: string): string {
     return `<a href="${escapeHtml(href)}" rel="me nofollow noopener" target="_blank">${invisible(scheme)}${escapeHtml(label)}${tail === "" ? "" : invisible(tail)}</a>`;
   }
   return escapeHtml(value);
+}
+
+/** Profile fields as the actor document's `attachment`. */
+export function fieldAttachments(fields: readonly ProfileField[]): JsonValue {
+  return fields.map((field) => ({
+    type: "PropertyValue",
+    name: field.name.trim(),
+    value: fieldValueHtml(field.value),
+  }));
 }
 
 /** Optional extras woven into the actor document. */
@@ -327,11 +336,7 @@ export function buildActorDocument(
     doc.alsoKnownAs = profile.alsoKnownAs as JsonValue;
   }
   if (profile.fields !== undefined && profile.fields.length > 0) {
-    doc.attachment = profile.fields.map((field) => ({
-      type: "PropertyValue",
-      name: field.name.trim(),
-      value: fieldValueHtml(field.value),
-    }));
+    doc.attachment = fieldAttachments(profile.fields);
   }
   // FEP-2c59 back-link to the actor's WebFinger handle.
   if (options.webfinger !== undefined) doc.webfinger = options.webfinger;

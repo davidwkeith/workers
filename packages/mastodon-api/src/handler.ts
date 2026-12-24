@@ -13,6 +13,7 @@ import {
   handleSetFollowing,
   handleVerifyAccountCredentials,
 } from "./accounts.js";
+import { handleUpdateCredentials } from "./accounts-update.js";
 import { handleCreateApp, handleVerifyAppCredentials } from "./apps.js";
 import type { MastodonApiConfig, MastodonApiEnv } from "./config.js";
 import { mastodonError, recordNotFound } from "./errors.js";
@@ -50,6 +51,7 @@ const ROUTES: ReadonlyMap<string, RouteHandler> = new Map<string, RouteHandler>(
     ["POST /api/v1/apps", handleCreateApp],
     ["GET /api/v1/apps/verify_credentials", handleVerifyAppCredentials],
     ["GET /api/v1/accounts/verify_credentials", handleVerifyAccountCredentials],
+    ["PATCH /api/v1/accounts/update_credentials", handleUpdateCredentials],
     // An exact route, so `relationships` is never misread as an account id by
     // the dynamic `accounts/:id` pattern (a 404 in the 2026-07-23 QA run).
     ["GET /api/v1/accounts/relationships", handleRelationships],

@@ -73,6 +73,26 @@ describe("search", () => {
   const results = async (path: string) =>
     (await (await get(path)).json()) as Results;
 
+  it("finds the owner by the name of an edited profile", async () => {
+    backend.account = async () => ({
+      counts: { followers: 1, following: 2, statuses: 3 },
+      profile: {
+        displayName: "Robin",
+        note: "",
+        fields: [],
+        source: { note: "", fields: [] },
+      },
+    });
+    const ids = async (q: string) =>
+      (
+        (await results(`v1/accounts/search?q=${q}`)) as unknown as {
+          id: string;
+        }[]
+      ).map((a) => a.id);
+    expect(await ids("robin")).toContain("1");
+    expect(await ids("kim")).not.toContain("1");
+  });
+
   it.each(["v2/search?q=jam", "v1/accounts/search?q=jam&resolve=true"])(
     "is for the owner alone: %s",
     async (path) => {

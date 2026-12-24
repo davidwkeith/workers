@@ -37,6 +37,18 @@ const MAX_LIMIT = 40;
 /** Most ids one `accounts/relationships` request may ask for. */
 const MAX_RELATIONSHIPS = 80;
 
+/** The owner's `CredentialAccount`, with what the backend knows about it. */
+export async function ownerCredentialAccount(
+  ctx: RouteContext,
+): Promise<Record<string, unknown>> {
+  return credentialAccountEntity(
+    ctx.config,
+    (await ctx.config.backend?.account()) ?? {
+      counts: { followers: 0, following: 0, statuses: 0 },
+    },
+  );
+}
+
 /** `GET /api/v1/accounts/verify_credentials`. */
 export async function handleVerifyAccountCredentials(
   ctx: RouteContext,
@@ -48,10 +60,7 @@ export async function handleVerifyAccountCredentials(
   if (!token) return invalidToken();
   if (token.accountId === null) return accountRequired();
 
-  const counts = ctx.config.backend
-    ? (await ctx.config.backend.account()).counts
-    : { followers: 0, following: 0, statuses: 0 };
-  return Response.json(credentialAccountEntity(ctx.config, counts));
+  return Response.json(await ownerCredentialAccount(ctx));
 }
 
 /**
@@ -71,14 +80,11 @@ export async function handleGetAccount(
   if (!token) return invalidToken();
 
   if (id === OWNER_ACCOUNT_ID) {
-    const counts = ctx.config.backend
-      ? (await ctx.config.backend.account()).counts
-      : { followers: 0, following: 0, statuses: 0 };
     // /accounts/:id returns a plain Account, not the verify_credentials
     // CredentialAccount — credentialAccountEntity's extra `source` field is
     // harmless extra data here (Mastodon clients ignore unknown fields), so
     // it's reused rather than duplicating the whole builder for one field.
-    return Response.json(credentialAccountEntity(ctx.config, counts));
+    return Response.json(await ownerCredentialAccount(ctx));
   }
 
   const actorIri = decodeRemoteAccountId(id);
@@ -227,7 +233,7 @@ export async function handleAccountStatuses(
     : await backend.ownStatuses?.(query, filter)) ?? { entries: [] };
   const ownerAccount =
     isOwner || page.entries.some(entryNeedsOwnerAccount)
-      ? credentialAccountEntity(ctx.config, (await backend.account()).counts)
+      ? credentialAccountEntity(ctx.config, await backend.account())
       : undefined;
   const statuses = page.entries.map((entry) =>
     statusEntity(entry, { baseUrl: ctx.config.baseUrl, ownerAccount }),

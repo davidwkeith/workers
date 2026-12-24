@@ -200,11 +200,11 @@ export async function ownStatus(
   backend: MastodonBackend,
   entry: BackendEntry,
 ): Promise<Response> {
-  const { counts } = await backend.account();
+  const account = await backend.account();
   return Response.json(
     statusEntity(entry, {
       baseUrl: config.baseUrl,
-      ownerAccount: credentialAccountEntity(config, counts),
+      ownerAccount: credentialAccountEntity(config, account),
     }),
   );
 }

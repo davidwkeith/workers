@@ -31,10 +31,7 @@ export async function handleHomeTimeline(ctx: RouteContext): Promise<Response> {
   // boosts the owner's post — not merely when the entry itself is source 1.
   const needsOwnerAccount = page.entries.some(entryNeedsOwnerAccount);
   const ownerAccount = needsOwnerAccount
-    ? credentialAccountEntity(
-        ctx.config,
-        (await ctx.config.backend.account()).counts,
-      )
+    ? credentialAccountEntity(ctx.config, await ctx.config.backend.account())
     : undefined;
   const statuses = page.entries.map((entry) =>
     statusEntity(entry, { baseUrl: ctx.config.baseUrl, ownerAccount }),

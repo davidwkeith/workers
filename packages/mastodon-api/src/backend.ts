@@ -11,9 +11,50 @@ export interface BackendAccountCounts {
   readonly statuses: number;
 }
 
-/** Actor profile + live counts. Phase 1 uses only the counts. */
+/** One labelled value of the owner's profile. */
+export interface BackendProfileField {
+  readonly name: string;
+  readonly value: string;
+}
+
+/**
+ * The owner's profile as the backend publishes it. Each part has the HTML that
+ * other servers show, and under `source` the text that the owner edits.
+ */
+export interface BackendOwnerProfile {
+  readonly displayName: string;
+  /** Bio, as HTML. */
+  readonly note: string;
+  /** `value` is HTML. */
+  readonly fields: readonly BackendProfileField[];
+  readonly source: {
+    /** Bio, as Markdown. */
+    readonly note: string;
+    /** `value` is plain text; a URL becomes a link when it is published. */
+    readonly fields: readonly BackendProfileField[];
+  };
+}
+
+/**
+ * What the owner changed in `PATCH /api/v1/accounts/update_credentials`, as
+ * typed. An absent member stays as it is; `fields` replaces all of them.
+ */
+export interface BackendProfileUpdate {
+  /** Empty for none, which shows the username. */
+  readonly displayName?: string;
+  /** Markdown. */
+  readonly note?: string;
+  readonly fields?: readonly BackendProfileField[];
+}
+
+/** Actor profile + live counts. */
 export interface BackendAccount {
   readonly counts: BackendAccountCounts;
+  /**
+   * The published profile. It wins over the configured `account`; absent when
+   * the backend has none of its own.
+   */
+  readonly profile?: BackendOwnerProfile;
 }
 
 export interface BackendPageQuery {
@@ -233,6 +274,15 @@ export interface BackendContext {
 export interface MastodonBackend {
   /** Actor profile + live counts (followers/following/statuses). */
   account(): Promise<BackendAccount>;
+  /**
+   * Store the owner's changes to the profile that {@link account} returns, and
+   * publish it. Optional, and its presence is the opt-in: a backend provides it
+   * only where the deployment lets the owner edit the profile, and without it
+   * the route answers `404`. The route enforces the owner bearer and the
+   * `write:accounts` scope before this is called. Throw a `RetryLaterError`
+   * when nothing was stored and the owner can try again.
+   */
+  updateProfile?(update: BackendProfileUpdate): Promise<void>;
   /** Newest-first page of timeline entries (Create/Announce rows). */
   timeline(query: BackendPageQuery): Promise<BackendPage<BackendEntry>>;
   /**

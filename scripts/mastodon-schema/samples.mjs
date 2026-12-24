@@ -160,7 +160,17 @@ const page = (entries) => async () => ({ entries });
 const backend = {
   account: async () => ({
     counts: { followers: 5, following: 4, statuses: 3 },
+    profile: {
+      displayName: "Owner",
+      note: "<p>About <strong>me</strong></p>",
+      fields: [{ name: "Site", value: '<a href="https://a.example">a</a>' }],
+      source: {
+        note: "About **me**",
+        fields: [{ name: "Site", value: "https://a.example" }],
+      },
+    },
   }),
+  updateProfile: async () => {},
   timeline: page(timeline),
   ownStatuses: page([ownerPost]),
   accountStatuses: page([timeline[1]]),
@@ -328,6 +338,11 @@ export const SAMPLES = [
   get("GET /api/v1/instance"),
   get("GET /api/v2/instance"),
   get("GET /api/v1/accounts/verify_credentials"),
+  {
+    call: "PATCH /api/v1/accounts/update_credentials",
+    path: "/api/v1/accounts/update_credentials",
+    init: { ...json({ display_name: "Owner" }), method: "PATCH" },
+  },
   get(
     "GET /api/v1/accounts/relationships",
     `/api/v1/accounts/relationships?id[]=${REMOTE_ACCOUNT_ID}`,
