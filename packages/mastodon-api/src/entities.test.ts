@@ -179,7 +179,7 @@ describe("instance entities", () => {
   });
 
   it("emits v1 without a streaming URL and with closed registrations", () => {
-    const v1 = instanceV1Entity(config, "owner.example");
+    const v1 = instanceV1Entity(config, "owner.example", false);
     expect(v1.uri).toBe("owner.example");
     expect(v1.title).toBe("Owner's site");
     expect(v1.email).toBe("me@owner.example");
@@ -195,7 +195,7 @@ describe("instance entities", () => {
   });
 
   it("emits v2 with domain, usage, and closed registrations", () => {
-    const v2 = instanceV2Entity(config, "owner.example");
+    const v2 = instanceV2Entity(config, "owner.example", false);
     expect(v2.domain).toBe("owner.example");
     expect(v2.usage).toEqual({ users: { active_month: 1 } });
     expect(v2.registrations).toEqual({
@@ -209,9 +209,11 @@ describe("instance entities", () => {
   });
 
   it("always gives v2 a thumbnail URL, which is not nullable there", () => {
-    expect(instanceV2Entity(minimal, "owner.example").thumbnail).toEqual({
-      url: TRANSPARENT_PIXEL,
-    });
+    expect(instanceV2Entity(minimal, "owner.example", false).thumbnail).toEqual(
+      {
+        url: TRANSPARENT_PIXEL,
+      },
+    );
   });
 });
 

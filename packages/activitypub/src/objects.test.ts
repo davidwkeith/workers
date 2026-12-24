@@ -51,6 +51,18 @@ describe("parsePostInput", () => {
     expect(rejected({ kind: "note", content: "" })).toMatch(/`content`/);
   });
 
+  it("accepts an empty content with an attachment", () => {
+    const attachments = [{ type: "Image", url: "https://media.example/a.jpg" }];
+    expect(parsed({ kind: "note", content: "", attachments })).toEqual({
+      kind: "note",
+      content: "",
+      attachments,
+    });
+    expect(rejected({ kind: "note", content: "", attachments: [] })).toMatch(
+      /`content`/,
+    );
+  });
+
   it("requires a title for a page (Lemmy top-level post)", () => {
     expect(rejected({ kind: "page", content: "body" })).toMatch(/`name`/);
     const input = parsed({ kind: "page", content: "body", name: "Title" });
@@ -77,6 +89,17 @@ describe("parsePostInput", () => {
         ],
       }),
     ).toMatch(/width/);
+    for (const focalPoint of [[0], [0, 2], ["0", "0"], "0,0"]) {
+      expect(
+        rejected({
+          kind: "note",
+          content: "x",
+          attachments: [
+            { type: "Image", url: "https://media.example/a.jpg", focalPoint },
+          ],
+        }),
+      ).toMatch(/focalPoint/);
+    }
     const input = parsed({
       kind: "note",
       content: "x",

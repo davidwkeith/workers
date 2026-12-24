@@ -14,6 +14,16 @@
  */
 
 import { authenticateBearer, tokenHasScope } from "./auth.js";
+import {
+  repeatSeconds,
+  type BackendEntry,
+  type BackendPicture,
+  type BackendPublishInput,
+  type BackendRefusal,
+  type MastodonBackend,
+  type Visibility,
+} from "./backend.js";
+import { sha256Hex } from "./encoding.js";
 import { credentialAccountEntity, statusEntity } from "./entities.js";
 import {
   accountRequired,
@@ -24,13 +34,16 @@ import {
   unprocessable,
 } from "./errors.js";
 import type { RouteContext } from "./handler.js";
+import {
+  backendPicture,
+  nowSeconds,
+  ownPictureIds,
+  sweep,
+  uploadStore,
+} from "./media.js";
+import { MAX_ATTACHMENTS } from "./media-limits.js";
+import { createMediaStore } from "./media-store.js";
 import { createMastodonStore } from "./store.js";
-import type {
-  BackendEntry,
-  BackendPublishInput,
-  MastodonBackend,
-  Visibility,
-} from "./backend.js";
 
 /** Default Mastodon status character ceiling; clients read it from `Instance`. */
 const MAX_STATUS_CHARS = 500;
@@ -45,7 +58,9 @@ export const VISIBILITIES: readonly Visibility[] = [
   "direct",
 ];
 
-interface StatusForm extends BackendPublishInput {
+interface StatusForm extends Omit<BackendPublishInput, "pictures"> {
+  /** The ids of uploaded pictures. */
+  readonly mediaIds: readonly string[];
   /** Something in the request that would be lost, so it is refused. */
   readonly error?: string;
 }
@@ -84,10 +99,14 @@ export async function readFields(
       const form = await request.formData();
       for (const [key, value] of form) {
         if (typeof value !== "string") continue;
-        // `media_ids[]` and `poll[options][]`: only whether they are there
-        // matters, because both are refused.
+        // `media_ids[]` is a list. Of `poll[options][]` only its presence
+        // matters, because polls are refused.
         const [name = key] = key.split("[");
-        raw[name] = name === key ? value : [value];
+        const before = raw[name];
+        raw[name] =
+          name === key
+            ? value
+            : [...(Array.isArray(before) ? (before as unknown[]) : []), value];
       }
     } catch {
       // Malformed body → empty fields, as above.
@@ -109,25 +128,30 @@ async function readStatusForm(request: Request): Promise<StatusForm> {
   const inReplyToId = string("in_reply_to_id");
   const visibility = VISIBILITIES.find((v) => v === string("visibility"));
   const idempotencyKey = request.headers.get("idempotency-key");
-  const media = raw["media_ids"];
+  const media = raw["media_ids"] || [];
+  const mediaIds = [
+    ...new Set((Array.isArray(media) ? media : [media]).map(String)),
+  ];
   // Leaving one of these out without a word would publish something else than
   // the owner wrote, and an unknown visibility could show it to more people.
-  const error = (Array.isArray(media) ? media.length > 0 : media)
-    ? "Media attachments are not supported"
-    : raw["poll"]
-      ? "Polls are not supported"
-      : string("quoted_status_id")
-        ? "Quote posts are not supported"
-        : string("scheduled_at")
-          ? "Scheduled posts are not supported"
-          : raw["visibility"] && !visibility
-            ? "Visibility is not included in the list"
-            : undefined;
+  const error =
+    mediaIds.length > MAX_ATTACHMENTS
+      ? `Cannot attach more than ${MAX_ATTACHMENTS} files`
+      : raw["poll"]
+        ? "Polls are not supported"
+        : string("quoted_status_id")
+          ? "Quote posts are not supported"
+          : string("scheduled_at")
+            ? "Scheduled posts are not supported"
+            : raw["visibility"] && !visibility
+              ? "Visibility is not included in the list"
+              : undefined;
   return {
     ...(error ? { error } : {}),
     ...(visibility ? { visibility } : {}),
     ...(inReplyToId ? { inReplyToId } : {}),
     ...(idempotencyKey ? { idempotencyKey } : {}),
+    mediaIds,
     status: string("status") ?? "",
     ...(typeof raw["spoiler_text"] === "string" && raw["spoiler_text"] !== ""
       ? { spoilerText: raw["spoiler_text"] }
@@ -162,10 +186,10 @@ export async function handleCreateStatus(ctx: RouteContext): Promise<Response> {
   const refusal = await refuseWrite(ctx);
   if (refusal) return refusal;
 
-  const { error, ...form } = await readStatusForm(ctx.request);
+  const { error, mediaIds, ...form } = await readStatusForm(ctx.request);
   if (error) return unprocessable(`Validation failed: ${error}`);
   const status = form.status.trim();
-  if (status.length === 0) {
+  if (status.length === 0 && mediaIds.length === 0) {
     return unprocessable("Validation failed: Text can't be blank");
   }
   if (
@@ -177,9 +201,66 @@ export async function handleCreateStatus(ctx: RouteContext): Promise<Response> {
     );
   }
 
-  const entry = await ctx.config.backend.publishStatus({ ...form, status });
+  const { backend } = ctx.config;
+  const input = { ...form, status };
+  const publish = (pictures?: readonly BackendPicture[]) =>
+    backend.publishStatus!({ ...input, ...(pictures ? { pictures } : {}) });
+  const entry =
+    mediaIds.length > 0
+      ? await publishWithPictures(ctx, input, mediaIds, publish)
+      : await publish();
   if ("refused" in entry) return mastodonError(entry.refused, entry.message);
-  return ownStatus(ctx, ctx.config.backend, entry);
+  return ownStatus(ctx, backend, entry);
+}
+
+/**
+ * Publish a post with uploaded pictures. They belong to it from before it goes
+ * out, so no other post can have them and nothing deletes them.
+ */
+async function publishWithPictures(
+  ctx: RouteContext,
+  input: BackendPublishInput,
+  ids: readonly string[],
+  publish: (
+    pictures: readonly BackendPicture[],
+  ) => Promise<BackendEntry | BackendRefusal>,
+): Promise<BackendEntry | BackendRefusal> {
+  const store = uploadStore(ctx);
+  if (!store) {
+    return {
+      refused: 422,
+      message: "Validation failed: Media attachments are not supported",
+    };
+  }
+  // The same request again gets its pictures again, for as long as the backend
+  // answers it with the first post.
+  const claim = `post:${await sha256Hex(JSON.stringify([input, ids]))}`;
+  const claimed = await store.claim(
+    ids,
+    claim,
+    nowSeconds(),
+    repeatSeconds(input),
+  );
+  if (!claimed) {
+    return {
+      refused: 422,
+      message:
+        "Validation failed: A picture was not found, or another post has it. Add it again",
+    };
+  }
+  // When this throws, the post can be out all the same, so the pictures stay.
+  const entry = await publish(
+    claimed.pictures.map((picture) => backendPicture(ctx.config, picture)),
+  );
+  // An earlier request has them, and its post can be out: a repeat can still be
+  // refused, when the server of a mentioned account does not answer this time.
+  if (claimed.isRepeat) return entry;
+  // Also when the answer is an earlier post, which has other pictures.
+  const used = "refused" in entry ? [] : ownPictureIds(ctx.config, entry);
+  if (ids.some((id) => !used.includes(id))) {
+    await store.releaseClaim(claim, nowSeconds(), used);
+  }
+  return entry;
 }
 
 /** `DELETE /api/v1/statuses/:id`. */
@@ -192,7 +273,35 @@ export async function handleDeleteStatus(
   const refusal = await refuseWrite(ctx);
   if (refusal) return refusal;
   const entry = await backend.deleteStatus(id);
-  return entry ? ownStatus(ctx, backend, entry) : recordNotFound();
+  if (!entry) return recordNotFound();
+  await releasePictures(ctx, entry);
+  return ownStatus(ctx, backend, entry);
+}
+
+/**
+ * After a post was deleted. As in Mastodon, its pictures stay for one more day,
+ * because "delete and redraft" in an app uses them in a new post; with
+ * `delete_media=true` they go now. The post is deleted already, so a fault here
+ * must not tell the app that it is not.
+ */
+async function releasePictures(
+  ctx: RouteContext,
+  entry: BackendEntry,
+): Promise<void> {
+  const ids = ownPictureIds(ctx.config, entry);
+  const store = createMediaStore(ctx.env);
+  if (!store || ids.length === 0) return;
+  try {
+    await store.release(ids, nowSeconds());
+    if (
+      ["true", "1"].includes(ctx.url.searchParams.get("delete_media") ?? "")
+    ) {
+      for (const id of ids) await store.discard(id);
+    }
+  } catch (error) {
+    console.error("@dwk/mastodon-api: pictures were not released", error);
+  }
+  await sweep(store);
 }
 
 export async function ownStatus(

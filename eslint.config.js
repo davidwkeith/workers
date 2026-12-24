@@ -27,6 +27,8 @@ export default tseslint.config(
         Request: "readonly",
         Response: "readonly",
         Headers: "readonly",
+        FormData: "readonly",
+        File: "readonly",
         Buffer: "readonly",
         setTimeout: "readonly",
         crypto: "readonly",

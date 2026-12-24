@@ -71,6 +71,11 @@ export interface PostAttachment {
   readonly blurhash?: string;
   readonly width?: number;
   readonly height?: number;
+  /**
+   * The point that a cropped preview must show (`toot:focalPoint`), from -1 to 1
+   * on each axis.
+   */
+  readonly focalPoint?: readonly [x: number, y: number];
 }
 
 /**
@@ -80,7 +85,7 @@ export interface PostAttachment {
  */
 export interface PostInput {
   readonly kind: PostKind;
-  /** Sanitized HTML body. */
+  /** Sanitized HTML body. Empty only when there are {@link attachments}. */
   readonly content: string;
   /** Title (AS2 `name`). REQUIRED when {@link kind} is `"page"`. */
   readonly name?: string;
@@ -143,6 +148,7 @@ export const POST_CONTEXT: readonly JsonValue[] = [
     toot: "http://joinmastodon.org/ns#",
     sensitive: "as:sensitive",
     blurhash: "toot:blurhash",
+    focalPoint: { "@container": "@list", "@id": "toot:focalPoint" },
   },
 ];
 
@@ -225,6 +231,7 @@ function parseAttachment(
     blurhash?: string;
     width?: number;
     height?: number;
+    focalPoint?: readonly [number, number];
   } = { type: type as AttachmentType, url };
   for (const key of ["mediaType", "name", "blurhash"] as const) {
     const parsed = optionalString(record, key);
@@ -240,6 +247,17 @@ function parseAttachment(
       return `attachments[${index}].${key} must be a positive integer`;
     }
     attachment[key] = dim;
+  }
+  const focus: unknown = record.focalPoint;
+  if (focus !== undefined) {
+    const isPoint =
+      Array.isArray(focus) &&
+      focus.length === 2 &&
+      focus.every((n) => typeof n === "number" && Math.abs(n) <= 1);
+    if (!isPoint) {
+      return `attachments[${index}].focalPoint must be two numbers from -1 to 1`;
+    }
+    attachment.focalPoint = focus as unknown as readonly [number, number];
   }
   return attachment;
 }
@@ -263,7 +281,9 @@ export function parsePostInput(value: unknown): ParsedPostInput {
     };
   }
   const content = record.content;
-  if (typeof content !== "string" || content.length === 0) {
+  const hasAttachments =
+    Array.isArray(record.attachments) && record.attachments.length > 0;
+  if (typeof content !== "string" || (!content && !hasAttachments)) {
     return { ok: false, error: "`content` must be a non-empty string" };
   }
 
@@ -548,6 +568,9 @@ export function buildPostObject(
       }
       if (attachment.width !== undefined) entry.width = attachment.width;
       if (attachment.height !== undefined) entry.height = attachment.height;
+      if (attachment.focalPoint !== undefined) {
+        entry.focalPoint = attachment.focalPoint;
+      }
       return entry;
     });
   }

@@ -192,6 +192,44 @@ describe("an edited profile", () => {
     expect(await actor.sent()).toEqual([]);
   });
 
+  it("shows a new avatar and header everywhere, over the configured ones", async () => {
+    const actor = await makeActor();
+    const config = actor.config({ icon: `${BASE}/old.png` });
+    await actor.served(config);
+    const picture = (name: string) => ({
+      url: `${BASE}/${name}.jpg`,
+      mediaType: "image/jpeg",
+      width: 400,
+      height: 400,
+    });
+    await actor.save({ avatar: picture("me"), header: picture("sea") }, config);
+    // A later change of something else leaves them alone.
+    await actor.save({ displayName: "Pat Q" }, config);
+
+    const images = {
+      icon: {
+        type: "Image",
+        url: `${BASE}/me.jpg`,
+        mediaType: "image/jpeg",
+      },
+      image: {
+        type: "Image",
+        url: `${BASE}/sea.jpg`,
+        mediaType: "image/jpeg",
+      },
+    };
+    expect(await actor.served(config)).toMatchObject(images);
+    const { profile } = await actor.backend(config).account();
+    expect(profile).toMatchObject({
+      displayName: "Pat Q",
+      avatar: `${BASE}/me.jpg`,
+      header: `${BASE}/sea.jpg`,
+    });
+    advance(PROFILE_UPDATE_DELAY_MS);
+    const [update] = await actor.sent();
+    expect(update?.object).toMatchObject(images);
+  });
+
   it("stores only what differs from the config, which later changes still reach", async () => {
     const actor = await makeActor();
     await actor.save({

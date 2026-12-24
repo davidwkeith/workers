@@ -27,6 +27,9 @@ export interface BackendOwnerProfile {
   readonly note: string;
   /** `value` is HTML. */
   readonly fields: readonly BackendProfileField[];
+  /** Image addresses; absent while the configured ones apply. */
+  readonly avatar?: string;
+  readonly header?: string;
   readonly source: {
     /** Bio, as Markdown. */
     readonly note: string;
@@ -45,6 +48,8 @@ export interface BackendProfileUpdate {
   /** Markdown. */
   readonly note?: string;
   readonly fields?: readonly BackendProfileField[];
+  readonly avatar?: BackendPicture;
+  readonly header?: BackendPicture;
 }
 
 /** Actor profile + live counts. */
@@ -257,13 +262,32 @@ export interface BackendCursorPage<T> extends BackendPage<T> {
   readonly lastCursor?: string;
 }
 
+/** A picture that the owner uploaded, at its public address. */
+export interface BackendPicture {
+  readonly url: string;
+  /** e.g. `image/jpeg`. */
+  readonly mediaType: string;
+  /** In pixels. */
+  readonly width: number;
+  readonly height: number;
+  /** Alternative text. */
+  readonly description?: string;
+  /**
+   * The point that a cropped preview must show, from -1 to 1 on each axis, with
+   * `[0, 0]` in the center and `[1, 1]` at the top right.
+   */
+  readonly focus?: readonly [x: number, y: number];
+}
+
 /**
  * An owner-authored status to publish (`POST /api/v1/statuses`). `status` is
  * the plain-text body the client typed; the backend renders it to the HTML an
  * AS2 `Note` carries.
  */
 export interface BackendPublishInput {
+  /** Empty only when there are {@link pictures}. */
   readonly status: string;
+  readonly pictures?: readonly BackendPicture[];
   /** Content warning (Mastodon `spoiler_text` → AS2 `summary`). */
   readonly spoilerText?: string;
   /** Mark the status sensitive (`as:sensitive`). */
@@ -272,8 +296,22 @@ export interface BackendPublishInput {
   readonly visibility?: Visibility;
   /** The snowflake id of the status this one replies to. */
   readonly inReplyToId?: string;
-  /** The app's `Idempotency-Key`: a repeat of it MUST NOT post again. */
+  /**
+   * The app's `Idempotency-Key`: a repeat of it MUST NOT post again. For how
+   * long is in {@link repeatSeconds}.
+   */
   readonly idempotencyKey?: string;
+}
+
+/**
+ * For how long the same request is a repeat of the first one, and must answer
+ * the first post. An app that sends no `Idempotency-Key` (Ice Cubes) can still
+ * send one post twice; the same post again within seconds is such a repeat.
+ */
+export function repeatSeconds(
+  input: Pick<BackendPublishInput, "idempotencyKey">,
+): number {
+  return input.idempotencyKey ? 60 * 60 : 10;
 }
 
 /** Mastodon's `Status.visibility`. */

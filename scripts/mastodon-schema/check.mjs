@@ -13,11 +13,14 @@
  */
 
 import { createHash } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { parseArgs } from "node:util";
 
 import { createD1Database } from "../../packages/cf-shims/dist/d1.js";
+import { createR2Bucket } from "../../packages/cf-shims/dist/r2.js";
 import { installTimingSafeEqual } from "../../packages/cf-shims/dist/timing-safe-equal.js";
 import { createMastodonApi } from "../../packages/mastodon-api/dist/index.js";
 import {
@@ -105,7 +108,8 @@ function probePath(call) {
     );
 }
 
-async function run(document) {
+/** @param files A directory for the pictures that the samples upload. */
+async function run(document, files) {
   const calls = schemaCalls(document);
   const components = prepareSchema(document.components.schemas, true);
   const failures = [];
@@ -115,7 +119,10 @@ async function run(document) {
   let reportedVersion = "0.0.0";
 
   for (const [name, config] of Object.entries(CONFIGS)) {
-    const env = { AUTH_DB: createD1Database(":memory:") };
+    const env = {
+      AUTH_DB: createD1Database(":memory:"),
+      MEDIA: createR2Bucket(files),
+    };
     // The router does not read the config before a route matches, so a read
     // shows that a route exists, also when the route then answers 404.
     let configReads = 0;
@@ -173,7 +180,9 @@ async function run(document) {
       headers: { ...init?.headers, authorization: `Bearer ${token}` },
     });
 
-    for (const { call, path, init, fixed } of SAMPLES) {
+    const answers = {};
+    for (const { call, path: from, init, fixed } of SAMPLES) {
+      const path = typeof from === "function" ? from(answers) : from;
       const { response, body } = await send(
         call,
         path,
@@ -182,6 +191,7 @@ async function run(document) {
       if (!response.ok) {
         failures.push(`${call}: the sample gets ${response.status}, not 2xx.`);
       }
+      answers[call] = body;
       const empty = Array.isArray(body) && body.length === 0;
       const stub = fixed === true || empty;
       // One answer with data is enough to show that a call is not a stub.
@@ -218,7 +228,10 @@ const { values: options } = parseArgs({
 });
 
 installTimingSafeEqual();
-const result = await run(await loadSchema(options.schema));
+const files = mkdtempSync(join(tmpdir(), "mastodon-schema-"));
+const result = await run(await loadSchema(options.schema), files).finally(() =>
+  rmSync(files, { recursive: true, force: true }),
+);
 const document = readJson(CALLS);
 if (options.write) {
   document.calls = updateList({ ...result, list: document.calls });

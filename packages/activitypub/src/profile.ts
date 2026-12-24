@@ -129,6 +129,16 @@ export interface ProfileEdit {
   readonly note?: string;
   /** All the profile fields; empty for none. */
   readonly fields?: readonly ProfileField[];
+  /** The avatar. */
+  readonly icon?: ProfileImage;
+  /** The header. */
+  readonly image?: ProfileImage;
+}
+
+/** A picture that the owner uploaded for the profile. */
+export interface ProfileImage {
+  readonly url: string;
+  readonly mediaType: string;
 }
 
 /** A change of the stored {@link ProfileEdit}: `null` makes a part follow the config again. */
@@ -147,7 +157,9 @@ export interface ProfileEditRequest {
  * The text that the owner edits, before any edit, in the form in which a client
  * sends it back: otherwise a part that the owner did not touch looks changed.
  */
-function configuredText(actor: ActorProfile): Required<ProfileEdit> {
+function configuredText(
+  actor: ActorProfile,
+): Required<Pick<ProfileEdit, "name" | "note" | "fields">> {
   return {
     name: (actor.name ?? "").replace(/\s+/g, " ").trim() || actor.username,
     note: htmlToMarkdown(actor.summary ?? ""),
@@ -168,7 +180,8 @@ export function profileEditChange(
   update: BackendProfileUpdate,
 ): ProfileEditChange {
   const configured = configuredText(actor);
-  const { displayName: name, note, fields } = update;
+  const { displayName: name, note, fields, avatar, header } = update;
+  const image = ({ url, mediaType }: ProfileImage) => ({ url, mediaType });
   const unlessSame = <T>(value: T, same: T): T | null =>
     canonicalJson(value) === canonicalJson(same) ? null : value;
   return {
@@ -180,6 +193,9 @@ export function profileEditChange(
     ...(fields !== undefined
       ? { fields: unlessSame(fields, configured.fields) }
       : {}),
+    // A client sends a picture only when the owner chose a new one.
+    ...(avatar ? { icon: image(avatar) } : {}),
+    ...(header ? { image: image(header) } : {}),
   };
 }
 
@@ -209,6 +225,8 @@ export function applyProfileEdit(
     ...(edit.fields !== undefined
       ? { attachment: fieldAttachments(edit.fields) }
       : {}),
+    ...(edit.icon ? { icon: { type: "Image", ...edit.icon } } : {}),
+    ...(edit.image ? { image: { type: "Image", ...edit.image } } : {}),
   };
 }
 
@@ -229,6 +247,8 @@ export function ownerProfile(
       name,
       value: fieldValueHtml(value),
     })),
+    ...(edit?.icon ? { avatar: edit.icon.url } : {}),
+    ...(edit?.image ? { header: edit.image.url } : {}),
     source: { note: edit?.note ?? configured.note, fields },
   };
 }

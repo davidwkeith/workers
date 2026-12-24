@@ -13,6 +13,24 @@ export interface MastodonApiEnv {
   readonly AUTH_DB: D1Database;
 }
 
+/**
+ * The binding for pictures, which a deployment can leave out: the media routes
+ * then answer `404`. It is not an optional member of {@link MastodonApiEnv},
+ * because an `Env` could then not extend both that and the env of
+ * `@dwk/micropub`, where the same binding is required.
+ */
+export interface MastodonMediaEnv {
+  /**
+   * R2 bucket for the pictures that an app uploads. It has the name that
+   * `@dwk/micropub` uses, so that a site has one bucket for its media. The keys
+   * here start with `mastodon/`.
+   */
+  readonly MEDIA: R2Bucket;
+}
+
+/** What the handler reads. */
+export type MastodonHandlerEnv = MastodonApiEnv & Partial<MastodonMediaEnv>;
+
 /** Instance-level metadata served by the `instance` endpoints. */
 export interface InstanceMetadata {
   /** Instance title. */

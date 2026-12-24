@@ -210,7 +210,7 @@ describe("POST /api/v1/statuses", () => {
   });
 
   it.each([
-    ["media_ids[]=1", "Media"],
+    ["media_ids[]=1", "picture was not found"],
     ["poll[options][]=a&poll[options][]=b", "Polls"],
     ["quoted_status_id=1", "Quote"],
     ["scheduled_at=2027-01-01T00:00:00Z", "Scheduled"],

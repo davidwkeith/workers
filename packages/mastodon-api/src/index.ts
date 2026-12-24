@@ -23,6 +23,8 @@ export {
   OWNER_ACCOUNT_ID,
   type MastodonApiConfig,
   type MastodonApiEnv,
+  type MastodonHandlerEnv,
+  type MastodonMediaEnv,
   type InstanceMetadata,
   type OwnerAccount,
   type MastodonAuthorizationRequest,
@@ -51,10 +53,12 @@ export type {
   BackendSearchResults,
   BackendStatusFilter,
   BackendViewer,
+  BackendPicture,
   BackendPublishInput,
   BackendRefusal,
   Visibility,
 } from "./backend.js";
+export { repeatSeconds } from "./backend.js";
 export { htmlToMarkdown, markdownToHtml } from "./markdown.js";
 export { mastodonError, RetryLaterError } from "./errors.js";
 export {

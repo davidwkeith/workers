@@ -50,7 +50,10 @@ export default {
 ```
 
 Bindings: one D1 database, `AUTH_DB` (the shared auth-database binding name;
-tables are `mastodon_`-prefixed and coexist with other packages').
+tables are `mastodon_`-prefixed and coexist with other packages'). For pictures,
+also one R2 bucket, `MEDIA`. It is optional, and can be the one that
+`@dwk/micropub` has: the keys here start with `mastodon/`. `MastodonApiEnv` is
+the type of the first binding, and `MastodonMediaEnv` of the second.
 
 ## Token model
 
@@ -72,8 +75,13 @@ home timeline.
 With `allowWrites: true` in the config, an app that the owner approved with the
 `write` scope can also:
 
-- post, and reply to a post: `POST /api/v1/statuses` (text only; a request with
-  media, a poll or a quote is refused)
+- post, and reply to a post: `POST /api/v1/statuses` (a request with a poll or a
+  quote is refused)
+- add up to 4 pictures with alternative text: `POST /api/v2/media`, when there is
+  a `MEDIA` bucket. JPEG, PNG, GIF and WebP, at most 10 MB each. The camera's
+  position and other data about the owner are taken out before a file is stored.
+  Anyone who has the address of a picture can see it, also when the post is
+  private, as in Mastodon
 - delete a post: `DELETE /api/v1/statuses/:id`
 - like, boost and bookmark: `POST /api/v1/statuses/:id/favourite`, `/reblog` and
   `/bookmark`, and `/unfavourite`, `/unreblog` and `/unbookmark` to take them

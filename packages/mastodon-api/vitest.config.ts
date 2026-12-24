@@ -7,6 +7,7 @@ export default defineConfig({
       miniflare: {
         compatibilityDate: "2026-07-05",
         d1Databases: ["AUTH_DB"],
+        r2Buckets: ["MEDIA"],
       },
     }),
   ],

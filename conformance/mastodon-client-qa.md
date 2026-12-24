@@ -212,8 +212,23 @@ a release. In Ice Cubes: open your own profile, then **Edit profile**.
 - [ ] Open the screen again: About shows the Markdown, and the fields are there.
 - [ ] After 5 minutes, a Mastodon server that follows the account shows the
       change.
-- [ ] Privacy, sensitive, private, bot, discoverable and the pictures do not
-      change. **Expected, not a bug**: this server does not have these settings.
+- [ ] Choose a new avatar and header: the profile shows them.
+- [ ] Privacy, sensitive, private, bot and discoverable do not change. **Expected, not a bug**: this server does not have these settings.
+
+### Pictures
+
+`conformance.dwk.io` has the `MEDIA` bucket. In Ice Cubes, with a second account
+on another server that follows the first:
+
+- [ ] Post a photo that the phone took upright, with alternative text. It shows
+      upright in the app and on the other server, with the text there.
+- [ ] Save the picture from the other server: its file information has no
+      position and no camera.
+- [ ] Post four pictures with no words.
+- [ ] Post to followers only with a picture: the follower sees both.
+- [ ] Delete a post with a picture. After one day, the picture's address answers
+      `404`.
+- [ ] A video is refused with a message.
 
 ## Quirks surfaced (2026-12-24 Ice Cubes on iPhone, dwk.io)
 

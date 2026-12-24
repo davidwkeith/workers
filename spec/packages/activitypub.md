@@ -199,16 +199,19 @@ week for Mastodon).
 ### Profile edits by the owner
 
 With `editableProfile` (default `false`), `createActivitypubMastodonApi` lets the
-owner change the display name, the bio and the profile fields from a client app
-(`PATCH /api/v1/accounts/update_credentials`, `spec/packages/mastodon-api.md`).
+owner change the display name, the bio, the profile fields, the avatar and the
+header from a client app (`PATCH /api/v1/accounts/update_credentials`,
+`spec/packages/mastodon-api.md`).
 
 - The DO stores the edit (`kv` `profileEdit`: `name`, `note` as Markdown,
-  `fields`) behind an internal-only route (`__client/profile`). It is part of
-  the actor's own data, so it moves with the followers.
+  `fields`, and `icon` and `image` as `{url, mediaType}`) behind an
+  internal-only route (`__client/profile`). It is part of the actor's own data,
+  so it moves with the followers.
 - **The edit wins over the config, part by part.** Only a part that differs
   from the config is stored; the others follow later changes of the config. A
-  part saved with the config's own text is removed from the edit. With the
-  option off, the config is served, and the edit is kept but not used.
+  part saved with the config's own text is removed from the edit. A picture
+  stays until another one replaces it. With the option off, the config is
+  served, and the edit is kept but not used.
 - The actor document, the client API and the `Update` MUST show the same
   profile. The front door reads the edit from the DO for each request of the
   actor document, and answers `503` when it cannot: the configured profile in

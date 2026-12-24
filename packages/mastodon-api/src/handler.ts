@@ -15,7 +15,7 @@ import {
 } from "./accounts.js";
 import { handleUpdateCredentials } from "./accounts-update.js";
 import { handleCreateApp, handleVerifyAppCredentials } from "./apps.js";
-import type { MastodonApiConfig, MastodonApiEnv } from "./config.js";
+import type { MastodonApiConfig, MastodonHandlerEnv } from "./config.js";
 import { mastodonError, recordNotFound } from "./errors.js";
 import {
   handleFollowRequestRespond,
@@ -25,6 +25,7 @@ import { handleHiddenAccounts, handleSetHidden } from "./hidden-accounts.js";
 import { handleInstanceV1, handleInstanceV2 } from "./instance.js";
 import { handleInteractedWith, handleSetInteraction } from "./interactions.js";
 import { handleGetMarkers, handleSaveMarkers } from "./markers.js";
+import { handleMedia, handleMediaFile, handleUploadMedia } from "./media.js";
 import {
   handleGroupedNotifications,
   handleNotifications,
@@ -39,7 +40,7 @@ import { handleHomeTimeline } from "./timelines.js";
 /** Per-request context threaded to route handlers. */
 export interface RouteContext {
   readonly config: MastodonApiConfig;
-  readonly env: MastodonApiEnv;
+  readonly env: MastodonHandlerEnv;
   readonly request: Request;
   readonly url: URL;
 }
@@ -64,6 +65,8 @@ const ROUTES: ReadonlyMap<string, RouteHandler> = new Map<string, RouteHandler>(
     ["POST /api/v1/markers", handleSaveMarkers],
     ["GET /api/v1/timelines/home", handleHomeTimeline],
     ["POST /api/v1/statuses", handleCreateStatus],
+    ["POST /api/v1/media", handleUploadMedia],
+    ["POST /api/v2/media", handleUploadMedia],
     ["GET /api/v1/notifications", handleNotifications],
     ["GET /api/v2/notifications", handleGroupedNotifications],
     ["GET /api/v1/follow_requests", handleFollowRequests],
@@ -138,6 +141,22 @@ const DYNAMIC_ROUTES: readonly [string, RegExp, DynamicRouteHandler][] = [
       (ctx, id) => handleSetHidden(ctx, id, action, active),
     ]),
   ),
+  ...(
+    [
+      ["GET", "read"],
+      ["PUT", "describe"],
+      ["DELETE", "delete"],
+    ] as const
+  ).map(([method, action]): (typeof DYNAMIC_ROUTES)[number] => [
+    method,
+    /^\/api\/v1\/media\/([^/]+)$/,
+    (ctx, id) => handleMedia(ctx, id, action),
+  ]),
+  ...["GET", "HEAD"].map((method): (typeof DYNAMIC_ROUTES)[number] => [
+    method,
+    /^\/api\/v1\/media\/files\/([^/]+)$/,
+    handleMediaFile,
+  ]),
   [
     "POST",
     /^\/api\/v1\/follow_requests\/([^/]+)\/authorize$/,
@@ -173,7 +192,7 @@ export function createMastodonApi(
   config: MastodonApiConfig,
 ): (
   request: Request,
-  env: MastodonApiEnv,
+  env: MastodonHandlerEnv,
   ctx: ExecutionContext,
 ) => Promise<Response> {
   return async (request, env, _ctx) => {

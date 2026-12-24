@@ -215,7 +215,8 @@ again.
 Set `editableProfile: true` and mount `createActivitypubMastodonApi`. You can
 then change the display name, the bio and the profile fields on the edit screen
 of a Mastodon app, such as Ice Cubes. The bio is
-[Markdown](https://commonmark.org/help/): bold, italic, links and lists.
+[Markdown](https://commonmark.org/help/): bold, italic, links and lists. With a
+`MEDIA` R2 bucket, you can also change the avatar and the header.
 
 - A saved change is in the actor's Durable Object and **wins over `actor`** in
   the config. What you did not change still follows the config. To follow it
