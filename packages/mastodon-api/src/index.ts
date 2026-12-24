@@ -23,6 +23,8 @@ export {
   OWNER_ACCOUNT_ID,
   type MastodonApiConfig,
   type MastodonApiEnv,
+  type MastodonHandlerEnv,
+  type MastodonMediaEnv,
   type InstanceMetadata,
   type OwnerAccount,
   type MastodonAuthorizationRequest,

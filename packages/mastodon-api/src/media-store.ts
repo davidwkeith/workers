@@ -9,7 +9,7 @@
  * @see spec/packages/mastodon-api.md § Pictures
  */
 
-import type { MastodonApiEnv } from "./config.js";
+import type { MastodonHandlerEnv } from "./config.js";
 import { IMAGE_TYPES, type CleanImage, type ImageType } from "./images.js";
 
 /** How long a picture that no post uses stays. Mastodon has the same time. */
@@ -133,7 +133,7 @@ const marks = (values: readonly unknown[]): string =>
   values.map(() => "?").join(", ");
 
 /** The store, or `null` when the deployment has no bucket for pictures. */
-export function createMediaStore(env: MastodonApiEnv): MediaStore | null {
+export function createMediaStore(env: MastodonHandlerEnv): MediaStore | null {
   const { AUTH_DB: db, MEDIA: bucket } = env;
   if (!bucket) return null;
 

@@ -34,7 +34,7 @@ import {
   type BackendSearchResults,
   type BackendStatusFilter,
   type MastodonApiConfig,
-  type MastodonApiEnv,
+  type MastodonHandlerEnv,
   type MastodonBackend,
   type Visibility,
 } from "@dwk/mastodon-api";
@@ -1017,7 +1017,7 @@ export function createActivitypubMastodonApi(
   options: ActivitypubMastodonApiOptions,
 ): (
   request: Request,
-  env: MastodonApiEnv & ActivityPubEnv,
+  env: MastodonHandlerEnv & ActivityPubEnv,
   ctx: ExecutionContext,
 ) => Promise<Response> {
   const { config, actor, mastodonConfig } = options;

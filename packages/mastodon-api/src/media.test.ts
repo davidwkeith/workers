@@ -6,7 +6,7 @@ import type {
   BackendRefusal,
   MastodonBackend,
 } from "./backend.js";
-import type { MastodonApiEnv } from "./config.js";
+import type { MastodonHandlerEnv } from "./config.js";
 import { MAX_IMAGE_BYTES } from "./media-limits.js";
 import { UNUSED_SECONDS } from "./media-store.js";
 import { encodeSnowflake } from "./snowflake.js";
@@ -21,7 +21,7 @@ import {
 } from "./test-harness.js";
 
 const ORIGIN = "https://owner.example";
-const withoutBucket: MastodonApiEnv = { AUTH_DB: testEnv.AUTH_DB };
+const withoutBucket: MastodonHandlerEnv = { AUTH_DB: testEnv.AUTH_DB };
 
 type Json = Record<string, unknown>;
 
@@ -98,7 +98,7 @@ const send = (
   body?: FormData | URLSearchParams | ReadableStream | Json,
   options: {
     token?: string | null;
-    env?: MastodonApiEnv;
+    env?: MastodonHandlerEnv;
     headers?: Record<string, string>;
     allowWrites?: boolean;
   } = {},

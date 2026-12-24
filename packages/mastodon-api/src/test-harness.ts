@@ -5,7 +5,7 @@
 import { env } from "cloudflare:test";
 
 import { createMastodonApi } from "./handler.js";
-import type { MastodonApiConfig, MastodonApiEnv } from "./config.js";
+import type { MastodonApiConfig, MastodonHandlerEnv } from "./config.js";
 
 /** A minimal, valid config for driving the handler in tests. */
 export const testConfig: MastodonApiConfig = {
@@ -18,12 +18,12 @@ export const testConfig: MastodonApiConfig = {
 export const testCtx = {} as ExecutionContext;
 
 /** The Miniflare-provided bindings, typed as the package's Env fragment. */
-export const testEnv = env as unknown as MastodonApiEnv;
+export const testEnv = env as unknown as MastodonHandlerEnv;
 
 /** Build a one-shot fetcher over {@link createMastodonApi}. */
 export function api(
   cfg: MastodonApiConfig = testConfig,
-  bindings: MastodonApiEnv = testEnv,
+  bindings: MastodonHandlerEnv = testEnv,
 ): (request: Request) => Promise<Response> {
   const handler = createMastodonApi(cfg);
   return (request) => handler(request, bindings, testCtx);

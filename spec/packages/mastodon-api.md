@@ -21,8 +21,9 @@ spec records the implemented surface.
   `(request, env, ctx) => Promise<Response>` over the `Env` fragment
   `{ AUTH_DB: D1Database }` (the shared auth-database binding name;
   `mastodon_`-prefixed tables). Fails loudly when the binding is missing.
-- Optional binding `MEDIA: R2Bucket`, for [pictures](#pictures). It has the name
-  that `@dwk/micropub` uses, so that a site has one bucket for its media.
+- Optional binding `MEDIA: R2Bucket` (`MastodonMediaEnv`), for
+  [pictures](#pictures). It has the name that `@dwk/micropub` uses, so that a
+  site has one bucket for its media.
 - Config is factory-injected: `baseUrl`, `instance` metadata, the owner
   `account`, the `approveAuthorization` hook, optional `softwareVersion`,
   code lifetime, page-size bounds, and the optional `backend`.

@@ -15,7 +15,7 @@ import {
 } from "./accounts.js";
 import { handleUpdateCredentials } from "./accounts-update.js";
 import { handleCreateApp, handleVerifyAppCredentials } from "./apps.js";
-import type { MastodonApiConfig, MastodonApiEnv } from "./config.js";
+import type { MastodonApiConfig, MastodonHandlerEnv } from "./config.js";
 import { mastodonError, recordNotFound } from "./errors.js";
 import {
   handleFollowRequestRespond,
@@ -40,7 +40,7 @@ import { handleHomeTimeline } from "./timelines.js";
 /** Per-request context threaded to route handlers. */
 export interface RouteContext {
   readonly config: MastodonApiConfig;
-  readonly env: MastodonApiEnv;
+  readonly env: MastodonHandlerEnv;
   readonly request: Request;
   readonly url: URL;
 }
@@ -186,7 +186,7 @@ export function createMastodonApi(
   config: MastodonApiConfig,
 ): (
   request: Request,
-  env: MastodonApiEnv,
+  env: MastodonHandlerEnv,
   ctx: ExecutionContext,
 ) => Promise<Response> {
   return async (request, env, _ctx) => {
