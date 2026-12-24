@@ -247,9 +247,11 @@ function serve(federation, port, peerUrl) {
 /**
  * Usually the tunnel answers within 6 s. With a limit of 10 s, a run went on
  * too early and failed each callback case (run 51651553600): the target could
- * not get this peer's key yet, but it could about 30 s later.
+ * not get this peer's key yet, but it could about 30 s later. Keep this above
+ * 60 s: that is the negative-cache TTL of trycloudflare.com, so an NXDOMAIN
+ * for the first probe can hide the tunnel from this runner for that long.
  */
-const TUNNEL_WARMUP_TIMEOUT_MS = 60_000;
+const TUNNEL_WARMUP_TIMEOUT_MS = 90_000;
 const TUNNEL_WARMUP_POLL_MS = 500;
 
 /**
@@ -266,12 +268,13 @@ const TUNNEL_WARMUP_POLL_MS = 500;
  * a different vantage point than this runner — but Quick Tunnel hostnames
  * register centrally rather than per-PoP, so a success here is strong
  * evidence the target's fetch will also succeed. The reverse is not true: in
- * run 51644799392 this check failed and each case then passed, so a timeout
- * here logs a warning and the cases run anyway.
+ * run 51644799392 this check failed and each case that ran then passed, so a
+ * timeout here logs a warning, with the last failure, and the cases run anyway.
  */
 async function waitForTunnelReady(peerUrl, log) {
   const deadline = Date.now() + TUNNEL_WARMUP_TIMEOUT_MS;
   const probeUrl = `${peerUrl}/users/${IDENTIFIER}`;
+  let lastFailure = "none";
   while (Date.now() < deadline) {
     try {
       const res = await fetch(probeUrl, {
@@ -282,13 +285,15 @@ async function waitForTunnelReady(peerUrl, log) {
         log(`Quick Tunnel warm: ${peerUrl} is routable`);
         return;
       }
-    } catch {
+      lastFailure = `HTTP ${res.status}`;
+    } catch (error) {
       // Not yet routable (DNS/connection failure through the tunnel); retry.
+      lastFailure = error?.cause?.code ?? error?.name ?? String(error);
     }
     await new Promise((r) => setTimeout(r, TUNNEL_WARMUP_POLL_MS));
   }
   log(
-    `::warning::Quick Tunnel did not confirm routable within ${TUNNEL_WARMUP_TIMEOUT_MS}ms; proceeding anyway`,
+    `::warning::Quick Tunnel did not confirm routable within ${TUNNEL_WARMUP_TIMEOUT_MS}ms (last probe: ${lastFailure}); proceeding anyway`,
   );
 }
 
