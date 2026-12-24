@@ -40,12 +40,15 @@ function recordingBackend() {
       return entry({
         favourited: kind === "favourite" && active,
         reblogged: kind === "reblog" && active,
+        bookmarked: kind === "bookmark" && active,
       });
     },
     interactedWith: async (kind, query) => {
       calls.push([kind, query]);
       return {
-        entries: [entry({ favourited: true, reblogged: false })],
+        entries: [
+          entry({ favourited: true, reblogged: false, bookmarked: true }),
+        ],
         firstCursor: "9",
         lastCursor: "7",
       };
@@ -68,9 +71,11 @@ const ACTIONS = [
   ["unfavourite", "favourite", false, "write:favourites"],
   ["reblog", "reblog", true, "write:statuses"],
   ["unreblog", "reblog", false, "write:statuses"],
+  ["bookmark", "bookmark", true, "write:bookmarks"],
+  ["unbookmark", "bookmark", false, "write:bookmarks"],
 ] as const;
 
-describe("POST /api/v1/statuses/:id/{favourite,reblog} and their undos", () => {
+describe("POST /api/v1/statuses/:id/{favourite,reblog,bookmark} and their undos", () => {
   beforeEach(resetDb);
 
   it.each(ACTIONS)(
@@ -85,6 +90,7 @@ describe("POST /api/v1/statuses/:id/{favourite,reblog} and their undos", () => {
         id: POST_ID,
         favourited: kind === "favourite" && active,
         reblogged: kind === "reblog" && active,
+        bookmarked: kind === "bookmark" && active,
         favourites_count: 1,
         reblogs_count: 1,
       });
@@ -132,26 +138,27 @@ describe("POST /api/v1/statuses/:id/{favourite,reblog} and their undos", () => {
   });
 });
 
-describe("GET /api/v1/favourites", () => {
+describe.each([
+  ["favourites", "favourite"],
+  ["bookmarks", "bookmark"],
+])("GET /api/v1/%s", (path, kind) => {
   beforeEach(resetDb);
 
   const list = (token: string, query = "") =>
-    new Request(`https://owner.example/api/v1/favourites${query}`, {
+    new Request(`https://owner.example/api/v1/${path}${query}`, {
       headers: { authorization: `Bearer ${token}` },
     });
 
-  it("lists the liked posts, and pages by the cursors of the list", async () => {
+  it("lists the posts, and pages by the cursors of the list", async () => {
     const backend = recordingBackend();
     const token = await obtainAccessToken("authorization_code", "read");
     const response = await api({ ...testConfig, backend })(
       list(token, "?max_id=12&limit=5"),
     );
     expect(await response.json()).toMatchObject([
-      { id: POST_ID, favourited: true },
+      { id: POST_ID, favourited: true, bookmarked: true },
     ]);
-    expect(backend.calls).toMatchObject([
-      ["favourite", { limit: 5, maxId: "12" }],
-    ]);
+    expect(backend.calls).toMatchObject([[kind, { limit: 5, maxId: "12" }]]);
     const link = response.headers.get("link");
     expect(link).toMatch(/[?&]max_id=7[^>]*>; rel="next"/);
     expect(link).toMatch(/[?&]min_id=9[^>]*>; rel="prev"/);

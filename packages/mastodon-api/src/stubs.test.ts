@@ -30,7 +30,7 @@ describe("stub roster", () => {
     },
   );
 
-  it.each(["v1/bookmarks", "v1/suggestions", "v2/suggestions"])(
+  it.each(["v1/lists", "v1/suggestions", "v2/suggestions"])(
     "401s %s without a token",
     async (path) => {
       const res = await api()(new Request(`https://owner.example/api/${path}`));
@@ -65,7 +65,6 @@ describe("stub roster", () => {
         "/api/v1/custom_emojis",
         "/api/v1/announcements",
         "/api/v1/conversations",
-        "/api/v1/bookmarks",
         "/api/v1/preferences",
         "/api/v1/trends/tags",
         "/api/v1/trends/statuses",

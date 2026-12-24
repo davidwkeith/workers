@@ -21,6 +21,7 @@ import {
   handleFollowRequestRespond,
   handleFollowRequests,
 } from "./follow-requests.js";
+import { handleHiddenAccounts, handleSetHidden } from "./hidden-accounts.js";
 import { handleInstanceV1, handleInstanceV2 } from "./instance.js";
 import { handleInteractedWith, handleSetInteraction } from "./interactions.js";
 import { handleGetMarkers, handleSaveMarkers } from "./markers.js";
@@ -67,6 +68,9 @@ const ROUTES: ReadonlyMap<string, RouteHandler> = new Map<string, RouteHandler>(
     ["GET /api/v2/notifications", handleGroupedNotifications],
     ["GET /api/v1/follow_requests", handleFollowRequests],
     ["GET /api/v1/favourites", (ctx) => handleInteractedWith(ctx, "favourite")],
+    ["GET /api/v1/bookmarks", (ctx) => handleInteractedWith(ctx, "bookmark")],
+    ["GET /api/v1/blocks", (ctx) => handleHiddenAccounts(ctx, "blocked")],
+    ["GET /api/v1/mutes", (ctx) => handleHiddenAccounts(ctx, "muted")],
     ["GET /oauth/authorize", handleAuthorize],
     ["POST /oauth/token", handleToken],
     ["POST /oauth/revoke", handleRevoke],
@@ -88,7 +92,7 @@ const DYNAMIC_ROUTES: readonly [string, RegExp, DynamicRouteHandler][] = [
     /^\/api\/v1\/statuses\/([^/]+)$/,
     (ctx, id) => handleDeleteStatus(ctx, id),
   ],
-  ...(["favourite", "reblog"] as const).flatMap((kind) =>
+  ...(["favourite", "reblog", "bookmark"] as const).flatMap((kind) =>
     [true, false].map((active): (typeof DYNAMIC_ROUTES)[number] => [
       "POST",
       new RegExp(`^/api/v1/statuses/([^/]+)/${active ? "" : "un"}${kind}$`),
@@ -125,6 +129,13 @@ const DYNAMIC_ROUTES: readonly [string, RegExp, DynamicRouteHandler][] = [
     /^\/api\/v1\/accounts\/([^/]+)\/unfollow$/,
     (ctx, id) => handleSetFollowing(ctx, id, false),
   ],
+  ...(["block", "mute"] as const).flatMap((action) =>
+    [true, false].map((active): (typeof DYNAMIC_ROUTES)[number] => [
+      "POST",
+      new RegExp(`^/api/v1/accounts/([^/]+)/${active ? "" : "un"}${action}$`),
+      (ctx, id) => handleSetHidden(ctx, id, action, active),
+    ]),
+  ),
   [
     "POST",
     /^\/api\/v1\/follow_requests\/([^/]+)\/authorize$/,

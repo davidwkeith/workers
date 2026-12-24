@@ -4,7 +4,6 @@
     "accounts": {
       "POST /api/v1/accounts": "planned",
       "GET /api/v1/accounts": "planned (new in 4.3.0)",
-      "POST /api/v1/accounts/{id}/block": "planned",
       "POST /api/v1/accounts/{id}/endorse": "planned (new in 4.4.0)",
       "GET /api/v1/accounts/{id}/endorsements": "planned (new in 4.4.0)",
       "GET /api/v1/accounts/{id}/featured_tags": "stub",
@@ -12,13 +11,10 @@
       "GET /api/v1/accounts/{id}/following": "stub",
       "GET /api/v1/accounts/{id}/identity_proofs": "planned",
       "GET /api/v1/accounts/{id}/lists": "planned",
-      "POST /api/v1/accounts/{id}/mute": "planned",
       "POST /api/v1/accounts/{id}/note": "planned",
       "POST /api/v1/accounts/{id}/pin": "planned",
       "POST /api/v1/accounts/{id}/remove_from_followers": "planned",
-      "POST /api/v1/accounts/{id}/unblock": "planned",
       "POST /api/v1/accounts/{id}/unendorse": "planned (new in 4.4.0)",
-      "POST /api/v1/accounts/{id}/unmute": "planned",
       "POST /api/v1/accounts/{id}/unpin": "planned",
       "GET /api/v1/accounts/familiar_followers": "planned",
       "GET /api/v1/accounts/lookup": "planned"
@@ -38,12 +34,6 @@
     },
     "async_refreshes": {
       "GET /api/v1_alpha/async_refreshes/{id}": "planned (new in 4.4.0)"
-    },
-    "blocks": {
-      "GET /api/v1/blocks": "planned"
-    },
-    "bookmarks": {
-      "GET /api/v1/bookmarks": "stub"
     },
     "collections": {
       "GET /api/v1/accounts/{account_id}/collections": "planned (new in 4.6.0)",
@@ -145,9 +135,6 @@
       "PUT /api/v1/media/{id}": "planned",
       "POST /api/v2/media": "planned"
     },
-    "mutes": {
-      "GET /api/v1/mutes": "planned"
-    },
     "notifications": {
       "GET /api/v1/notifications/{id}": "planned",
       "POST /api/v1/notifications/{id}/dismiss": "planned",
@@ -201,7 +188,6 @@
     "statuses": {
       "GET /api/v1/statuses": "planned (new in 4.3.0)",
       "PUT /api/v1/statuses/{id}": "planned",
-      "POST /api/v1/statuses/{id}/bookmark": "planned",
       "GET /api/v1/statuses/{id}/favourited_by": "planned",
       "GET /api/v1/statuses/{id}/history": "planned",
       "PUT /api/v1/statuses/{id}/interaction_policy": "planned (new in 4.5.0)",
@@ -212,7 +198,6 @@
       "GET /api/v1/statuses/{id}/reblogged_by": "planned",
       "GET /api/v1/statuses/{id}/source": "planned",
       "POST /api/v1/statuses/{id}/translate": "planned",
-      "POST /api/v1/statuses/{id}/unbookmark": "planned",
       "POST /api/v1/statuses/{id}/unmute": "planned",
       "POST /api/v1/statuses/{id}/unpin": "planned"
     },

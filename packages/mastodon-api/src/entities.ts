@@ -334,8 +334,8 @@ export function relationshipEntity(
     followed_by: opts.followedBy ?? false,
     blocking: opts.blocking ?? false,
     blocked_by: false,
-    muting: false,
-    muting_notifications: false,
+    muting: opts.muting ?? false,
+    muting_notifications: opts.mutingNotifications ?? false,
     requested: opts.requested ?? false,
     requested_by: opts.requestedBy ?? false,
     domain_blocking: false,
@@ -635,6 +635,7 @@ export function statusEntity(
     favourites_count: entry.interactions?.favourites ?? 0,
     favourited: entry.viewer?.favourited ?? false,
     reblogged: entry.viewer?.reblogged ?? false,
+    bookmarked: entry.viewer?.bookmarked ?? false,
     content,
     reblog: null,
     account:

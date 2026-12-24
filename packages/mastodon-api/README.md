@@ -70,8 +70,11 @@ With `allowWrites: true` in the config, an app that the owner approved with the
 - post, and reply to a post: `POST /api/v1/statuses` (text only; a request with
   media, a poll or a quote is refused)
 - delete a post: `DELETE /api/v1/statuses/:id`
-- like and boost: `POST /api/v1/statuses/:id/favourite` and `/reblog`, and
-  `/unfavourite` and `/unreblog` to take them back
+- like, boost and bookmark: `POST /api/v1/statuses/:id/favourite`, `/reblog` and
+  `/bookmark`, and `/unfavourite`, `/unreblog` and `/unbookmark` to take them
+  back
+- block and mute: `POST /api/v1/accounts/:id/block` and `/mute`, and `/unblock`
+  and `/unmute`
 - follow and unfollow: `POST /api/v1/accounts/:id/follow` and `/unfollow`
 - answer follow requests: `POST /api/v1/follow_requests/:id/authorize` and
   `/reject`

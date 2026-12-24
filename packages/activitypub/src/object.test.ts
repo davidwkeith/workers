@@ -2529,10 +2529,11 @@ describe("owner follower control (#447)", () => {
       );
       expect(res.status).toBe(202);
       expect(counts(state, "blocked")).toBe(0);
+      // The `Block` had not left yet, so only its `Undo` goes out.
       const queued = targetedDeliveries(state);
-      expect(queued).toHaveLength(2);
-      expect(queued[1]?.activity.type).toBe("Undo");
-      expect(queued[1]?.actor).toBe(REMOTE);
+      expect(queued).toHaveLength(1);
+      expect(queued[0]?.activity.type).toBe("Undo");
+      expect(queued[0]?.actor).toBe(REMOTE);
 
       const refollow = await instance.fetch(
         signedInboxRequest(

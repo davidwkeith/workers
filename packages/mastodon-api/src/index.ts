@@ -7,8 +7,8 @@
  * with opaque SHA-256-hashed bearer tokens in D1 as the repo's documented,
  * mitigated exception to the DPoP-everywhere rule — and browse. The surface is
  * **read-only** unless the deployment opts in to the owner's writes: posts,
- * likes, boosts and follows (`allowWrites`), or the profile (a backend with
- * `updateProfile`). The Durable-Object-backed data arrives through the injected
+ * likes, boosts, follows, blocks and mutes (`allowWrites`), or the profile (a
+ * backend with `updateProfile`). The Durable-Object-backed data arrives through the injected
  * {@link MastodonBackend} seam, which `@dwk/activitypub`'s
  * `createActivitypubMastodonApi` adapter implements (the webdav/solid-pod
  * precedent); the protocol core here has no DO knowledge and tests against
@@ -38,6 +38,7 @@ export type {
   BackendProfileUpdate,
   BackendCursorPage,
   BackendHeldPost,
+  BackendHiddenAccount,
   BackendInteraction,
   BackendPage,
   BackendPageQuery,

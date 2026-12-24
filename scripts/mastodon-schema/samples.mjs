@@ -152,6 +152,8 @@ const relationship = (actor) => ({
   followedBy: true,
   requestedBy: false,
   blocking: false,
+  muting: false,
+  mutingNotifications: false,
 });
 
 const page = (entries) => async () => ({ entries });
@@ -199,10 +201,28 @@ const backend = {
     viewer: {
       favourited: kind === "favourite" && active,
       reblogged: kind === "reblog" && active,
+      bookmarked: kind === "bookmark" && active,
     },
   }),
   interactedWith: page([
-    { ...timeline[1], viewer: { favourited: true, reblogged: false } },
+    {
+      ...timeline[1],
+      viewer: { favourited: true, reblogged: false, bookmarked: true },
+    },
+  ]),
+  setBlocking: async (actor, blocking) => ({
+    ...relationship(actor),
+    following: false,
+    blocking,
+  }),
+  setMuting: async (actor, muting) => ({
+    ...relationship(actor),
+    muting,
+    mutingNotifications: muting,
+  }),
+  hiddenAccounts: page([
+    { profile: actorProfiles[REMOTE], until: AT },
+    { profile: { actor: "https://remote.example/users/bob" } },
   ]),
 };
 
@@ -377,7 +397,14 @@ export const SAMPLES = [
     path: "/api/v1/statuses/100",
     init: { method: "DELETE" },
   },
-  ...["favourite", "unfavourite", "reblog", "unreblog"].map((action) => ({
+  ...[
+    "favourite",
+    "unfavourite",
+    "reblog",
+    "unreblog",
+    "bookmark",
+    "unbookmark",
+  ].map((action) => ({
     call: `POST /api/v1/statuses/{id}/${action}`,
     path: `/api/v1/statuses/101/${action}`,
     init: { method: "POST" },
@@ -398,6 +425,13 @@ export const SAMPLES = [
     path: `/api/v1/accounts/${REMOTE_ACCOUNT_ID}/unfollow`,
     init: { method: "POST" },
   },
+  ...["block", "unblock", "mute", "unmute"].map((action) => ({
+    call: `POST /api/v1/accounts/{id}/${action}`,
+    path: `/api/v1/accounts/${REMOTE_ACCOUNT_ID}/${action}`,
+    init: { method: "POST" },
+  })),
+  get("GET /api/v1/blocks"),
+  get("GET /api/v1/mutes"),
   get("GET /api/v1/follow_requests"),
   {
     call: "POST /api/v1/follow_requests/{account_id}/authorize",

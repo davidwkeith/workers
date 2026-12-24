@@ -87,8 +87,17 @@ large media; bodies **MUST** stream and **MUST NOT** be buffered in the DO.
   - An `Announce` goes to the author and to whom its visibility names, and is in
     the outbox collection until it is undone. Only a post that names the Public
     collection can be boosted.
+  - A bookmark is a row in the same table, and is sent to nobody.
   - The remote-interaction page uses the same route with the address and the
     author of a post that the actor need not hold.
+- **The Mastodon client API blocks** through the owner follower control below
+  (`Block`, `Undo(Block)`), one time for two presses. The `Undo` carries the id
+  of the `Block` that was sent (`blocked.block_id`), and a newer one replaces
+  what still waits. When the account moved, the follow of its new address ends
+  too, with an `Undo(Follow)`, because the `Block` goes only to the old one.
+- **It mutes** over the internal `__client/mute` route. A mute is a `muted` row
+  and no activity: it only keeps the account out of the owner's home timeline,
+  notifications and threads until it ends.
 - **A deleted post leaves the outbox collection** and `totalItems`; its `Delete`
   stays. The number of posts (`__stats`, NodeInfo `localPosts`) counts the
   public `Create`s that are not deleted, and no other activity.

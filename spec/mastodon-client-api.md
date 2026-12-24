@@ -300,7 +300,7 @@ clients fall back to polling.
 hard-error on `404`/`500`, so each returns `200` with an empty-but-valid
 body: `/api/v1/filters`, `/api/v2/filters`, `/api/v1/lists`,
 `/api/v1/custom_emojis`, `/api/v1/announcements`, `/api/v1/follow_requests`,
-`/api/v1/conversations`, `/api/v1/bookmarks`,
+`/api/v1/conversations`,
 `/api/v1/preferences` (defaults object), and — added by the 2026-07-23
 client-QA run — the dynamic profile companions `accounts/:id/{followers,following,featured_tags}`,
 and — added by the 2026-12-24 run — `/api/v1/trends/{tags,statuses,links}`,

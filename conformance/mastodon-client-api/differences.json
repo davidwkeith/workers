@@ -10,6 +10,7 @@
     "Instance.configuration.limited_federation (required)": "4.4.0",
     "Instance.configuration.media_attachments.description_limit (required)": "4.4.0",
     "Instance.icon (required)": "4.3.0",
+    "MutedAccount.indexable (required)": "4.3.0",
     "Notification.group_key (required)": "4.3.0"
   },
   "faults": {
