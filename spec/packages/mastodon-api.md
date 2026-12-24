@@ -221,7 +221,9 @@ two entry endpoints) rather than erroring.
 | `GET /api/v1/accounts/:id` | bearer | owner (config) or reversibly-decoded remote id + `MastodonBackend.actorProfile()` (cached profile and counts) |
 | `GET /api/v1/accounts/:id/statuses` | account token | owner id → `MastodonBackend.ownStatuses()` (own outbox posts); remote ids → `MastodonBackend.accountStatuses()` (only the posts already held; nothing is fetched); undecodable ids → `404` |
 | `GET /api/v1/accounts/:id/{followers,following,featured_tags}` | bearer | valid-but-empty `[]` (follower/following IRIs are not exposed through the client API) |
-| `GET /api/v1/accounts/relationships` | account token | `MastodonBackend.relationships()` for each decodable `id[]` (at most 80); an **exact** route so the id is never misread by the dynamic `accounts/:id` pattern |
+| `GET /api/v2/search` | account token | `MastodonBackend.search()`; `404` without it (see [Search](#search)) |
+| `GET /api/v1/accounts/search` | account token | `MastodonBackend.search()`, accounts alone; `404` without it |
+| `GET /api/v1/accounts/relationships` | account token | `MastodonBackend.relationships()` for each decodable `id[]` (at most 80), and a row of `false` for the owner's own id, as in Mastodon; an **exact** route so the id is never misread by the dynamic `accounts/:id` pattern |
 
 The `accounts/:id*` additions come from the 2026-07-23 Ice Cubes client-QA
 run (`conformance/mastodon-client-qa.md`): the profile view hard-errors on
@@ -260,6 +262,32 @@ List endpoints (`timelines/home`, `notifications`,
 (opaque decimal snowflake strings) and
 answer an RFC 8288 `Link: rel="next"/"prev"` header built from the
 returned page's first/last ids, Mastodon's own pagination convention.
+
+### Search
+
+`GET /api/v2/search` answers `{accounts, statuses, hashtags}` from what this
+deployment knows. It is not a search of the network: a single-owner server has
+no index of it.
+
+- **Accounts:** the owner (first in the list), and what the backend finds among
+  the followed accounts, the followers and the cached profiles.
+- **One lookup:** with `resolve=true`, on the first page and without
+  `following`, a full handle (`@name@host`) or an `https:` address that names no
+  known account is looked up on its own server.
+- **Statuses:** the held posts, newest first, that contain every word, or the
+  one at an address. A post that is not held is not fetched.
+- **Hashtags:** always `[]`, because tags are not indexed. A `#tag` query finds
+  the held posts that contain it.
+- `type`, `limit` (20, at most 40), `offset` (only with `type`), `following` and
+  `account_id` apply. `min_id`, `max_id` and `exclude_unreviewed` do not.
+
+Both search routes MUST refuse an app-level token (`422`), which any app gets
+with no owner approval. A held post can be followers-only or direct, and a
+lookup sends a request to a server that the query names. Mastodon's own
+`/api/v2/search` is partly public; this one is not.
+
+Without `MastodonBackend.search` the routes answer `404`, not an empty result,
+which would say that nothing was found.
 
 ## The `MastodonBackend` seam, in practice
 

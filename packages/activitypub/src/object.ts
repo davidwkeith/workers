@@ -23,6 +23,7 @@ import {
   objectId,
   objectType,
   quotedObjectIri,
+  sameOrigin,
   wantsActivityJson,
   type ActivityObject,
   type ActorIris,
@@ -41,6 +42,12 @@ import {
   OUTCOME_HEADER,
   type PendingMetric,
 } from "./log.js";
+import {
+  postMatches,
+  queryWords,
+  rankAccount,
+  wordFilter,
+} from "./client-search.js";
 import { participationTarget } from "./events.js";
 import {
   buildAnnounceActivity,
@@ -178,6 +185,10 @@ const ACTOR_COUNTS_BATCH = 5;
 /** SQL for an inbox row's actor IRI, bare or embedded (indexed). */
 const INBOX_ACTOR =
   "COALESCE(json_extract(json, '$.actor.id'), json_extract(json, '$.actor'))";
+/** Most stored rows one post search reads in each table, newest first. */
+const MAX_SEARCHED_ROWS = 10_000;
+/** Most posts one search parses to test their text. */
+const MAX_SEARCH_CANDIDATES = 500;
 /** Most posts above and below one post in its thread (Mastodon: 40 and 60). */
 const MAX_CONTEXT_ANCESTORS = 40;
 const MAX_CONTEXT_DESCENDANTS = 60;
@@ -833,7 +844,15 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       if (request.headers.get(INTERNAL_HEADERS.internal) !== "1") {
         return text(404, "not found");
       }
-      return this.#clientActor(request);
+      return method === "POST"
+        ? this.#cacheFoundActor(request)
+        : this.#clientActor(request);
+    }
+    if (path === `${pathOf(iris.id)}/__client/search`) {
+      if (request.headers.get(INTERNAL_HEADERS.internal) !== "1") {
+        return text(404, "not found");
+      }
+      return this.#clientSearch(request);
     }
     if (path === `${pathOf(iris.id)}/__client/context`) {
       if (request.headers.get(INTERNAL_HEADERS.internal) !== "1") {
@@ -3079,23 +3098,6 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     return json(200, { items });
   }
 
-  /** Whether the owner deleted this post of theirs. */
-  #isOwnDeleted(object: string): boolean {
-    return (
-      this.#sql
-        .exec<{ n: number }>(
-          `SELECT EXISTS (SELECT 1 FROM outbox
-                    WHERE json_extract(json, '$.type') = 'Delete'
-                      AND json_extract(json, '$.object') = ?1)
-               OR EXISTS (SELECT 1 FROM outbox
-                    WHERE json_extract(json, '$.object.id') = ?1
-                      AND json_extract(json, '$.type') = 'Delete') AS n`,
-          object,
-        )
-        .one().n > 0
-    );
-  }
-
   /**
    * Wrap a bare object in a `Create`, assign ids/audience, and timestamp it.
    * A caller-supplied `published` (already validated by `#publish`) is
@@ -4108,7 +4110,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
               shape === "Article" ||
               shape === "Page" ||
               shape === "Video") &&
-            !this.#isOwnDeleted(objectId(activity.object) ?? "") &&
+            !this.#ownPostDeleted(objectId(activity.object) ?? "") &&
             passesFilter(activity)
           ) {
             outboxMatches.push({
@@ -4311,7 +4313,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       )
       .toArray()[0];
     if (outboxRow) {
-      if (this.#isOwnDeleted(iri)) return null;
+      if (this.#ownPostDeleted(iri)) return null;
       return {
         receivedAt: outboxRow.published_at,
         seq: outboxRow.seq,
@@ -4395,7 +4397,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         ...targets,
       )
       .toArray()
-      .filter(({ id }) => id && !this.#isOwnDeleted(id)).length;
+      .filter(({ id }) => id && !this.#ownPostDeleted(id)).length;
     return {
       replies: Number(row.replies ?? 0) + ownReplies,
       favourites: Number(row.favourites ?? 0),
@@ -4612,7 +4614,9 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     if (!row) return null;
     if (source !== "1") return { ...row, source: 0 };
     const object = objectId((JSON.parse(row.json) as ActivityObject).object);
-    return object && this.#isOwnDeleted(object) ? null : { ...row, source: 1 };
+    return object && this.#ownPostDeleted(object)
+      ? null
+      : { ...row, source: 1 };
   }
 
   /** One stored row in the `__client/*` wire shape. */
@@ -4650,6 +4654,233 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     const profile = this.#cachedActorProfile(actor);
     if (!profile) return json(404, { error: "not found" } as JsonValue);
     return json(200, profile as unknown as JsonValue);
+  }
+
+  /**
+   * `POST __client/actor` — keep the actor document that the owner's search
+   * found, so the account opens with its name and picture. The front door read
+   * it from the server that owns its id. The alarm then reads the counts.
+   */
+  async #cacheFoundActor(request: Request): Promise<Response> {
+    const body = await request.text();
+    if (body.length > ACTOR_PROFILE_MAX_BODY_BYTES) {
+      return text(413, "Payload Too Large");
+    }
+    const { id } = JSON.parse(body) as { id?: unknown };
+    if (typeof id !== "string" || !isSafeTarget(id)) {
+      return text(400, "Bad Request");
+    }
+    this.#sql.exec(
+      `INSERT INTO actor_cache (actor, json, fetched_at) VALUES (?, ?, ?)
+         ON CONFLICT(actor) DO UPDATE SET json = excluded.json, fetched_at = excluded.fetched_at`,
+      id,
+      body,
+      Date.now(),
+    );
+    if (this.#countsDue(id)) {
+      this.#queueActorProfile(id);
+      await this.#armAlarm();
+    }
+    return new Response(null, { status: 204 });
+  }
+
+  /**
+   * `__client/search?q=…` — the accounts and posts that this actor holds, for
+   * `GET /api/v2/search`. Pure SQL, never a network fetch. The posts can be
+   * followers-only or direct, so this is for the owner alone; the client API
+   * checks that. Each list has its own `<kind>_limit` (absent: not wanted) and
+   * `<kind>_offset`.
+   */
+  #clientSearch(request: Request): Response {
+    const params = new URL(request.url).searchParams;
+    const q = (params.get("q") ?? "").trim();
+    const page = (kind: string) => {
+      const limit = Number(params.get(`${kind}_limit`));
+      const offset = Number(params.get(`${kind}_offset`) ?? 0);
+      return Number.isSafeInteger(limit) && limit > 0
+        ? { limit, offset: Number.isSafeInteger(offset) ? offset : 0 }
+        : null;
+    };
+    const accounts = page("accounts");
+    const statuses = page("statuses");
+    const found = accounts
+      ? this.#searchActors(q, params.get("found"), params.has("following"))
+      : [];
+    return json(200, {
+      exact: found.some(({ rank }) => rank === 0),
+      accounts: found
+        .slice(
+          accounts?.offset ?? 0,
+          (accounts?.offset ?? 0) + (accounts?.limit ?? 0),
+        )
+        .map(({ actor }) => this.#cachedActorProfile(actor) ?? { actor }),
+      statuses: statuses
+        ? this.#searchPosts(q, params.get("author"))
+            .slice(statuses.offset, statuses.offset + statuses.limit)
+            .map((row) => this.#renderClientRow(row))
+        : [],
+    } as unknown as JsonValue);
+  }
+
+  /**
+   * The known accounts that match, best first: followed ones, followers, and
+   * any whose profile is cached. `found` is one that the caller just looked up
+   * for this query, so it matches whatever its handle is.
+   */
+  #searchActors(
+    q: string,
+    found: string | null,
+    followingOnly: boolean,
+  ): { actor: string; rank: number }[] {
+    const rows = this.#sql.exec<{
+      actor: string;
+      followed: number;
+      username: SqlStorageValue;
+      name: SqlStorageValue;
+      url: SqlStorageValue;
+    }>(
+      `SELECT known.actor AS actor, MAX(known.followed) AS followed,
+              json_extract(c.json, '$.preferredUsername') AS username,
+              json_extract(c.json, '$.name') AS name,
+              json_extract(c.json, '$.url') AS url
+         FROM (SELECT actor, state = 'accepted' AS followed FROM following
+               UNION ALL SELECT actor, 0 FROM followers
+               UNION ALL SELECT actor, 0 FROM actor_cache) AS known
+         LEFT JOIN actor_cache AS c ON c.actor = known.actor
+         WHERE known.actor <> ?
+         GROUP BY known.actor`,
+      this.#config!.iris.id,
+    );
+    const string = (value: SqlStorageValue) =>
+      typeof value === "string" && value !== "" ? value : null;
+    const matches: { actor: string; rank: number; followed: number }[] = [];
+    for (const row of rows) {
+      if (followingOnly && !row.followed) continue;
+      const rank =
+        row.actor === found
+          ? 0
+          : rankAccount(q, {
+              actor: row.actor,
+              username: string(row.username),
+              name: string(row.name),
+              url: string(row.url),
+            });
+      if (rank !== null) {
+        matches.push({ actor: row.actor, rank, followed: row.followed });
+      }
+    }
+    return matches.sort(
+      (a, b) =>
+        a.rank - b.rank ||
+        b.followed - a.followed ||
+        (a.actor < b.actor ? -1 : 1),
+    );
+  }
+
+  /**
+   * The held posts that match, newest first: the one at an address, or those
+   * that have every word. Reads the newest {@link MAX_SEARCHED_ROWS} rows of
+   * each table (of the author, when there is one) and tests the newest
+   * {@link MAX_SEARCH_CANDIDATES} likely posts. `author` is an actor IRI, or
+   * `owner`.
+   */
+  #searchPosts(q: string, author: string | null): ClientRow[] {
+    const isAddress = /^https?:\/\//i.test(q);
+    const words = queryWords(q);
+    if (words.length === 0) return [];
+    const filter = isAddress
+      ? {
+          sql: ` AND instr(json, ?) > 0
+                 AND ? IN (json_extract(json, '$.object.id'),
+                           json_extract(json, '$.object.url'))`,
+          params: [q, q],
+        }
+      : wordFilter(words);
+    const parts: { sql: string; params: (string | number)[] }[] = [];
+    if (author !== "owner") {
+      parts.push({
+        sql: `SELECT 0 AS source, seq, json, received_at, relayed_by
+                FROM (SELECT * FROM inbox ${author ? `WHERE ${INBOX_ACTOR} = ?` : ""}
+                        ORDER BY seq DESC LIMIT ?)
+                WHERE COALESCE(type, json_extract(json, '$.type')) IN ('Create', 'Update')
+                  AND removed_at IS NULL
+                  AND (verify_state IS NULL OR verify_state = 'verified')${filter.sql}`,
+        params: [
+          ...(author ? [author] : []),
+          MAX_SEARCHED_ROWS,
+          ...filter.params,
+        ],
+      });
+    }
+    if (!author || author === "owner") {
+      parts.push({
+        sql: `SELECT 1 AS source, seq, json, published_at AS received_at, NULL AS relayed_by
+                FROM (SELECT * FROM outbox ORDER BY seq DESC LIMIT ?)
+                WHERE json_extract(json, '$.type') IN ('Create', 'Update')${filter.sql}`,
+        params: [MAX_SEARCHED_ROWS, ...filter.params],
+      });
+    }
+    const rows = this.#sql
+      .exec<ClientRow & Record<string, SqlStorageValue>>(
+        `SELECT * FROM (${parts.map((part) => part.sql).join(" UNION ALL ")})
+           ORDER BY received_at DESC, source DESC, seq DESC LIMIT ?`,
+        ...parts.flatMap((part) => part.params),
+        MAX_SEARCH_CANDIDATES,
+      )
+      .toArray();
+    return rows.filter((row) => {
+      const { object } = JSON.parse(row.json) as ActivityObject;
+      const shape = objectType(object);
+      const id = objectId(object);
+      if (!id || !shape) return false;
+      if (!["Note", "Article", "Page", "Video"].includes(shape)) return false;
+      if (
+        !isAddress &&
+        !postMatches(words, object as Record<string, unknown>)
+      ) {
+        return false;
+      }
+      if (row.source === 1) return this.#isOwnLastVersion(id, row.seq);
+      // A peer can write any `url`. It counts only on the origin of the id,
+      // or a post could answer for the address of someone else's.
+      if (isAddress && q !== id && !sameOrigin(q, id)) return false;
+      // Only the copy that the author published last: not one that an edit
+      // replaced, and not a post that claims another author's id.
+      const held = this.#resolveLocalObject(id);
+      return held?.source === 0 && held.seq === row.seq;
+    });
+  }
+
+  /** Whether an outbox row holds the owner's post as it is now. */
+  #isOwnLastVersion(id: string, seq: number): boolean {
+    const last = this.#sql
+      .exec<{ seq: number | null }>(
+        `SELECT MAX(seq) AS seq FROM outbox
+           WHERE json_extract(json, '$.object.id') = ?
+             AND json_extract(json, '$.type') IN ('Create', 'Update')`,
+        id,
+      )
+      .one().seq;
+    return last === seq && !this.#ownPostDeleted(id);
+  }
+
+  /** Whether the owner's `Delete` of this post is in the outbox. */
+  #ownPostDeleted(id: string): boolean {
+    return (
+      this.#sql
+        .exec<{ n: number }>(
+          `SELECT EXISTS (
+             SELECT 1 FROM outbox
+               WHERE json_extract(json, '$.object') = ?1
+                 AND json_extract(json, '$.type') = 'Delete'
+             UNION ALL
+             SELECT 1 FROM outbox
+               WHERE json_extract(json, '$.object.id') = ?1
+                 AND json_extract(json, '$.type') = 'Delete') AS n`,
+          id,
+        )
+        .one().n > 0
+    );
   }
 
   /**
@@ -6384,15 +6615,6 @@ function undoesFollow(queued: ActivityObject, target: string): boolean {
     objectType(queued.object) === "Follow" &&
     objectId((queued.object as ActivityObject).object) === target
   );
-}
-
-/** Whether two IRIs share an origin (scheme, host and port); false if either is malformed. */
-function sameOrigin(a: string, b: string): boolean {
-  try {
-    return new URL(a).origin === new URL(b).origin;
-  } catch {
-    return false;
-  }
 }
 
 /**

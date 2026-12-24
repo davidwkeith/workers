@@ -276,6 +276,7 @@ the binding acceptance test is real clients (see Conformance).
 | `POST /api/v1/apps`, `GET /api/v1/apps/verify_credentials` | D1 app store |
 | `GET /oauth/authorize`, `POST /oauth/token`, `POST /oauth/revoke` | D1 codes/tokens + approval hook |
 | `GET /api/v1/accounts/verify_credentials` | `ActorProfile` config + `__stats` counts |
+| `GET /api/v2/search`, `GET /api/v1/accounts/search` | `__client/search` (known accounts, held posts), and one guarded lookup of a handle or address in the front door. Added for the 2026-12-24 client-QA run — Ice Cubes waits without end on a `404`. |
 | `GET /api/v1/accounts/:id` | own actor from config; remote actors from the cached actor document and collection counts (`__client/actor`), else synthesized from the IRI |
 | `GET /api/v1/accounts/relationships` | `__client/relationships` (the `following`, `followers` and `blocked` rows). A stub until the 2026-12-23 client-QA run — Ice Cubes never ends its spinner on an empty answer. |
 | `GET /api/v1/timelines/home` | `__client/timeline` |
@@ -447,8 +448,10 @@ script-size ceilings.
   app entity — one of the quirks the client matrix must confirm real apps
   tolerate).
 - **Multi-account** — one actor per deployment, as everywhere in this repo.
-- **Search, trends, directories, polls, filters that filter** — stubbed or
+- **Trends, directories, polls, filters that filter** — stubbed or
   absent per the roster above.
+- **Search of the network, or of hashtags** — search covers only what the site
+  knows, and one account by its full handle or address.
 
 ## Conformance
 

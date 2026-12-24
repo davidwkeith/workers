@@ -38,6 +38,8 @@ export type {
   BackendActorProfile,
   BackendContext,
   BackendRelationship,
+  BackendSearchQuery,
+  BackendSearchResults,
   BackendStatusFilter,
   BackendPublishInput,
   BackendRefusal,
