@@ -32,7 +32,19 @@ A single source of truth for every workspace package:
 },
 ```
 
-`status` is one of `pending`, `failing`, `passing`, `not-applicable`.
+`status` is one of `pending`, `failing`, `passing`, `not-applicable`. A suite
+that is `not-applicable` needs a `reason`.
+
+### When `integration` is `passing`
+
+The tests that CI runs are the evidence, so each entry in `cases` is the exact
+title of a test. The test is in the package itself or in
+`packages/conformance-target`, which runs every endpoint package in the Workers
+runtime. The gate refuses a `passing` row that names no test, or a test that does
+not exist, at any version. If a case has no test, write the test first.
+
+For a row that is still `pending`, `cases` says in words what the tests must
+show.
 
 ### When `integration` is `not-applicable`
 
@@ -62,15 +74,13 @@ recorded evidence:
 "not-applicable" — mark at least one suite as "not-applicable" to gate the release.
 ```
 
-So stabilising `@dwk/dpop`, `@dwk/rdf`, `@dwk/wac`, `@dwk/log`, `@dwk/oauth`,
-`@dwk/http-signatures`, `@dwk/safe-fetch`, `@dwk/esi`, `@dwk/calendar`, or
-`@dwk/mf2` still needs a deliberate per-package call on the **suites** side —
-naming an external suite and running it (RFC test vectors for
-`@dwk/http-signatures`, the microformats2 parser tests for `@dwk/mf2`, an
-iCalendar validator for `@dwk/calendar`), or recording an explicit
-`not-applicable` suite entry saying no external suite exists for it. That is a
-judgment call per package, deliberately left to the release owner rather than
-defaulted here.
+So each of these libs needs a deliberate call on the **suites** side:
+
+- `@dwk/rdf`, `@dwk/mcp`, `@dwk/mf2` and `@dwk/http-signatures` have a published
+  suite. See [Library suites](#library-suites).
+- `@dwk/dpop`, `@dwk/wac`, `@dwk/log`, `@dwk/oauth`, `@dwk/safe-fetch`,
+  `@dwk/esi` and `@dwk/calendar` have an `external` suite entry with the status
+  `not-applicable`. Its `reason` says why no published suite fits.
 
 ## Targets: Cloudflare (primary) and the Node self-host
 
@@ -81,15 +91,17 @@ Conformance is tracked per **target**, declared at the top of `status.json`:
   this target.
 - **`node`** — the self-hosted Node/Express host (the `@dwk/server` Docker image
   or `dwk-serve` bin). Recorded in the optional `targets.node` slot on a suite or
-  integration block, plus the `@dwk/server` package's own row.
+  integration block, plus the `@dwk/server` package's own row. This target has
+  `"gates": false`: `@dwk/server` is private, so its rows are information and do
+  not block an npm release.
 
 The Node host's **integration lifecycle is already green** for every package it
 brings up end to end (the `@dwk/server` `phase2`–`phase5` tests), so those carry
 `integration.targets.node = "passing"`. The **hosted suites** (micropub.rocks,
 etc.) against a deployed Node host stay `pending` until a public `@dwk/server`
 target is wired in — record them with
-`run-suite.mjs <standard> --target <url> --target-id node`. The gate checks every
-target's status, so a stable package must be green on each target it declares.
+`run-suite.mjs <standard> --target <url> --target-id node`. The gate checks the
+status of every other target, so a stable package must be green on each of them.
 
 **`fedify`** is a third kind of entry, specific to
 `@dwk/activitypub.suites.activitypub-federation.targets`: unlike `cloudflare`/
@@ -97,7 +109,8 @@ target's status, so a stable package must be green on each target it declares.
 *interop peer* the suite was run against — a scripted
 [Fedify](https://fedify.dev/) actor
 (`scripts/conformance/fedify-peer.mjs`), a second, automatable federation
-implementation alongside manually-tested Mastodon (`node`) (issue #246).
+implementation alongside manually-tested Mastodon (`mastodon`), Pixelfed
+(`pixelfed`) and Lemmy (`lemmy`) (issue #246). These targets gate.
 
 ## The gate
 
@@ -122,9 +135,28 @@ without recording its conformance green will fail.
 | `@dwk/webmention` | Webmention| [webmention.rocks](https://webmention.rocks/) (recv + send) |
 | `@dwk/solid-pod`  | Solid     | Solid conformance test harness + real-client interop |
 | `@dwk/webdav`     | WebDAV    | [litmus](http://www.webdav.org/neon/litmus/) (basic, copymove, props, locks) |
-| `@dwk/activitypub`| ActivityPub | Mastodon (manual, target `node`) + [Fedify](https://fedify.dev/) interop peer (target `fedify`) + Pixelfed/Lemmy (manual, targets `pixelfed`/`lemmy`, fediverse interop #273) |
-| `@dwk/indieauth`  | IndieAuth | integration + interop (no hosted "rocks" suite)      |
-| libraries         | —         | unit/integration only                                |
+| `@dwk/activitypub`| ActivityPub | Mastodon (manual, target `mastodon`) + [Fedify](https://fedify.dev/) interop peer (target `fedify`) + Pixelfed/Lemmy (manual, targets `pixelfed`/`lemmy`, fediverse interop #273) |
+| `@dwk/indieauth`  | IndieAuth | integration, plus a manual run of [indieauth.rocks](https://github.com/aaronpk/indieauth.rocks) (server tests; the gate does not need it) |
+| `@dwk/rdf`        | RDF 1.1   | [W3C RDF tests](https://github.com/w3c/rdf-tests) (Turtle, TriG, N-Triples, N-Quads) |
+| `@dwk/mcp`        | MCP       | [MCP conformance suite](https://github.com/modelcontextprotocol/conformance) (lifecycle, ping and tools) |
+| `@dwk/mf2`        | Microformats2 | [microformats tests](https://github.com/microformats/tests) (h-entry part) |
+| other libraries   | —         | unit/integration only, with a `reason` in `status.json` |
+
+## Library suites
+
+The `library-suites` job of `.github/workflows/conformance.yml` runs these on
+every PR. They need no deployed Worker. After `pnpm build`:
+
+```bash
+# A checkout of w3c/rdf-tests; the workflow has the commit that CI uses.
+node scripts/conformance/rdf-suite.mjs ../rdf-tests
+# Serves @dwk/mcp on localhost, and gets the suite from npm at a fixed version.
+node scripts/conformance/mcp-suite.mjs
+```
+
+`@dwk/mcp` is tools-only, so the script leaves out the scenarios for resources,
+prompts, logging, sampling, elicitation and SSE streams. It lists what it runs.
+`@dwk/rdf`'s JSON-LD code is a documented subset, so it is not in the W3C run.
 
 ## Running a hosted suite
 
@@ -140,6 +172,10 @@ no-op, so ordinary CI stays green). After a suite passes, record the result —
 including the published implementation-report URL for Micropub — by setting the
 relevant entry in `status.json` to `passing`. The next release gate run will
 then allow that package to go stable.
+
+**The workflow runs only WebDAV and ActivityPub.** Nothing there can drive
+Micropub, Webmention or Solid. A job for them went green without a test, so the
+workflow no longer has one.
 
 **Micropub and Webmention are manual, hosted-web-app suites** — see
 [`micropub-qa.md`](./micropub-qa.md) and [`webmention-qa.md`](./webmention-qa.md)

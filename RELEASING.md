@@ -166,25 +166,63 @@ section before proceeding to the version bump below.
 
 ## Cutting a stable release (exiting beta)
 
-When the packages are ready for a real `>=1.0.0` on the `latest` tag:
+Packages go stable in **groups**, so that a slow package does not hold back the
+others. `scripts/release-group.mjs` has the groups. A package can only depend on
+its own group or an earlier one.
 
-1. Make sure each package you're stabilising is green in
-   `conformance/status.json` (the gate enforces this for stable versions).
-2. Exit pre mode and re-version:
+`changeset pre exit` moves every package to its stable version, so the packages
+outside the group must be ignored. Changesets refuses a changeset that names
+both an ignored package and one that is not, and `.changeset/pre/` has some. The
+script splits those first.
+
+> These steps come from the source of Changesets 3.2.0. Nobody has done a group
+> release yet, so read the diff of step 4 with care.
+
+1. Publish a beta of everything that is pending (the routine path above). Between
+   steps 4 and 7 no other release can go out.
+2. Check the group. This applies the release gate to it at `1.0.0` and looks for
+   dependencies outside the group:
 
    ```bash
-   pnpm changeset pre exit          # sets "mode": "exit" in pre.json
-   pnpm changeset version           # 1.0.0-beta.N → 1.0.0; deletes pre.json and the consumed .changeset/pre/ files
-   git add -A && git commit -m "chore(release): 1.0.0"
-   git push origin main
+   node scripts/release-group.mjs 1
    ```
 
-3. Dry run, then publish, exactly as above. Now `changeset publish` targets the
-   **`latest`** dist-tag, and `release:gate` will fail the run if any stable
-   package is non-conformant.
+3. Split the changesets, and commit the result. The command then prints the two
+   commands for step 4, with the packages to ignore:
 
-To start a _new_ prerelease line later: `pnpm changeset pre enter beta` (or
-`next`, `rc`, …).
+   ```bash
+   node scripts/release-group.mjs 1 --write
+   git add .changeset && git commit -m "chore(release): split changesets for group 1"
+   ```
+
+4. Exit pre mode and version, with the commands from step 3. Then check the diff:
+   each package of the group is at `1.0.0`, no other version changed, `pre.json`
+   is gone, and `.changeset/pre/` still has the changesets of the other packages.
+
+   ```bash
+   pnpm changeset pre exit
+   pnpm changeset version --ignore @dwk/activitypub …   # the full list from step 3
+   git add -A && git commit -m "chore(release): 1.0.0 for group 1"
+   ```
+
+5. Merge to `main`, dry run, then publish, exactly as above. Outside pre mode
+   `changeset publish` uses the **`latest`** dist-tag, and `release:gate` fails
+   the run if a stable package is non-conformant.
+6. Verify the publish.
+7. Go back to pre mode, so that the other packages continue their beta line:
+
+   ```bash
+   pnpm changeset pre enter beta
+   git add -A && git commit -m "chore(release): continue the beta line"
+   ```
+
+**A fix for a package that is already stable** takes the same steps, and gives
+`1.0.1`. If a routine beta release contains the fix, the package goes to
+`1.0.1-beta.0` on the `beta` dist-tag, and `latest` stays at `1.0.0` until the
+next group release.
+
+When no package is left on the beta line, do not enter pre mode again. A plain
+`pnpm changeset version` then gives stable versions.
 
 ## Verifying a publish
 

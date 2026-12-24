@@ -94,7 +94,7 @@ const SUITES = {
     suites: ["activitypub-federation"],
     docs: "https://fedify.dev/",
     // Recorded under suites.activitypub-federation.targets.fedify, alongside
-    // the existing manual "node" (Mastodon) target — see issue #246.
+    // the manual "mastodon" target — see issue #246.
     defaultTargetId: "fedify",
     howto: [
       "1. Deploy a Worker mounting createActivityPub() with its per-actor",

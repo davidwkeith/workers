@@ -556,6 +556,26 @@ describe("createWebdav — MKCOL / COPY / MOVE (spec §3)", () => {
     });
   });
 
+  it("copies a collection without its members at Depth: 0", async () => {
+    await withHandler(async ({ call }) => {
+      await call("MKCOL", "/dir");
+      await call("PUT", "/dir/a.txt", { body: "1" });
+
+      const shallow = await call("COPY", "/dir/", {
+        headers: { destination: "https://pod.example/shallow/", depth: "0" },
+      });
+      expect(shallow.status).toBe(201);
+      expect((await call("PROPFIND", "/shallow/")).status).toBe(207);
+      expect((await call("GET", "/shallow/a.txt")).status).toBe(404);
+
+      const deep = await call("COPY", "/dir/", {
+        headers: { destination: "https://pod.example/deep/" },
+      });
+      expect(deep.status).toBe(201);
+      expect(await (await call("GET", "/deep/a.txt")).text()).toBe("1");
+    });
+  });
+
   it("refuses to overwrite when Overwrite: F and the destination exists", async () => {
     await withHandler(async ({ call }) => {
       await call("PUT", "/one.txt", { body: "1" });
