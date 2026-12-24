@@ -461,7 +461,10 @@ export function parsePostInput(value: unknown): ParsedPostInput {
  * that a post for a few accounts can never fall back to the public default.
  */
 export function postAddressing(
-  input: PostInput,
+  input: Pick<
+    PostInput,
+    "mentions" | "visibility" | "audience" | "to" | "cc" | "bto"
+  >,
   iris: ActorIris,
 ): { to: readonly string[]; cc: readonly string[] } {
   const mentioned = (input.mentions ?? []).map(({ actor }) => actor);

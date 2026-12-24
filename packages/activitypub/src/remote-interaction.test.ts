@@ -29,6 +29,9 @@ const PAGE = `${BASE}/authorize_interaction`;
 // the alarm of an actor in this file can log a failed delivery at that moment.
 const WEB = "https://friend.example/@bob";
 const BOB = "https://friend.example/users/bob";
+const PUBLIC = "https://www.w3.org/ns/activitystreams#Public";
+const POST_WEB = "https://friend.example/@bob/1";
+const POST = `${BOB}/statuses/1`;
 const AS2 = "application/activity+json; charset=utf-8";
 
 const bob = {
@@ -38,6 +41,16 @@ const bob = {
   name: "Bob",
   url: WEB,
   inbox: `${BOB}/inbox`,
+};
+
+const note = {
+  id: POST,
+  type: "Note",
+  attributedTo: BOB,
+  url: POST_WEB,
+  content: "<p>Bread &amp; butter</p><p>twice</p>",
+  to: [PUBLIC],
+  cc: [`${BOB}/followers`],
 };
 
 type Answer = object | (() => Response);
@@ -67,7 +80,7 @@ beforeAll(async () => {
 
 beforeEach(() => {
   requests = [];
-  answers = { [WEB]: bob, [BOB]: bob };
+  answers = { [WEB]: bob, [BOB]: bob, [POST_WEB]: note, [POST]: note };
 });
 
 afterEach(() => {
@@ -142,8 +155,28 @@ function makePage(overrides: Partial<RemoteInteractionOptions> = {}) {
         new RegExp(`name="${name}" value="([^"]*)"`).exec(html)?.[1] ?? "";
       return { actor: field("actor"), token: field("token") };
     },
-    /** The `Follow`s waiting to be sent. */
-    follows: () =>
+    /** The signed fields of the forms that the page shows for a post. */
+    postForm: async (uri = POST_WEB) => {
+      const { html } = await get(uri);
+      const field = (name: string) =>
+        (new RegExp(`name="${name}" value="([^"]*)"`).exec(html)?.[1] ?? "")
+          .replaceAll("&quot;", '"')
+          .replaceAll("&#39;", "'")
+          .replaceAll("&lt;", "<")
+          .replaceAll("&gt;", ">")
+          .replaceAll("&amp;", "&");
+      return { post: field("post"), token: field("token") };
+    },
+    /** Every activity in the outbox. */
+    outbox: () =>
+      sql((db) =>
+        db
+          .exec<{ json: string }>(`SELECT json FROM outbox ORDER BY seq`)
+          .toArray()
+          .map(({ json }) => JSON.parse(json) as Record<string, unknown>),
+      ),
+    /** The activities waiting to be sent to one actor. */
+    waiting: () =>
       sql((db) =>
         db
           .exec<{ actor: string; json: string }>(
@@ -169,6 +202,10 @@ describe("remoteInteractionLinks", () => {
         rel: "https://w3id.org/fep/3b86/Follow",
         template: `${PAGE}?uri={object}`,
       },
+      {
+        rel: "https://w3id.org/fep/3b86/Object",
+        template: `${PAGE}?uri={object}`,
+      },
     ]);
   });
 });
@@ -182,14 +219,14 @@ describe("following an account from another site", () => {
     expect(html).toContain("<strong>Bob</strong>");
     expect(html).toContain("@bob@friend.example");
     expect(html).toContain(`<a href="${WEB}">`);
-    expect(await page.follows()).toEqual([]);
+    expect(await page.waiting()).toEqual([]);
 
     const done = await page.post(await page.form());
     expect(done.status).toBe(303);
     expect(done.headers.get("location")).toBe(
       `/authorize_interaction?uri=${encodeURIComponent(WEB)}`,
     );
-    expect(await page.follows()).toEqual([
+    expect(await page.waiting()).toEqual([
       {
         to: BOB,
         activity: expect.objectContaining({
@@ -205,12 +242,166 @@ describe("following an account from another site", () => {
     expect(after.html).not.toContain("<form");
   });
 
+  it("lets the page that waits see the answer, without the other server", async () => {
+    const page = makePage();
+    const check = async () => {
+      const response = await page.handler(
+        new Request(
+          `${PAGE}?uri=${encodeURIComponent(WEB)}&check=${encodeURIComponent(BOB)}`,
+        ),
+      );
+      expect(response.headers.get("cache-control")).toBe("no-store");
+      return response.json();
+    };
+    await page.post(await page.form());
+    const { html, response } = await page.get(WEB);
+    expect(html).toContain(`data-account="${BOB}"`);
+    const nonce = /<script type="module" nonce="([^"]+)">/.exec(html)?.[1];
+    expect(nonce).toBeTruthy();
+    expect(response.headers.get("content-security-policy")).toContain(
+      `script-src 'nonce-${nonce}'; connect-src 'self'`,
+    );
+
+    requests = [];
+    expect(await check()).toEqual({ following: false, requested: true });
+    await page.sql((db) =>
+      db.exec(`UPDATE following SET state = 'accepted' WHERE actor = ?`, BOB),
+    );
+    expect(await check()).toEqual({ following: true, requested: false });
+    await page.sql((db) =>
+      db.exec(`DELETE FROM following WHERE actor = ?`, BOB),
+    );
+    expect(await check()).toEqual({ following: false, requested: false });
+    expect(requests).toEqual([]);
+  });
+
+  describe("the script of the page that waits", () => {
+    const waiting = { following: false, requested: true };
+
+    /** Run it on a stand-in for the page, with these answers to its checks. */
+    const run = async (
+      replies: (object | "offline" | "error" | "sign-in page")[],
+      hidden = false,
+    ) => {
+      const page = makePage();
+      await page.post(await page.form());
+      const { html } = await page.get(WEB);
+      const start = html.indexOf(">", html.indexOf("<script")) + 1;
+      const script = html.slice(start, html.indexOf("</script>"));
+      const heading = { textContent: "Follow request sent" };
+      const answer = {
+        textContent: "It now waits",
+        dataset: { account: BOB, host: "friend.example" },
+      };
+      const document = {
+        title: "Follow request sent",
+        hidden,
+        getElementById: () => answer,
+        querySelector: () => heading,
+        addEventListener: vi.fn((_type: string, shown: () => void) => {
+          expect(asked).toEqual([]);
+          document.hidden = false;
+          shown();
+        }),
+      };
+      const waits: number[] = [];
+      const asked: string[] = [];
+      await (new Function(
+        "document",
+        "location",
+        "setTimeout",
+        "fetch",
+        `return (async () => {${script}})();`,
+      )(
+        document,
+        { href: `${PAGE}?uri=${encodeURIComponent(WEB)}` },
+        (done: () => void, ms: number) => {
+          waits.push(ms);
+          // Not in `fetch`: the script goes on after an error there.
+          if (waits.length > 10) throw new Error("the script does not end");
+          done();
+        },
+        async (url: URL) => {
+          asked.push(url.href);
+          const reply = replies.shift() ?? "offline";
+          if (reply === "offline") throw new TypeError("offline");
+          if (reply === "error") return new Response("", { status: 500 });
+          if (reply === "sign-in page") return new Response("<!doctype html>");
+          return Response.json(reply);
+        },
+      ) as Promise<void>);
+      expect(replies).toEqual([]);
+      return { document, heading, answer, waits, asked };
+    };
+
+    it("shows that the follow was accepted", async () => {
+      const { document, heading, answer, waits, asked } = await run([
+        waiting,
+        waiting,
+        { following: true, requested: false },
+      ]);
+      expect(document.title).toBe("You follow this account");
+      expect(heading.textContent).toBe(document.title);
+      expect(answer.textContent).toBe("friend.example accepted your follow.");
+      expect(waits).toEqual([1000, 1500, 2250]);
+      expect(new URL(asked[0]!).searchParams.get("check")).toBe(BOB);
+      expect(new URL(asked[0]!).searchParams.get("uri")).toBe(WEB);
+    });
+
+    it("shows that the follow is gone, and does not claim why", async () => {
+      const { document, heading, answer } = await run([
+        { following: false, requested: false },
+      ]);
+      expect(document.title).toBe("The follow no longer waits");
+      expect(heading.textContent).toBe(document.title);
+      expect(answer.textContent).toContain("may have refused it");
+    });
+
+    it("goes on after a check that failed", async () => {
+      const { document } = await run([
+        "offline",
+        "error",
+        "sign-in page",
+        { following: true, requested: false },
+      ]);
+      expect(document.title).toBe("You follow this account");
+    });
+
+    it("does not ask while the page is hidden", async () => {
+      const { document } = await run(
+        [{ following: true, requested: false }],
+        true,
+      );
+      expect(document.addEventListener).toHaveBeenCalledOnce();
+      expect(document.title).toBe("You follow this account");
+    });
+  });
+
+  it("runs no script on a page that waits for nothing", async () => {
+    const { html, response } = await makePage().get(WEB);
+    expect(html).not.toContain("<script");
+    expect(response.headers.get("content-security-policy")).not.toContain(
+      "script-src",
+    );
+  });
+
+  it("tells only the owner the state of a follow", async () => {
+    const page = makePage({
+      authenticateOwner: async () => new Response("sign in", { status: 401 }),
+    });
+    const response = await page.handler(
+      new Request(`${PAGE}?check=${encodeURIComponent(BOB)}`),
+    );
+    expect(response.status).toBe(401);
+    expect(await response.text()).toBe("sign in");
+  });
+
   it("sends one Follow when the form is sent twice", async () => {
     const page = makePage();
     const form = await page.form();
     await page.post(form);
     expect((await page.post(form)).status).toBe(303);
-    expect(await page.follows()).toHaveLength(1);
+    expect(await page.waiting()).toHaveLength(1);
   });
 
   it("sends one Follow when two submits arrive together", async () => {
@@ -218,7 +409,7 @@ describe("following an account from another site", () => {
     const form = await page.form();
     const done = await Promise.all([page.post(form), page.post(form)]);
     expect(done.map((res) => res.status)).toEqual([303, 303]);
-    expect(await page.follows()).toHaveLength(1);
+    expect(await page.waiting()).toHaveLength(1);
   });
 
   it("offers no follow when it cannot read the owner's state", async () => {
@@ -329,13 +520,13 @@ describe("an account that moved", () => {
 });
 
 describe("what is not an account to follow", () => {
-  it("says that it cannot act on a post yet", async () => {
-    const post = "https://friend.example/users/bob/statuses/1";
-    answers[post] = { id: post, type: "Note", attributedTo: BOB };
-    const { response, html } = await makePage().get(post);
+  it("says that it can do nothing with a list, say", async () => {
+    const list = "https://friend.example/users/bob/followers";
+    answers[list] = { id: list, type: "OrderedCollection", attributedTo: BOB };
+    const { response, html } = await makePage().get(list);
     expect(response.status).toBe(200);
-    expect(html).toContain("<h1>Not possible here yet</h1>");
-    expect(html).toContain(`<a href="${post}">`);
+    expect(html).toContain("<h1>Not possible here</h1>");
+    expect(html).toContain(`<a href="${list}">`);
     expect(html).not.toContain("<form");
   });
 
@@ -407,6 +598,284 @@ describe("what is not an account to follow", () => {
   });
 });
 
+describe("a post from another site", () => {
+  const act = (page: ReturnType<typeof makePage>, fields: object) =>
+    page.post(
+      { ...fields } as Record<string, string>,
+      undefined,
+      `${PAGE}?uri=${encodeURIComponent(POST_WEB)}`,
+    );
+  const reply = {
+    action: "reply",
+    text: "@bob@friend.example Yes!",
+    visibility: "public",
+  };
+
+  it("shows the post, and does nothing before a press", async () => {
+    const page = makePage();
+    const { response, html } = await page.get(POST_WEB);
+    expect(response.status).toBe(200);
+    expect(html).toContain("<h1>Reply, like or boost?</h1>");
+    expect(html).toContain("<strong>Bob</strong><br>@bob@friend.example<br>");
+    expect(html).toContain(`<a href="${POST_WEB}">`);
+    expect(html).toContain(
+      "<blockquote>Bread &amp; butter<br>twice</blockquote>",
+    );
+    expect(html).toContain('value="like">Like<');
+    expect(html).toContain('value="boost">Boost<');
+    expect(html).toContain(">@bob@friend.example </textarea>");
+    expect(await page.waiting()).toEqual([]);
+    expect(await page.outbox()).toEqual([]);
+  });
+
+  it("likes the post once, and takes it back", async () => {
+    const page = makePage();
+    const form = await page.postForm();
+    const [first] = await Promise.all([
+      act(page, { ...form, action: "like" }),
+      act(page, { ...form, action: "like" }),
+    ]);
+    expect(first.status).toBe(303);
+    expect(await page.waiting()).toMatchObject([
+      { to: BOB, activity: { type: "Like", object: POST, to: [BOB] } },
+    ]);
+    const { html } = await page.get(POST_WEB);
+    expect(html).toContain("You like this post.");
+    expect(html).not.toContain('value="like"');
+
+    await act(page, { ...form, action: "unlike" });
+    // The like had not left yet, so its copy is dropped.
+    expect(await page.waiting()).toMatchObject([
+      { to: BOB, activity: { type: "Undo", object: { type: "Like" } } },
+    ]);
+    expect((await page.get(POST_WEB)).html).toContain('value="like"');
+  });
+
+  it("boosts the post, and takes it back", async () => {
+    const page = makePage();
+    const form = await page.postForm();
+    await act(page, { ...form, action: "boost" });
+    expect(await page.outbox()).toMatchObject([
+      {
+        type: "Announce",
+        object: POST,
+        to: [PUBLIC],
+        cc: [page.config.iris.followers, BOB],
+      },
+    ]);
+    expect((await page.get(POST_WEB)).html).toContain("You boosted this post.");
+    await act(page, { ...form, action: "unboost" });
+    expect(await page.outbox()).toEqual([]);
+  });
+
+  it("sends a reply to the author", async () => {
+    const page = makePage();
+    const response = await act(page, { ...(await page.postForm()), ...reply });
+    expect(response.status).toBe(200);
+    const html = await response.text();
+    expect(html).toContain("<h1>Your reply was sent</h1>");
+    expect(html).toContain(`<a href="${POST}">`);
+    const [create] = await page.outbox();
+    expect(create).toMatchObject({
+      type: "Create",
+      to: [PUBLIC],
+      object: {
+        inReplyTo: POST,
+        tag: [{ type: "Mention", href: BOB, name: "@bob@friend.example" }],
+      },
+    });
+    expect((create!.object as { content: string }).content).toContain(
+      `<a href="${WEB}" class="u-url mention">`,
+    );
+    expect(await page.waiting()).toMatchObject([{ to: BOB }]);
+  });
+
+  it("sends the same reply once, and another text from the same form too", async () => {
+    const page = makePage();
+    const form = await page.postForm();
+    await Promise.all([
+      act(page, { ...form, ...reply }),
+      act(page, { ...form, ...reply }),
+    ]);
+    expect(await page.outbox()).toHaveLength(1);
+    await act(page, { ...form, ...reply, text: "And one more" });
+    expect(await page.outbox()).toHaveLength(2);
+  });
+
+  it.each([
+    ["public", { to: [PUBLIC] }, ["public", "unlisted", "private", "direct"]],
+    ["unlisted", { to: [], cc: [PUBLIC] }, ["unlisted", "private", "direct"]],
+    ["not public", { to: [], cc: [] }, ["direct"]],
+  ])(
+    "offers no wider reply than a post that is %s",
+    async (_name, addressing, offered) => {
+      answers[POST] = answers[POST_WEB] = { ...note, ...addressing };
+      const page = makePage();
+      const { html } = await page.get(POST_WEB);
+      expect(
+        [...html.matchAll(/<option value="(\w+)"/g)].map(([, value]) => value),
+      ).toEqual(offered);
+      const form = await page.postForm();
+      for (const visibility of ["public", "unlisted", "private", "direct"]) {
+        const response = await act(page, { ...form, ...reply, visibility });
+        expect(response.status).toBe(offered.includes(visibility) ? 200 : 422);
+      }
+      expect(await page.outbox()).toHaveLength(offered.length);
+    },
+  );
+
+  it("does not boost a post that is not public", async () => {
+    answers[POST] = answers[POST_WEB] = { ...note, to: [BOB], cc: [] };
+    const page = makePage();
+    const { html } = await page.get(POST_WEB);
+    expect(html).toContain("you cannot boost it");
+    expect(html).not.toContain('value="boost"');
+    await act(page, { ...(await page.postForm()), action: "boost" });
+    expect(await page.outbox()).toEqual([]);
+  });
+
+  it("keeps the text of a reply that it does not send", async () => {
+    const page = makePage();
+    const form = await page.postForm();
+    const text = `<b>${"x".repeat(500)}`;
+    const long = await act(page, { ...form, ...reply, text });
+    expect(long.status).toBe(422);
+    expect(await long.text()).toContain(`>&lt;b&gt;${"x".repeat(500)}<`);
+
+    // A direct reply that names nobody would reach nobody.
+    const lost = await act(page, {
+      ...form,
+      ...reply,
+      text: "Hi",
+      visibility: "direct",
+    });
+    expect(lost.status).toBe(422);
+    const html = await lost.text();
+    expect(html).toContain("Mention who gets this direct post");
+    expect(html).toContain('<option value="direct" selected>');
+    expect((await act(page, { ...form, ...reply, text: " " })).status).toBe(
+      422,
+    );
+    expect(await page.outbox()).toEqual([]);
+  });
+
+  it("shows the text of a reply that comes too late, to copy it", async () => {
+    const page = makePage();
+    const form = await page.postForm();
+    const text = "Yes <b>& no";
+    const now = Date.now();
+    vi.spyOn(Date, "now").mockReturnValue(now + 59 * 60_000);
+    expect((await act(page, { ...form, ...reply })).status).toBe(200);
+    vi.spyOn(Date, "now").mockReturnValue(now + 61 * 60_000);
+    const late = await act(page, { ...form, ...reply, text });
+    expect(late.status).toBe(403);
+    const html = await late.text();
+    expect(html).toContain(" readonly>Yes &lt;b&gt;&amp; no</textarea>");
+    expect(html).not.toContain("<form");
+
+    // Not for another site, which could put words there.
+    const forged = await page.post(
+      { ...reply, text },
+      { "sec-fetch-site": "cross-site" },
+    );
+    expect(await forged.text()).not.toContain("<textarea");
+    expect(await page.outbox()).toHaveLength(1);
+  });
+
+  it("shows the text of a reply when something goes wrong", async () => {
+    const page = makePage();
+    const form = await page.postForm();
+    await page.sql((db) => db.exec(`DROP TABLE client_post`));
+    const response = await act(page, { ...form, ...reply });
+    expect(response.status).toBe(500);
+    expect(await response.text()).toContain(
+      " readonly>@bob@friend.example Yes!",
+    );
+  });
+
+  it("counts a line break of the form as one character", async () => {
+    const page = makePage();
+    const response = await act(page, {
+      ...(await page.postForm()),
+      ...reply,
+      text: `${"x".repeat(249)}\r\n${"x".repeat(250)}`,
+    });
+    expect(response.status).toBe(200);
+  });
+
+  it("hides a text with a content warning, and gives it to the reply", async () => {
+    answers[POST] = answers[POST_WEB] = {
+      ...note,
+      sensitive: true,
+      summary: "Food & <drink",
+    };
+    const page = makePage();
+    const { html } = await page.get(POST_WEB);
+    expect(html).toContain("Content warning: Food &amp;");
+    expect(html).not.toContain("butter");
+    await act(page, { ...(await page.postForm()), ...reply });
+    expect(await page.outbox()).toMatchObject([
+      { object: { sensitive: true, summary: "Food &amp;" } },
+    ]);
+  });
+
+  it("does nothing when the owner blocks the author", async () => {
+    const page = makePage();
+    const form = await page.postForm();
+    await page.sql((db) =>
+      db.exec(`INSERT INTO blocked (actor, blocked_at) VALUES (?, 1)`, BOB),
+    );
+    const { html } = await page.get(POST_WEB);
+    expect(html).toContain("<h1>You block this account</h1>");
+    expect(html).not.toContain("<form");
+    await act(page, { ...form, action: "like" });
+    await act(page, { ...form, ...reply });
+    expect(await page.waiting()).toEqual([]);
+    expect(await page.outbox()).toEqual([]);
+  });
+
+  it("refuses a post or a token that it did not sign", async () => {
+    const page = makePage();
+    const form = await page.postForm();
+    const follow = await page.form();
+    for (const fields of [
+      { ...form, post: form.post.replace("statuses/1", "statuses/2") },
+      { ...form, token: follow.token },
+      { post: BOB, token: follow.token },
+      { actor: form.post, token: form.token },
+    ]) {
+      const response = await act(page, { ...fields, action: "like" });
+      expect(response.status).toBe(403);
+    }
+    expect(await page.waiting()).toEqual([]);
+  });
+
+  it("does nothing for an action that it does not know", async () => {
+    const page = makePage();
+    const form = await page.postForm();
+    for (const action of ["", "constructor"]) {
+      expect((await act(page, { ...form, action })).status).toBe(500);
+    }
+    expect(await page.waiting()).toEqual([]);
+  });
+
+  it("believes a server only about its own accounts", async () => {
+    answers[POST] = answers[POST_WEB] = {
+      ...note,
+      attributedTo: "https://bank.example/users/ceo",
+    };
+    const { html } = await makePage().get(POST_WEB);
+    expect(html).toContain("<h1>Not possible here</h1>");
+    expect(html).not.toContain("<form");
+  });
+
+  it("says when it cannot read the author", async () => {
+    delete answers[BOB];
+    const { response } = await makePage().get(POST_WEB);
+    expect(response.status).toBe(502);
+  });
+});
+
 describe("safety", () => {
   it("does nothing for anyone but the owner", async () => {
     const signIn = () =>
@@ -418,7 +887,7 @@ describe("safety", () => {
     requests = [];
     expect((await page.post(form)).status).toBe(302);
     expect(requests).toEqual([]);
-    expect(await page.follows()).toEqual([]);
+    expect(await page.waiting()).toEqual([]);
   });
 
   it("does not take another truthy value for `true`", async () => {
@@ -452,7 +921,7 @@ describe("safety", () => {
     const later = Date.now() + 16 * 60_000;
     vi.spyOn(Date, "now").mockReturnValue(later);
     expect((await page.post(form, same)).status).toBe(403);
-    expect(await page.follows()).toEqual([]);
+    expect(await page.waiting()).toEqual([]);
   });
 
   it("accepts the form from a browser that sends neither header", async () => {

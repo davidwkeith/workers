@@ -27,6 +27,27 @@ export interface BackendPageQuery {
   readonly minId?: string;
 }
 
+/** What the owner did with a post. */
+export interface BackendViewer {
+  readonly favourited: boolean;
+  readonly reblogged: boolean;
+}
+
+/** What the owner can do with a post, by the name Mastodon has for it. */
+export type BackendInteraction = "favourite" | "reblog";
+
+/** A held post inside another entry. */
+export interface BackendHeldPost {
+  /** Snowflake id. */
+  readonly id: string;
+  readonly authorIri: string | null;
+  readonly authorIsOwner: boolean;
+  /** The embedded AS2 object. */
+  readonly object: Record<string, unknown>;
+  readonly interactions?: BackendEntry["interactions"];
+  readonly viewer?: BackendViewer;
+}
+
 /** A stored inbox row, AS2 JSON verbatim. */
 export interface BackendEntry {
   /** Snowflake id (spec/mastodon-client-api.md, Decision 3). */
@@ -65,24 +86,16 @@ export interface BackendEntry {
    * the boosted post is not held — the reblog then renders content-less, as
    * before.
    */
-  readonly boost?: {
-    readonly id: string;
-    readonly authorIri: string | null;
-    readonly authorIsOwner: boolean;
-    readonly object: Record<string, unknown>;
-  };
+  readonly boost?: BackendHeldPost;
   /**
    * The post this entry quotes (FEP-044f `quote`, or a Misskey/Pleroma
    * quote), hydrated like {@link boost} from a locally-held copy. Absent when
    * the entry quotes nothing or the quoted post is not held; the status then
    * renders `quote: null`.
    */
-  readonly quote?: {
-    readonly id: string;
-    readonly authorIri: string | null;
-    readonly authorIsOwner: boolean;
-    readonly object: Record<string, unknown>;
-  };
+  readonly quote?: BackendHeldPost;
+  /** What the owner did with this post; for a boost, with the boosted one. */
+  readonly viewer?: BackendViewer;
 }
 
 /** Safe, best-effort fields retained from a cached remote AS2 actor document. */
@@ -164,6 +177,15 @@ export interface BackendSearchResults {
 
 export interface BackendPage<T> {
   readonly entries: readonly T[];
+}
+
+/**
+ * A page whose cursors are not the ids of its entries: a list in the order in
+ * which the owner added to it. They go back as `maxId`, `sinceId` and `minId`.
+ */
+export interface BackendCursorPage<T> extends BackendPage<T> {
+  readonly firstCursor?: string;
+  readonly lastCursor?: string;
 }
 
 /**
@@ -280,6 +302,27 @@ export interface MastodonBackend {
    * `allowWrites`-gated like {@link publishStatus}.
    */
   deleteStatus?(id: string): Promise<BackendEntry | null>;
+  /**
+   * Like or boost a status (`active`), or take it back. Returns the status, or
+   * for a boost the boost of it; `null` when the status is not held or cannot
+   * be boosted. Sends nothing when that changes nothing, also when two presses
+   * arrive together. Optional and `allowWrites`-gated like
+   * {@link publishStatus}.
+   */
+  setInteraction?(
+    id: string,
+    kind: BackendInteraction,
+    active: boolean,
+    options?: { readonly visibility?: Visibility },
+  ): Promise<BackendEntry | null>;
+  /**
+   * The held statuses that the owner did this with, the latest first. Optional:
+   * without it `GET /api/v1/favourites` answers `[]`.
+   */
+  interactedWith?(
+    kind: BackendInteraction,
+    query: BackendPageQuery,
+  ): Promise<BackendCursorPage<BackendEntry>>;
   /**
    * Pending follow requests, oldest first (#473). Optional: absent backend ⇒
    * `GET /api/v1/follow_requests` answers `200 []`, matching every other
