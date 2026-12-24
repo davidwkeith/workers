@@ -8,6 +8,8 @@ import {
   type ActivityPubConfig,
   type ActivityPubEnv,
 } from "../src/index.js";
+import { INTERNAL_HEADERS } from "../src/config.js";
+import { forwardedConfig } from "../src/handler.js";
 import { buildMastodonBackend } from "../src/mastodon-api.js";
 
 /**
@@ -117,6 +119,19 @@ export async function makeOwner(overrides: Partial<ActivityPubConfig> = {}) {
       );
       return { iri: id, status: encodeSnowflake(HELD_AT, row!.seq, 0) };
     },
+    /** An activity that a peer sends, with a signature that is right. */
+    receive: (activity: Json) =>
+      stub.fetch(
+        new Request(config.iris.inbox, {
+          method: "POST",
+          headers: {
+            ...AS2,
+            [INTERNAL_HEADERS.config]: JSON.stringify(forwardedConfig(config)),
+            [INTERNAL_HEADERS.signedActor]: activity.actor as string,
+          },
+          body: JSON.stringify(activity),
+        }),
+      ),
     /** What anyone gets at one of the actor's public addresses. */
     read: (url: string) =>
       createActivityPub(actorConfig)(

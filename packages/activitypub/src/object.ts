@@ -1511,14 +1511,33 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     // A deleted post (a reply, say): drop the `Create`/`Update` rows that carry
     // it, but only ones from the deleting actor, so nobody can delete someone
     // else's post from this inbox.
+    const dropped = this.#sql
+      .exec(
+        `DELETE FROM inbox
+           WHERE COALESCE(type, json_extract(json, '$.type')) IN ('Create', 'Update')
+             AND json_extract(json, '$.object.id') = ?
+             AND ${INBOX_ACTOR} = ? RETURNING seq`,
+        gone,
+        deleter,
+      )
+      .toArray();
+    if (dropped.length > 0 && sameOrigin(gone, deleter)) {
+      this.#forgetInteractions(gone);
+    }
+  }
+
+  /**
+   * Forget what the owner did with a post that is deleted. Nothing is sent:
+   * every server drops the likes and boosts of a post with the post.
+   */
+  #forgetInteractions(object: string): void {
     this.#sql.exec(
-      `DELETE FROM inbox
-         WHERE COALESCE(type, json_extract(json, '$.type')) IN ('Create', 'Update')
-           AND json_extract(json, '$.object.id') = ?
-           AND COALESCE(json_extract(json, '$.actor.id'), json_extract(json, '$.actor')) = ?`,
-      gone,
-      deleter,
+      `DELETE FROM outbox WHERE id IN (
+         SELECT json_extract(activity, '$.id') FROM client_interaction
+           WHERE kind = 'Announce' AND object = ?)`,
+      object,
     );
+    this.#sql.exec(`DELETE FROM client_interaction WHERE object = ?`, object);
   }
 
   /** Whether an actor is banned from this `Group` (#376). */
@@ -3074,14 +3093,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       ({ type, object: queued }) =>
         (type === "Create" || type === "Update") && objectId(queued) === object,
     );
-    // Every server drops the boosts of a post that is deleted.
-    this.#sql.exec(
-      `DELETE FROM outbox WHERE id IN (
-         SELECT json_extract(activity, '$.id') FROM client_interaction
-           WHERE kind = 'Announce' AND object = ?)`,
-      object,
-    );
-    this.#sql.exec(`DELETE FROM client_interaction WHERE object = ?`, object);
+    this.#forgetInteractions(object);
     // The owner can delete a post and send the same text again.
     this.#sql.exec(`DELETE FROM client_post WHERE outbox_id = ?`, post.id);
     this.#sql.exec(
@@ -3127,7 +3139,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       row && objectId((JSON.parse(row.json) as ActivityObject).object);
     const held = iri ? this.#resolveLocalObject(iri) : null;
     const post = held && this.#clientRowBySeq(held.source, held.seq);
-    if (!iri || !held?.authorIri || !post) {
+    if (!row || !iri || !held?.authorIri || !post) {
       return json(404, { error: "not found" } as JsonValue);
     }
     const activity = JSON.parse(post.json) as Record<string, JsonValue>;
@@ -3208,7 +3220,11 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     }
     await this.#armAlarm();
     const boost = kind === "Announce" && sent && this.#outboxRow(sent.id);
-    return json(200, this.#renderClientRow(boost || post));
+    // The app looks for the id that it asked about, also when the post was
+    // edited since: the edit is a row of its own.
+    const { type } = JSON.parse(row.json) as ActivityObject;
+    const asked = type === "Create" || type === "Update" ? row : post;
+    return json(200, this.#renderClientRow(boost || asked));
   }
 
   /** Take back a like or a boost: forget it, and tell who got it. */
@@ -4572,7 +4588,10 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
   }
 
   /** Extract interaction counts from the stored inbox without any network I/O. */
-  #clientInteractions(activity: JsonValue): {
+  #clientInteractions(
+    activity: JsonValue,
+    own: { liked: boolean; boosted: boolean },
+  ): {
     replies: number;
     favourites: number;
     reblogs: number;
@@ -4588,16 +4607,13 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     const placeholders = targets.map(() => "?").join(", ");
     const row = this.#sql
       .exec<{ replies: number; favourites: number; reblogs: number }>(
-        `SELECT
-           SUM(CASE WHEN json_extract(json, '$.type') IN ('Create', 'Update')
-                         AND json_extract(json, '$.object.inReplyTo') IN (${placeholders}) THEN 1 ELSE 0 END) AS replies,
-           SUM(CASE WHEN json_extract(json, '$.type') IN ('Like', 'EmojiReact')
-                         AND json_extract(json, '$.object') IN (${placeholders}) THEN 1 ELSE 0 END) AS favourites,
-           SUM(CASE WHEN json_extract(json, '$.type') = 'Announce'
-                         AND json_extract(json, '$.object') IN (${placeholders}) THEN 1 ELSE 0 END) AS reblogs
-         FROM inbox WHERE verify_state IS NOT 'failed'`,
-        ...targets,
-        ...targets,
+        `SELECT COALESCE(SUM(type = 'Create'), 0) AS replies,
+                COALESCE(SUM(type IN ('Like', 'EmojiReact')), 0) AS favourites,
+                COALESCE(SUM(type = 'Announce'), 0) AS reblogs
+           FROM (SELECT COALESCE(type, json_extract(json, '$.type')) AS type
+                   FROM inbox
+                   WHERE target IN (${placeholders})
+                     AND verify_state IS NOT 'failed')`,
         ...targets,
       )
       .one();
@@ -4610,11 +4626,10 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       )
       .toArray()
       .filter(({ id }) => id && !this.#ownPostDeleted(id)).length;
-    const own = this.#clientViewer(activity);
     return {
-      replies: Number(row.replies ?? 0) + ownReplies,
-      favourites: Number(row.favourites ?? 0) + (own.liked ? 1 : 0),
-      reblogs: Number(row.reblogs ?? 0) + (own.boosted ? 1 : 0),
+      replies: row.replies + ownReplies,
+      favourites: row.favourites + (own.liked ? 1 : 0),
+      reblogs: row.reblogs + (own.boosted ? 1 : 0),
     };
   }
 
@@ -4851,14 +4866,19 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     readonly source?: 0 | 1;
   }): JsonValue {
     const { replyTo, boost, quote } = this.#clientResolved(entry.activity);
-    const state = (activity: JsonValue) => ({
-      interactions: this.#clientInteractions(activity),
-      viewer: this.#clientViewer(activity),
-    });
+    const stateOf = (activity: JsonValue) => {
+      const viewer = this.#clientViewer(activity);
+      return {
+        interactions: this.#clientInteractions(activity, viewer),
+        viewer,
+      };
+    };
+    // A boost names the same post, so it has the same state.
+    const state = stateOf(entry.activity);
     // An absent (`undefined`) field is dropped by `JSON.stringify`.
     return {
       ...entry,
-      ...state(entry.activity),
+      ...state,
       // Enrich the resolved reply/boost authors too, so a hydrated reblog's
       // `account` renders from the cached profile (a free DO-local read)
       // rather than the IRI-derived fallback.
@@ -4868,8 +4888,8 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         [boost?.authorIri, replyTo?.authorIri, quote?.authorIri],
       ),
       replyTo,
-      boost: boost && { ...boost, ...state({ object: boost.object }) },
-      quote: quote && { ...quote, ...state({ object: quote.object }) },
+      boost: boost && { ...boost, ...state },
+      quote: quote && { ...quote, ...stateOf({ object: quote.object }) },
     } as unknown as JsonValue;
   }
 
