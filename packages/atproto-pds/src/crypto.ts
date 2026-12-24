@@ -44,13 +44,6 @@ const SECP256K1_MULTICODEC = Uint8Array.from([0xe7, 0x01]);
 const ECDSA_PARAMS = { name: "ECDSA", namedCurve: "P-256" } as const;
 const SIGN_PARAMS = { name: "ECDSA", hash: "SHA-256" } as const;
 
-/** SHA-256 the input, the digest both curves sign/verify over. */
-async function sha256(data: Uint8Array): Promise<Uint8Array> {
-  return new Uint8Array(
-    await crypto.subtle.digest("SHA-256", data as BufferSource),
-  );
-}
-
 // --- P-256 (WebCrypto) ------------------------------------------------------
 
 /** Generate an extractable P-256 signing keypair for a repository. */
@@ -168,7 +161,8 @@ export async function loadSigner(
   if (curve === "secp256k1") {
     const secret = fromHex(privateKeyExport);
     return async (data) =>
-      secp256k1.sign(await sha256(data), secret, { lowS: true });
+      // noble hashes the message itself (`prehash`, on by default).
+      secp256k1.sign(data, secret, { lowS: true });
   }
   const key = await importPrivateJwk(
     JSON.parse(privateKeyExport) as JsonWebKey,
@@ -249,9 +243,7 @@ export async function verifyData(
 ): Promise<boolean> {
   if (signature.length !== 64) return false;
   if (curve === "secp256k1") {
-    return secp256k1.verify(signature, await sha256(data), publicKeyRaw, {
-      lowS: true,
-    });
+    return secp256k1.verify(signature, data, publicKeyRaw, { lowS: true });
   }
   if (signatureS(signature) > P256_HALF_ORDER) return false;
   const key = await crypto.subtle.importKey(

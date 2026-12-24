@@ -94,6 +94,24 @@ export interface FirehoseIdentity {
   readonly handle?: string;
 }
 
+/**
+ * A `#sync` event: the repository head changed without a list of record
+ * operations. A consumer compares the commit with the one it has, and fetches
+ * the repository again if they differ.
+ */
+export interface FirehoseSync {
+  /** Monotonic stream sequence number (shared with `#commit`). */
+  readonly seq: number;
+  /** The repo DID whose head changed. */
+  readonly did: string;
+  /** CAR with the signed commit as its root and only block. */
+  readonly blocks: Uint8Array;
+  /** The commit's revision. */
+  readonly rev: string;
+  /** ISO timestamp this event was broadcast. */
+  readonly time: string;
+}
+
 /** Encode an event-stream frame **header** (`{ op: 1, t }`) as DAG-CBOR. */
 export function encodeFrameHeader(t: string): Uint8Array {
   return encodeCbor({ op: 1, t });
@@ -132,6 +150,20 @@ export function encodeCommitBody(commit: FirehoseCommit): Uint8Array {
 /** Encode a full `#commit` frame: the header followed by the body. */
 export function encodeCommitFrame(commit: FirehoseCommit): Uint8Array {
   return concatBytes([encodeFrameHeader("#commit"), encodeCommitBody(commit)]);
+}
+
+/** Encode a `#sync` frame: the header, then `{ seq, did, blocks, rev, time }`. */
+export function encodeSyncFrame(sync: FirehoseSync): Uint8Array {
+  return concatBytes([
+    encodeFrameHeader("#sync"),
+    encodeCbor({
+      seq: sync.seq,
+      did: sync.did,
+      blocks: sync.blocks,
+      rev: sync.rev,
+      time: sync.time,
+    }),
+  ]);
 }
 
 /**

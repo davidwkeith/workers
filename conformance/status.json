@@ -285,7 +285,12 @@
         "vc-data-integrity-jcs": {
           "status": "passing",
           "report": null,
-          "lastRun": "2026-12-24T19:30:00Z"
+          "lastRun": "2026-12-24T19:21:58Z"
+        },
+        "vc-data-model-2.0": {
+          "status": "not-applicable",
+          "report": null,
+          "lastRun": null
         }
       },
       "integration": {
@@ -373,7 +378,7 @@
         "webauthn-l3": {
           "status": "passing",
           "report": null,
-          "lastRun": "2026-12-24T19:30:00Z"
+          "lastRun": "2026-12-24T19:21:58Z"
         }
       },
       "integration": {
@@ -514,7 +519,7 @@
         "rfc9421-examples": {
           "status": "passing",
           "report": null,
-          "lastRun": "2026-12-24T19:30:00Z"
+          "lastRun": "2026-12-24T19:21:58Z"
         }
       },
       "integration": {
