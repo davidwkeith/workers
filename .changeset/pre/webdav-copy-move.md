@@ -1,6 +1,5 @@
 ---
 "@dwk/solid-pod": minor
-"@dwk/webdav": minor
 ---
 
 Implement WebDAV **`COPY`/`MOVE`** on the pod's "second door" (#169) — the

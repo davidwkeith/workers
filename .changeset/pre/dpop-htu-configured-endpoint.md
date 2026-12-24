@@ -1,6 +1,5 @@
 ---
 "@dwk/micropub": patch
-"@dwk/microsub": patch
 ---
 
 Bind the DPoP proof's `htu` to the configured endpoint URL instead of

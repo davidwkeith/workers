@@ -1,19 +1,9 @@
 ---
 "@dwk/activitypub": patch
-"@dwk/dpop": patch
-"@dwk/host-meta": patch
-"@dwk/http-signatures": patch
 "@dwk/ldn": patch
-"@dwk/log": patch
 "@dwk/micropub": patch
-"@dwk/microsub": patch
-"@dwk/rdf": patch
 "@dwk/remotestorage": patch
 "@dwk/solid-pod": patch
-"@dwk/store": patch
-"@dwk/wac": patch
-"@dwk/webfinger": patch
-"@dwk/webmention": patch
 "@dwk/websub": patch
 ---
 

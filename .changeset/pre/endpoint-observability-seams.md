@@ -1,5 +1,4 @@
 ---
-"@dwk/indieauth": minor
 "@dwk/micropub": minor
 "@dwk/solid-pod": minor
 ---

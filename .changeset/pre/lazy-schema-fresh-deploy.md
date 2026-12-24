@@ -1,7 +1,5 @@
 ---
-"@dwk/indieauth": patch
 "@dwk/micropub": patch
-"@dwk/microsub": patch
 ---
 
 Create D1 schema lazily so a fresh deploy no longer 500s (#291, #292). The

@@ -1,6 +1,5 @@
 ---
 "@dwk/remotestorage": minor
-"@dwk/store": minor
 ---
 
 Add `@dwk/remotestorage` — an Unhosted-style remoteStorage

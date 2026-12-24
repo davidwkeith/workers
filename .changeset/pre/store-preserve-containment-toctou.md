@@ -1,5 +1,4 @@
 ---
-"@dwk/store": minor
 "@dwk/solid-pod": patch
 "@dwk/remotestorage": patch
 ---

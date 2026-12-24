@@ -1,9 +1,5 @@
 ---
-"@dwk/indieauth": patch
 "@dwk/micropub": patch
-"@dwk/webmention": patch
-"@dwk/dpop": patch
-"@dwk/log": patch
 ---
 
 Fix: emit explicit `.js` extensions on relative imports so the published ESM

@@ -1,6 +1,5 @@
 ---
 "@dwk/activitypub": minor
-"@dwk/http-signatures": patch
 ---
 
 `@dwk/activitypub`'s inbox now verifies RFC 9421 (`Signature`/`Signature-Input`)
