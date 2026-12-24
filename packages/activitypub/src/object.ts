@@ -226,19 +226,6 @@ const NOTIFICATION_ACTIVITIES: Readonly<
   reblog: ["Announce"],
   follow: ["Follow", "Join"],
 };
-/**
- * SQL for the inbox rows that are no longer in doubt: not removed, and not
- * relayed by a group while their origin has yet to confirm them.
- */
-const CONFIRMED_ROW = `removed_at IS NULL
-  AND (verify_state IS NULL OR verify_state = 'verified')`;
-/** The object types that are posts. */
-const POST_SHAPES: readonly (string | undefined)[] = [
-  "Note",
-  "Article",
-  "Page",
-  "Video",
-];
 /** SQL for the types of an `Announce`d object that is an activity, not a post. */
 const ANNOUNCED_ACTIVITY_TYPES = [
   ...RELAYED_ACTIVITY_TYPES,
@@ -291,6 +278,19 @@ const MAX_SEARCH_CANDIDATES = 500;
 /** Most posts above and below one post in its thread (Mastodon: 40 and 60). */
 const MAX_CONTEXT_ANCESTORS = 40;
 const MAX_CONTEXT_DESCENDANTS = 60;
+/**
+ * SQL for the inbox rows that are no longer in doubt: not removed, and not
+ * relayed by a group while their origin has yet to confirm them.
+ */
+const CONFIRMED_ROW = `removed_at IS NULL
+  AND (verify_state IS NULL OR verify_state = 'verified')`;
+/** The object types that are posts. */
+const POST_SHAPES: readonly (string | undefined)[] = [
+  "Note",
+  "Article",
+  "Page",
+  "Video",
+];
 /** The days in the usage of a hashtag, and the most posts that one count reads. */
 const HASHTAG_HISTORY_DAYS = 7;
 const MAX_COUNTED_POSTS = 500;
@@ -4981,18 +4981,18 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       (type) => NOTIFICATION_ACTIVITIES[type as ListedNotification] ?? [],
     );
     const ownId = this.#config!.iris.id;
-    // `public=1` is a public or hashtag timeline: only what `#publicPost` lets
-    // through, from any account, and no boosts.
-    const isPublicList =
-      kind === "timeline" && url.searchParams.get("public") === "1";
-    // `source=0` leaves the owner's own posts out.
-    const inboxOnly = url.searchParams.get("source") === "0";
     const passesFilter = clientStatusFilter(
       url.searchParams,
       (activity) =>
         this.#clientResolved(activity as unknown as JsonValue).replyTo
           ?.authorIri ?? null,
     );
+    // `public=1` is a public or hashtag timeline: only what `#publicPost` lets
+    // through, from any account, and no boosts.
+    const isPublicList =
+      kind === "timeline" && url.searchParams.get("public") === "1";
+    // `source=0` leaves the owner's own posts out.
+    const inboxOnly = url.searchParams.get("source") === "0";
 
     const oldestFirst = minReceivedAt !== null;
     /**
@@ -5151,11 +5151,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         const activity = JSON.parse(row.json) as ActivityObject;
         const classification = this.#classifyClientEntry(activity);
         let wanted: boolean;
-        if (isPublicList) {
-          wanted =
-            passesFilter(activity) &&
-            this.#publicPost({ source: 0, seq: row.seq }, activity) !== null;
-        } else if (kind === "notifications") {
+        if (kind === "notifications") {
           // `notificationRows` chose the row. A post in it names the owner's
           // address, but perhaps not as a reply or a mention.
           wanted = classification !== null && classification !== "timeline";
@@ -5170,6 +5166,10 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
               (activity.type === "Announce" &&
                 !!this.#clientResolved(activity as unknown as JsonValue)
                   .boost));
+        } else if (isPublicList) {
+          wanted =
+            passesFilter(activity) &&
+            this.#publicPost({ source: 0, seq: row.seq }, activity) !== null;
         } else {
           wanted =
             classification === "timeline" ||

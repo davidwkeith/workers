@@ -195,6 +195,9 @@ That extension is therefore **opt-in and owner-scoped**, not on by default:
   - `visibility` on a `reblog` is `public` (also when it is absent), `unlisted`
     or `private`. Any other value is `422`.
   - A bookmark MUST NOT be sent to anyone.
+- **`POST /api/v1/tags/:name/follow` and `/unfollow`**, with the scope
+  `write:follows` (`MastodonBackend.setHashtagFollowing?`): see
+  [Public and hashtag timelines](#public-and-hashtag-timelines).
 - **`POST /api/v1/accounts/:id/block`, `/mute`** and their undos (`/unblock`,
   `/unmute`), with the scope `write:blocks` or `write:mutes`, or Mastodon's
   older `follow`. Each answers the new `Relationship`. The owner's own account
@@ -208,9 +211,6 @@ That extension is therefore **opt-in and owner-scoped**, not on by default:
     when it is absent.
   - The home timeline, notifications and threads leave out both. The profile of
     the account still shows its posts.
-- **`POST /api/v1/tags/:name/follow` and `/unfollow`**, with the scope
-  `write:follows` (`MastodonBackend.setHashtagFollowing?`): see
-  [Public and hashtag timelines](#public-and-hashtag-timelines).
 - **Not yet:** an edit (`PUT /api/v1/statuses/:id`).
 - **Backend seam:** `MastodonBackend.publishStatus?` and `.deleteStatus?`
   (optional — a backend without one leaves its route `404` even when
