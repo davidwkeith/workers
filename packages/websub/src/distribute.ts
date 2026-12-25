@@ -95,8 +95,7 @@ export function decodeInlineBody(encoded: string): Uint8Array {
 /**
  * The minimal subscription facts one delivery needs: where to POST, which topic
  * to advertise, and the HMAC secret (or `null`). A full {@link Subscription} is
- * assignable to this, and so is a per-subscriber {@link DeliverJob} reconstituted
- * off the queue — the delivery path never re-reads the store.
+ * assignable to this.
  */
 export interface DeliveryTarget {
   readonly callback: string;

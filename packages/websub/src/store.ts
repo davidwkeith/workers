@@ -47,8 +47,13 @@ export interface SubscriptionStore {
    * one.
    */
   upsert(subscription: SubscriptionUpsert): Promise<void | boolean>;
-  /** Remove a subscription; no-op when absent. */
-  remove(callback: string, topic: string): Promise<void>;
+  /**
+   * Remove a subscription; no-op when absent. With `createdAt`, remove it only
+   * when that is still its {@link Subscription.createdAt}: the hub gives it after
+   * a `410`, so that a renewal at the same moment stays. A store that ignores
+   * `createdAt` works, without that protection.
+   */
+  remove(callback: string, topic: string, createdAt?: number): Promise<void>;
   /** List subscriptions for `topic` that are still within their lease at `now`. */
   listActive(topic: string, now: number): Promise<Subscription[]>;
   /** Look up one subscription, or `null` when absent. */
@@ -196,11 +201,14 @@ export function createD1SubscriptionStore(
       return meta.changes !== 0;
     },
 
-    async remove(callback, topic) {
+    async remove(callback, topic, createdAt) {
       await ensureSchema();
       await db
-        .prepare(`DELETE FROM ${table} WHERE callback = ?1 AND topic = ?2`)
-        .bind(callback, topic)
+        .prepare(
+          `DELETE FROM ${table} WHERE callback = ?1 AND topic = ?2 ` +
+            `AND (?3 IS NULL OR created_at = ?3)`,
+        )
+        .bind(callback, topic, createdAt ?? null)
         .run();
     },
 

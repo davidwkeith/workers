@@ -37,7 +37,7 @@ export const WebSubLogEvent = {
   VerifyFetchFailed: "websub.verify.fetch_failed",
   /** A subscription was activated (verified subscribe). Fields: `callbackHost`, `topicHost`, `leaseSeconds`. */
   SubscriptionActivated: "websub.subscription.activated",
-  /** A subscription was removed (verified unsubscribe or pruned). Fields: `callbackHost`, `topicHost`, `reason`. */
+  /** A subscription was removed (verified unsubscribe, or a `410` from the callback). Fields: `callbackHost`, `topicHost`, `reason`. */
   SubscriptionRemoved: "websub.subscription.removed",
   /** A subscription was denied (`hub.mode=denied`). Emitted whether or not the callback was reachable; `notified` records whether it accepted the GET. Fields: `callbackHost`, `topicHost`, `notified`, `reason`. */
   SubscriptionDenied: "websub.subscription.denied",
@@ -45,6 +45,8 @@ export const WebSubLogEvent = {
   DeliveryScheduled: "websub.delivery.scheduled",
   /** A distribution had the same content as the last one, so nothing went out. Field: `topicHost`. */
   DeliverySkipped: "websub.delivery.skipped",
+  /** A deliver job was dropped, because its subscription ended after the fan-out. Fields: `callbackHost`, `topicHost`, `reason` (`unsubscribed` or `expired`). */
+  DeliveryCancelled: "websub.delivery.cancelled",
   /** A content-distribution delivery to one subscriber finished. Fields: `callbackHost`, `delivered`, `status`. */
   DeliveryCompleted: "websub.delivery.completed",
   /** A per-subscriber deliver job referenced an R2-staged snapshot that was absent (reclaimed before the delivery retried), so the delivery was dropped. Fields: `callbackHost`. */

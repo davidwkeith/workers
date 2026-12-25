@@ -68,9 +68,9 @@ export type DeliverPayload =
 
 /**
  * Deliver one topic snapshot to one subscriber: POST the body (signed with the
- * subscriber's `secret` when set) to `callback`. Carries everything a delivery
- * needs so the job is self-contained — the subscription store is not re-read on
- * the delivery path.
+ * subscription's secret when set) to `callback`. The job does not carry the
+ * secret or the lease: a job can wait for hours between two tries, so the
+ * consumer reads the subscription from the store before each one.
  */
 export interface DeliverJob {
   readonly kind: "deliver";
@@ -78,8 +78,6 @@ export interface DeliverJob {
   readonly callback: string;
   /** The topic being distributed (advertised in the `Link rel="self"` header). */
   readonly topic: string;
-  /** The subscriber's HMAC secret, or `null` when the delivery is unsigned. */
-  readonly secret: string | null;
   /** The snapshot's `Content-Type`, forwarded verbatim (WebSub §7). */
   readonly contentType: string;
   /** Where the body lives: inline in this message, or staged in R2. */
