@@ -342,6 +342,8 @@ const backend = {
     { profile: actorProfiles[REMOTE], until: AT },
     { profile: { actor: "https://remote.example/users/bob" } },
   ]),
+  // `check.mjs` opens no connection.
+  streams: { open: async () => new Response(), close: async () => {} },
 };
 
 const base = {
@@ -554,6 +556,7 @@ export const SAMPLES = [
   { ...get("GET /api/v1/instance/translation_languages"), fixed: true },
   get("GET /api/v1/directory"),
   get("GET /oauth/userinfo"),
+  get("GET /api/v1/streaming/health"),
   get("GET /api/v1/accounts/verify_credentials"),
   {
     call: "PATCH /api/v1/accounts/update_credentials",
@@ -852,6 +855,9 @@ export const SAMPLES = [
 ];
 
 const ref = (name) => ({ $ref: `#/components/schemas/${name}` });
+
+/** Answers that are text, not JSON. The schema gives no shape for them. */
+export const TEXT_ANSWERS = { "GET /api/v1/streaming/health": "OK" };
 
 /** Shapes that the schema leaves out, or has wrong. */
 export const ANSWER_SCHEMAS = {

@@ -39,6 +39,7 @@ import {
   type BackendSearchResults,
   type BackendStatusFilter,
   type BackendStatusSource,
+  type BackendStreams,
   type MastodonApiConfig,
   type MastodonHandlerEnv,
   type MastodonBackend,
@@ -51,6 +52,7 @@ import {
   objectId,
   objectType,
   type ActivityObject,
+  type ActorProfile,
   type JsonValue,
 } from "./as2.js";
 import {
@@ -118,6 +120,18 @@ export interface ActivitypubMastodonApiOptions {
   readonly mastodonConfig: Omit<MastodonApiConfig, "backend" | "webPush">;
 }
 
+/**
+ * What the Durable Object needs to render a live event, because the client API
+ * has its own config. It keeps this, so it must be plain JSON.
+ */
+export interface StreamSettings extends Pick<
+  MastodonApiConfig,
+  "account" | "baseUrl"
+> {
+  /** Set while the owner can edit the profile: it then comes from here. */
+  readonly actor?: ActorProfile;
+}
+
 /** What the owner did with a post (`#clientViewer`). */
 export interface ClientViewer {
   readonly liked: boolean;
@@ -144,7 +158,7 @@ interface ClientHeldPost {
  * `object.ts`'s `#listClientEntries`/`#clientEntry`. `activity` arrives
  * already `JSON.parse`d, not a raw string.
  */
-interface ClientEntryRow {
+export interface ClientEntryRow {
   readonly seq: number;
   readonly receivedAt: number;
   readonly activity: Record<string, unknown>;
@@ -199,7 +213,7 @@ function toHeldPost(row: ClientHeldPost): NonNullable<BackendEntry["boost"]> {
  * matching how `object.ts`'s `#classifyClientEntry` and
  * `@dwk/mastodon-api`'s entity mappers read it.
  */
-function toBackendEntry(row: ClientEntryRow): BackendEntry {
+export function toBackendEntry(row: ClientEntryRow): BackendEntry {
   return {
     id: encodeSnowflake(row.receivedAt, row.seq, row.source ?? 0),
     activity: row.activity,
@@ -1568,6 +1582,63 @@ async function sha256Hex(value: string): Promise<string> {
     .join("");
 }
 
+/** The connections for live updates, which the Durable Object holds. */
+function createStreams({
+  config,
+  actor,
+  mastodonConfig: { account, baseUrl },
+}: ActivitypubMastodonApiOptions): BackendStreams {
+  const settings: StreamSettings = {
+    account,
+    baseUrl,
+    ...(config.editableProfile ? { actor: config.actor } : {}),
+  };
+  const call = async (
+    init: { readonly method: string; readonly body?: string },
+    params: Readonly<Record<string, string>> = {},
+    upgrade = false,
+  ): Promise<Response> => {
+    const response = await actor.get(actor.idFromName(config.iris.id)).fetch(
+      new Request(
+        `${config.iris.id}/__client/streams?${new URLSearchParams(params)}`,
+        {
+          ...init,
+          headers: {
+            [INTERNAL_HEADERS.config]: JSON.stringify(forwardedConfig(config)),
+            [INTERNAL_HEADERS.internal]: "1",
+            ...(upgrade ? { upgrade: "websocket" } : {}),
+          },
+        },
+      ),
+    );
+    if (response.status !== (upgrade ? 101 : 200)) {
+      throw new Error(
+        `__client/streams failed (${response.status}): ${await response.text()}`,
+      );
+    }
+    // The object cannot sleep while an answer of it is not read.
+    if (!upgrade) await response.body?.cancel();
+    return response;
+  };
+  return {
+    async open(connection, greeting) {
+      // At each connection, so that a new version of the site has its own.
+      await call({ method: "POST", body: JSON.stringify(settings) });
+      return call(
+        { method: "GET" },
+        {
+          connection: JSON.stringify(connection),
+          ...(greeting ? { greeting } : {}),
+        },
+        true,
+      );
+    },
+    async close(tokenHash) {
+      await call({ method: "DELETE" }, { token: tokenHash });
+    },
+  };
+}
+
 /**
  * Compose `@dwk/mastodon-api`'s router over this package's internal DO seam
  * (mirrors `createSolidPodWebdav`'s *export* shape — a factory returning a
@@ -1586,7 +1657,10 @@ export function createActivitypubMastodonApi(
   const backend = buildMastodonBackend({ config, actor });
   return createMastodonApi({
     ...mastodonConfig,
-    backend,
+    backend: {
+      ...backend,
+      streams: createStreams(options),
+    },
     ...(config.webPush ? { webPush: config.webPush } : {}),
   });
 }

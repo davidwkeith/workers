@@ -54,7 +54,14 @@ export async function authenticateBearer(
 ): Promise<MastodonTokenRecord | null> {
   const authorization = request.headers.get("authorization") ?? "";
   if (!authorization.toLowerCase().startsWith("bearer ")) return null;
-  const token = authorization.slice(7).trim();
+  return authenticateToken(authorization.slice(7).trim(), store);
+}
+
+/** The record of an access token, or `null` when it is empty, unknown or revoked. */
+export async function authenticateToken(
+  token: string,
+  store: MastodonStore,
+): Promise<MastodonTokenRecord | null> {
   if (!token) return null;
   const record = await store.getToken(await sha256Hex(token));
   return record && !record.revoked ? record : null;

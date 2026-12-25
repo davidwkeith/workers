@@ -124,7 +124,9 @@ The five stateful classes are `SolidPodObject` (`packages/solid-pod/src/pod.ts`)
   `DurableObjectState` and `env` the composed bindings.
 - `DurableObjectState` members used: `ctx.storage.sql` and
   `ctx.storage.transactionSync` (§3.2), `ctx.storage.setAlarm(time)`,
-  `ctx.acceptWebSocket(ws)`, `ctx.getWebSockets()`.
+  `ctx.acceptWebSocket(ws)`, `ctx.getWebSockets()`. On an accepted socket also
+  `serializeAttachment(value)` and `deserializeAttachment()`, which gives the last
+  value back for as long as the socket is open.
 - Event callbacks the host MUST deliver to the instance: `fetch(request)`,
   `alarm()`, `webSocketMessage(ws, message)`, `webSocketClose(ws, code,
   reason, wasClean)`.
@@ -291,7 +293,7 @@ they are excluded from published builds and from this contract.)
 
 | Global | Required by | Contract |
 | --- | --- | --- |
-| `WebSocketPair` | `solid-pod`, `atproto-pds` | `new WebSocketPair()` yields a connected client/server pair; the server end is passed to `ctx.acceptWebSocket`, the client end is returned as `new Response(null, { status: 101, webSocket: client })`, and the host completes the upgrade when that response reaches the edge (§3.3). |
+| `WebSocketPair` | `solid-pod`, `atproto-pds`, `activitypub` (live updates) | `new WebSocketPair()` yields a connected client/server pair; the server end is passed to `ctx.acceptWebSocket`, the client end is returned as `new Response(null, { status: 101, webSocket: client })`, and the host completes the upgrade when that response reaches the edge (§3.3). |
 | `HTMLRewriter` | `webmention`, `indieauth`, `microsub` | The streaming HTML scanner, used as `new HTMLRewriter().on(selector, handlers).transform(response)` with element/text handlers. A WASM build of Cloudflare's `lol-html` (as the Node host installs) conforms. |
 | `crypto.DigestStream` | `@dwk/store` (blob hashing) | Cloudflare's non-standard `WritableStream` subclass: `new crypto.DigestStream("SHA-256")` accepts `BufferSource` chunks via `pipeTo`, and its `.digest` property is a `Promise<ArrayBuffer>` of the final hash. Trivially polyfillable (`packages/server/src/crypto-digest-stream.ts`). |
 
@@ -313,8 +315,7 @@ use them (this is what keeps the contract implementable — see §8):
 - **R2:** `list`, multipart, `onlyIf` conditionals, range reads.
 - **D1:** `raw()`, `withSession()`, `dump()`.
 - **Durable Objects:** `blockConcurrencyWhile`, `getAlarm` / `deleteAlarm`,
-  `serializeAttachment` / `deserializeAttachment`, `webSocketError`, the
-  key-value `storage.get/put/delete/list/deleteAll` API, point-in-time
+  `webSocketError`, the key-value `storage.get/put/delete/list/deleteAll` API, point-in-time
   recovery, WebSocket auto-response, RPC entrypoints (stubs are used via
   `fetch` only), `idFromString` / `newUniqueId` / `getByName`.
 - **Queues:** `ackAll()` / `retryAll()`, `batch.queue`, `contentType`,
