@@ -26,23 +26,50 @@ export interface ListedReply {
 }
 
 /**
+ * SQL for the actors that `accounts` selects, with the addresses from which they
+ * moved: their older posts still have the old one. `moved_follow` can be a chain.
+ */
+const withOldAddresses = (accounts: string): string =>
+  `(WITH RECURSIVE known(actor) AS (
+      ${accounts}
+      UNION SELECT moved_follow.actor FROM moved_follow
+        JOIN known ON moved_follow.target = known.actor)
+    SELECT actor FROM known)`;
+
+/** SQL for the actors whose posts belong to a list; takes its id. */
+const LISTED_ACTORS = withOldAddresses(
+  "SELECT actor FROM client_list_member WHERE list = ?",
+);
+
+/**
  * SQL for the inbox rows by the members of a list; takes its id twice. `actor` is
  * the SQL for the actor of a row. A member that is a group has the posts that it
  * relayed. A member's own post can arrive through a group that is not in the
  * list, and then `trustedRow` says whether its origin confirmed it.
  */
 export const listedRows = (actor: string, trustedRow: string): string =>
-  `(relayed_by IN (SELECT actor FROM client_list_member WHERE list = ?)
-    OR (${actor} IN (SELECT actor FROM client_list_member WHERE list = ?)
-        AND ${trustedRow}))`;
+  `(relayed_by IN ${LISTED_ACTORS}
+    OR (${actor} IN ${LISTED_ACTORS} AND ${trustedRow}))`;
 
-/** SQL for the inbox rows that no exclusive list takes out of the home timeline. */
+/**
+ * SQL for the inbox rows that no exclusive list takes out of the home timeline.
+ * What it took out stays out when the owner stops following the account.
+ */
 export const notExclusive = (actor: string): string =>
   `NOT EXISTS (
-     SELECT 1 FROM client_list_member member
-       JOIN client_list ON client_list.id = member.list
-       WHERE client_list.exclusive = 1
-         AND member.actor = COALESCE(relayed_by, ${actor}))`;
+     SELECT 1 FROM (
+       WITH RECURSIVE hidden(actor, last_seq) AS (
+         SELECT member.actor, ${Number.MAX_SAFE_INTEGER}
+           FROM client_list_member member
+           JOIN client_list ON client_list.id = member.list
+           WHERE client_list.exclusive = 1
+         UNION SELECT actor, last_seq FROM client_list_left
+         UNION SELECT moved_follow.actor, hidden.last_seq FROM moved_follow
+           JOIN hidden ON moved_follow.target = hidden.actor)
+       SELECT actor, last_seq FROM hidden
+     ) hidden
+     WHERE hidden.actor = COALESCE(relayed_by, ${actor})
+       AND inbox.seq <= hidden.last_seq)`;
 
 type ListRow = {
   id: number;
@@ -63,7 +90,7 @@ function toList(row: ListRow): BackendList {
 export class ClientLists {
   readonly #sql: SqlStorage;
 
-  /** The `following` table must be there. */
+  /** The tables `following`, `moved_follow` and `inbox` must be there. */
   constructor(sql: SqlStorage) {
     this.#sql = sql;
     sql.exec(
@@ -80,13 +107,32 @@ export class ClientLists {
       `CREATE INDEX IF NOT EXISTS idx_client_list_member_actor
          ON client_list_member (actor)`,
     );
+    // The accounts that the owner stopped following while they were in an
+    // exclusive list. The home timeline also has the stored posts of accounts that
+    // are not followed any more, so without this it would now show the posts up to
+    // `last_seq`, which the list kept out of it.
+    sql.exec(
+      `CREATE TABLE IF NOT EXISTS client_list_left (
+         actor TEXT PRIMARY KEY, last_seq INTEGER NOT NULL)`,
+    );
     // Only accounts that the owner follows are in a list. A follow ends in many
     // ways (an unfollow, a block, a rejection, a move), so this is a trigger and
     // not a call that a new one could forget.
     sql.exec(
       `CREATE TRIGGER IF NOT EXISTS client_list_unfollow
          AFTER DELETE ON following BEGIN
+           INSERT OR REPLACE INTO client_list_left (actor, last_seq)
+             SELECT OLD.actor, COALESCE((SELECT MAX(seq) FROM inbox), 0)
+               WHERE EXISTS (SELECT 1 FROM client_list_member member
+                 JOIN client_list ON client_list.id = member.list
+                 WHERE member.actor = OLD.actor AND client_list.exclusive = 1);
            DELETE FROM client_list_member WHERE actor = OLD.actor;
+         END`,
+    );
+    sql.exec(
+      `CREATE TRIGGER IF NOT EXISTS client_list_follow
+         AFTER INSERT ON following BEGIN
+           DELETE FROM client_list_left WHERE actor = NEW.actor;
          END`,
     );
   }
@@ -152,14 +198,14 @@ export class ClientLists {
     this.#sql.exec(`DELETE FROM client_list WHERE id = ?`, Number(id));
   }
 
+  /** Whether the posts of an actor, perhaps at an old address, are in a list. */
   has(id: string, actor: string): boolean {
     return (
       this.#sql
         .exec<{ n: number }>(
-          `SELECT COUNT(*) AS n FROM client_list_member
-             WHERE list = ? AND actor = ?`,
-          Number(id),
+          `SELECT ? IN ${LISTED_ACTORS} AS n`,
           actor,
+          Number(id),
         )
         .one().n > 0
     );
@@ -193,7 +239,7 @@ export class ClientLists {
     }
   }
 
-  /** The owner now follows `to` in place of `from`, so the lists have it too. */
+  /** The owner now follows `to` in place of `from`, and so do the lists. */
   move(from: string, to: string): void {
     this.#sql.exec(
       `INSERT OR IGNORE INTO client_list_member (list, actor)
@@ -201,6 +247,7 @@ export class ClientLists {
       to,
       from,
     );
+    this.#sql.exec(`DELETE FROM client_list_member WHERE actor = ?`, from);
   }
 
   /**
@@ -222,15 +269,17 @@ export class ClientLists {
           value: parent,
         };
     const isInList = list.repliesPolicy === "list";
+    const accounts = isInList
+      ? LISTED_ACTORS
+      : withOldAddresses(
+          "SELECT actor FROM following WHERE state = 'accepted'",
+        );
     return (
       this.#sql
         .exec<{ n: number }>(
-          `SELECT EXISTS (SELECT 1 FROM ${
-            isInList ? "client_list_member" : "following"
-          } WHERE ${match.sql}
-              AND ${isInList ? "list = ?" : "state = 'accepted'"}) AS n`,
-          match.value,
+          `SELECT EXISTS (SELECT 1 FROM ${accounts} WHERE ${match.sql}) AS n`,
           ...(isInList ? [Number(list.id)] : []),
+          match.value,
         )
         .one().n > 0
     );

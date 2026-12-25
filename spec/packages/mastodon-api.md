@@ -605,7 +605,7 @@ and read the posts of each list alone. A list MUST NOT be sent to anyone.
   when one is not followed, and `422` when one is in the list already, as in
   Mastodon. A member MUST leave all lists when the follow ends: an unfollow, a
   block or a rejection. When a followed account moves, its new address takes its
-  place.
+  place, and its older posts stay in the list.
 - **`GET /api/v1/timelines/list/:id`** has the held posts of the members, with the
   same cursors as the home timeline. Blocked and muted accounts are left out, and
   so are direct posts, as in Mastodon. A member's reply to the owner shows here
@@ -620,7 +620,9 @@ and read the posts of each list alone. A list MUST NOT be sent to anyone.
   is known when the parent is held, or when its address is under the actor's IRI,
   as on Mastodon. When the author is not known, the reply does not show, as in
   Mastodon.
-- **`exclusive`** takes the posts of the members out of the home timeline.
+- **`exclusive`** takes the posts of the members out of the home timeline. When the
+  owner stops following a member, the posts that the list hid MUST NOT appear there.
+  They can appear after a new follow.
 - At most 50 lists, and 256 characters in a title. A blank title or a
   `replies_policy` that is not known is `422`. In a `PUT`, an absent parameter
   changes nothing.

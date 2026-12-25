@@ -945,7 +945,11 @@ in the DO, with no fetch, and nothing is sent to anyone.
 - **A trigger on `following` deletes the member** with the follow, because a follow
   ends in many places. When a followed account moves, the lists get the new address
   before the old follow goes. An old address stands for the one that is followed
-  now.
+  now, and through `moved_follow` the older posts still belong to the member.
+- **`client_list_left`** has each account whose follow ended while it was in an
+  exclusive list, with the last `inbox.seq` of that time. The same trigger writes it.
+  The home timeline has the stored posts of accounts that are not followed any more,
+  and it leaves out the ones up to there. A new follow deletes the row.
 - `__client/timeline?list=<id>` selects in SQL: the rows by a member, and the rows
   that a member relayed. A row by a member that another group relayed MUST wait
   until its origin confirmed it, as on the profile of the account. A row that a

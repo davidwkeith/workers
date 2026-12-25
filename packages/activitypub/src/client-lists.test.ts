@@ -202,11 +202,15 @@ describe("lists of accounts", () => {
     expect(await owner.members(id)).toEqual([BOB]);
   });
 
-  it("puts the new address of a moved account in its lists", async () => {
+  it("puts the new address of a moved account in its lists, and keeps its posts there", async () => {
     const owner = await makeReader();
     await owner.unfollow(BOB);
     await owner.deliver();
-    const id = await owner.list([ALICE]);
+    await owner.follow(CAROL);
+    await owner.accept(CAROL);
+    const id = await owner.list([ALICE, CAROL], { exclusive: true });
+    const inReplyTo = await owner.post(ALICE, "old");
+    await owner.post(CAROL, "reply", { inReplyTo });
     await owner.receive({
       id: `${ALICE}/move`,
       type: "Move",
@@ -218,11 +222,23 @@ describe("lists of accounts", () => {
       [ALICE]: { movedTo: BOB },
       [BOB]: { alsoKnownAs: [ALICE] },
     });
-    expect(await owner.members(id)).toEqual([BOB]);
+    expect(await owner.members(id)).toEqual([BOB, CAROL]);
+    await owner.post(BOB, "new");
+    expect(await owner.timeline(id)).toEqual(["new", "reply", "old"]);
+    expect(await owner.home()).toEqual([]);
+    // Not hidden by the end of the old follow, but by the list.
+    await owner.lists.update(id, { exclusive: false });
+    expect(await owner.home()).toEqual(["new", "reply", "old"]);
     // An app can still have the old address.
     expect(await owner.lists.all(ALICE)).toMatchObject([{ id }]);
+    expect(await owner.lists.add(id, [ALICE])).toMatchObject({ refused: 422 });
     await owner.lists.remove(id, [ALICE]);
-    expect(await owner.members(id)).toEqual([]);
+    expect(await owner.members(id)).toEqual([CAROL]);
+    // The old address goes with the new one.
+    await owner.lists.add(id, [BOB]);
+    await owner.lists.update(id, { exclusive: true });
+    await owner.unfollow(BOB);
+    expect(await owner.home()).toEqual([]);
   });
 
   it("keeps the lists after a restart, and sends nothing", async () => {
@@ -420,5 +436,23 @@ describe("the timeline of a list", () => {
     ).toHaveLength(2);
     await owner.lists.delete(id);
     expect(await owner.home()).toEqual(["cat", "bob", "alice"]);
+  });
+
+  it("does not show what an exclusive list hid when the owner unfollows", async () => {
+    const owner = await makeReader();
+    await owner.post(ALICE, "alice");
+    await owner.post(BOB, "bob");
+    const id = await owner.list([ALICE], { exclusive: true });
+    await owner.list([BOB]);
+    await owner.unfollow(ALICE);
+    await owner.unfollow(BOB);
+    expect(await owner.home()).toEqual(["bob"]);
+    await owner.lists.delete(id);
+    expect(await owner.home()).toEqual(["bob"]);
+    // A later one was never in the list, and a new follow is a new start.
+    await owner.post(ALICE, "later");
+    expect(await owner.home()).toEqual(["later", "bob"]);
+    await owner.follow(ALICE);
+    expect(await owner.home()).toEqual(["later", "bob", "alice"]);
   });
 });
