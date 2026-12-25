@@ -75,10 +75,20 @@ export interface ExchangeHost {
   readonly backoff: (attempts: number) => number | null;
 }
 
+/** The account in the item that an activity has as its `object`. */
+const featuredObject = ({ object }: ActivityObject): string | undefined =>
+  object && typeof object === "object" && !Array.isArray(object)
+    ? objectId((object as Json).featuredObject)
+    : undefined;
+
 const refuse = (message: string): BackendRefusal => ({
   refused: 422,
   message: `Validation failed: ${message}`,
 });
+
+export const TOO_MANY_ITEMS = refuse(
+  `A collection can have at most ${COLLECTION_LIMITS.items} accounts`,
+);
 
 export class CollectionExchange {
   readonly #store: ClientCollections;
@@ -144,7 +154,7 @@ export class CollectionExchange {
     settings: BackendCollectionSettings,
     actors: readonly string[],
   ): OwnCollection | BackendRefusal {
-    if (actors.length > COLLECTION_LIMITS.items) return this.#tooManyItems();
+    if (actors.length > COLLECTION_LIMITS.items) return TOO_MANY_ITEMS;
     const collection = this.#store.create(settings);
     if (!collection) {
       return refuse(
@@ -180,8 +190,9 @@ export class CollectionExchange {
 
   delete(collection: OwnCollection): void {
     const address = this.#address(collection);
+    // Not a `Remove`: an account that was taken out before gets nothing else.
     this.#host.dropQueued(address, ({ type }) =>
-      ["Add", "Remove", "Update", "FeatureRequest"].includes(type ?? ""),
+      ["Add", "Update", "FeatureRequest"].includes(type ?? ""),
     );
     const gone = {
       object: address,
@@ -205,7 +216,7 @@ export class CollectionExchange {
       );
     }
     if (this.#store.items(collection.id).length >= COLLECTION_LIMITS.items) {
-      return this.#tooManyItems();
+      return TOO_MANY_ITEMS;
     }
     if (actor !== this.#host.iris().id) {
       return this.#askAccount(collection, actor);
@@ -243,12 +254,6 @@ export class CollectionExchange {
     }
     this.#withdraw(row);
     return true;
-  }
-
-  #tooManyItems(): BackendRefusal {
-    return refuse(
-      `A collection can have at most ${COLLECTION_LIMITS.items} accounts`,
-    );
   }
 
   #address({ id }: Pick<OwnCollection, "id">): string {
@@ -473,11 +478,21 @@ export class CollectionExchange {
       .flatMap((iri) => (iri ? (this.#store.inCollection(iri) ?? []) : []))
       .find(({ curator, state }) => curator === author && state !== "revoked");
     if (!row) return isCollectionObject(activity.object);
-    if (activity.type === "Remove" && object === row.collection) {
+    if (
+      activity.type === "Remove" &&
+      object !== undefined &&
+      (object === row.collection || object === row.item)
+    ) {
       this.#store.forget(row.id);
-    } else {
-      this.#store.refresh(row.collection, Date.now() + REFRESH_DELAY_MS);
+      return true;
     }
+    if (activity.type === "Remove") {
+      // It does not say whose item that was, and can come before its `Add`.
+      this.#store.doubt(row.id);
+    } else if (object && featuredObject(activity) === this.#host.iris().id) {
+      this.#store.setFeaturedItem(row.id, object);
+    }
+    this.#store.refresh(row.collection, Date.now() + REFRESH_DELAY_MS);
     return true;
   }
 
@@ -541,18 +556,22 @@ export class CollectionExchange {
       }
       const collection = readCollection(doc);
       const me = this.#host.iris().id;
-      const isListed = !!collection?.items.some(({ actor }) => actor === me);
+      const mine = collection?.items.find(({ actor }) => actor === me) ?? null;
+      // An owner who was in it, by its server or by an `Add`, and is not now. The
+      // `Add` alone is not enough: the document can be older than that.
+      const isOver =
+        !mine && (now.isListed || (now.item !== null && now.isInDoubt));
       const isTheirs =
         collection?.uri === row.collection &&
         collection.curator === row.curator;
-      if (!collection || !isTheirs || (row.isListed && !isListed)) {
+      if (!collection || !isTheirs || isOver) {
         if (row.state === "asked") {
           this.#answer("Reject", row.curator, row.request);
         }
         this.#store.forget(row.id);
         continue;
       }
-      this.#store.keep(row.id, collection, isListed, lease);
+      this.#store.keep(row.id, collection, mine, lease);
       if (row.state === "asked") {
         this.#answer("Accept", row.curator, row.request, row.id);
       }

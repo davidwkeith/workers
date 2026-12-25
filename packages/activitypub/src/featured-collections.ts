@@ -256,6 +256,8 @@ export interface RemoteCollection extends BackendCollectionSettings {
 }
 
 export interface RemoteItem {
+  /** The address of the item, which a `Remove` names. */
+  readonly id?: string;
   readonly actor: string;
   /** Where the account says that it agrees. */
   readonly proof: string;
@@ -311,7 +313,14 @@ export function readCollection(doc: unknown): RemoteCollection | null {
       const proof = objectId(item?.featureAuthorization as JsonValue);
       // Only the account itself can say that it agrees.
       return isAddress(actor) && isAddress(proof) && sameOrigin(actor, proof)
-        ? [{ actor, proof, createdAt: asTime(item?.published, createdAt) }]
+        ? [
+            {
+              ...(isAddress(item?.id) ? { id: item.id } : {}),
+              actor,
+              proof,
+              createdAt: asTime(item?.published, createdAt),
+            },
+          ]
         : [];
     });
   const { totalItems: total, url } = object;

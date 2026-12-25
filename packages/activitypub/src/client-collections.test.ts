@@ -331,6 +331,18 @@ describe("a collection of the owner", () => {
     expect(await sentBy(owner, ["FeatureRequest"])).toEqual([]);
   });
 
+  it("still tells an account that is out when the collection goes too", async () => {
+    const { owner, id, accept } = await withAlice();
+    await owner.receive(accept);
+    await owner.deliver();
+    await owner.collections.remove(id, ALICE);
+    await owner.collections.delete(id);
+    const address = `${owner.me}/featured_collections/${id}`;
+    expect(await sentBy(owner, ["Remove"])).toMatchObject([
+      { inbox: `${ALICE}/in`, activity: { target: address } },
+    ]);
+  });
+
   it("asks only accounts whose policy permits it", async () => {
     const carol = "https://carol.example/users/carol";
     const owner = await makeCurator({
@@ -376,6 +388,12 @@ describe("a collection of the owner", () => {
       refused: 422,
       message: "Validation failed: A collection can have at most 25 accounts",
     });
+    const before = owner.asked.length;
+    const more = [...many, ALICE, BOB].map((actor) => `${actor}2`);
+    expect(await owner.collections.create(settings, more)).toMatchObject({
+      refused: 422,
+    });
+    expect(owner.asked).toHaveLength(before);
     for (let i = 1; i < 10; i += 1) await owner.make();
     expect(await owner.collections.create(settings, [])).toMatchObject({
       refused: 422,
@@ -580,6 +598,72 @@ describe("a collection that wants the owner", () => {
     await change("Remove", { object: `${HERS}/items/1`, target: HERS });
     await owner.deliver(202, { [HERS]: collection() });
     expect(await name()).toEqual([]);
+  });
+
+  it("ends when its curator takes the owner out at once", async () => {
+    const change = (type: string, object: Json | string) => ({
+      id: `${ALICE}#${crypto.randomUUID()}`,
+      type,
+      actor: ALICE,
+      object,
+      target: HERS,
+    });
+    const orders = (me: string, proof: string) => {
+      const mine = item(HERS, me, proof);
+      const added = change("Add", mine);
+      const removed = change("Remove", mine.id as string);
+      return { inOrder: [added, removed], late: [removed, added] };
+    };
+    for (const order of ["inOrder", "late"] as const) {
+      const { owner, proof } = await inHers();
+      for (const activity of orders(owner.me, proof)[order]) {
+        await owner.receive(activity);
+      }
+      await owner.deliver(202, { [HERS]: collection() });
+      expect((await owner.collections.withOwner(PAGE)).collections).toEqual([]);
+      expect(await owner.readJson(proof)).toBe(404);
+    }
+
+    // The document can be older than the `Add`, or someone else is taken out.
+    const { owner, proof } = await inHers();
+    await owner.receive(change("Remove", `${HERS}/items/9`));
+    await owner.deliver(202, { [HERS]: collection() });
+    await owner.receive(change("Add", item(HERS, owner.me, proof)));
+    await owner.deliver(202, { [HERS]: collection() });
+    expect(await owner.readJson(proof)).toMatchObject({ id: proof });
+  });
+
+  it("does not let one server take all the room", async () => {
+    const { owner } = await inHers();
+    await owner.sql(
+      `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 199)
+       INSERT INTO featured_in (collection, curator, request, state, created_at)
+         SELECT ? || i, ? || i, '', 'revoked', 1 FROM n`,
+      `${ALICE}/more/`,
+      `${ALICE}-`,
+    );
+    const ask = (curator: string) =>
+      owner.receive({
+        id: `${curator}/request`,
+        type: "FeatureRequest",
+        actor: curator,
+        object: owner.me,
+        instrument: `${curator}/list/1`,
+      });
+    await ask(ALICE);
+    await ask(BOB);
+    const sent = await owner.deliver(202, {
+      [`${BOB}/list/1`]: collection([], {
+        id: `${BOB}/list/1`,
+        attributedTo: BOB,
+      }),
+    });
+    expect(
+      sent.map(({ inbox, activity }) => [inbox, activity.type]).sort(),
+    ).toEqual([
+      [`${ALICE}/in`, "Reject"],
+      [`${BOB}/in`, "Accept"],
+    ]);
   });
 
   it("goes with its curator, and when it is deleted", async () => {

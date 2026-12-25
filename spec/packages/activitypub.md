@@ -1296,7 +1296,8 @@ to the curator.
 - **Who can do it** follows the settings of the profile, as in Mastodon, and the
   actor document says it: everyone; only followers, when the owner approves them; or
   nobody, when `discoverable` is `false`. There is no setting of its own.
-- `featured_in` has one row for each collection, at most 1000. A request that the
+- `featured_in` has one row for each collection, at most 1000, and at most 200 from one
+  server, so that it cannot lock the others out. A request that the
   policy permits waits there until the alarm read the collection. It MUST be by the
   account that asked, on its server. Then the `Accept` goes out. When the server does
   not answer, the alarm tries again as for a delivery.
@@ -1305,7 +1306,8 @@ to the curator.
 - An `Add`, `Update` or `Remove` by the curator only makes the alarm read the
   collection again, after 30 seconds, because a curator can send many together. None
   of it is stored as a post. When the owner is not in the document any more, the
-  agreement ends.
+  agreement ends. It ends at once when the curator removes the collection or the item
+  of the owner.
 - **The owner can leave.** The curator gets the `Delete`, and a later request for the
   same collection gets a `Reject`.
 - A block of an account or of a server ends it both ways: the account leaves the

@@ -318,7 +318,6 @@ const scheduledPoll = {
 
 const page = (entries) => async () => ({ entries });
 
-/** @type {import("../../packages/mastodon-api/src/backend.js").MastodonBackend} */
 const collection = {
   id: "1",
   uri: `${ORIGIN}/users/owner/featured_collections/1`,
@@ -355,6 +354,7 @@ const collectionPage = async () => ({
   hasMore: true,
 });
 
+/** @type {import("../../packages/mastodon-api/src/backend.js").MastodonBackend} */
 const backend = {
   weeklyPosts: async () => [2, 0, 1],
   account: async () => ({

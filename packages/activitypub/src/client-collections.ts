@@ -23,6 +23,8 @@ import type {
  * without a limit one peer could fill the storage.
  */
 const MAX_FEATURED_IN = 1000;
+/** Most of these from one server, so that it cannot lock the others out. */
+const MAX_FEATURED_IN_BY_SERVER = 200;
 
 /** One account in a collection of the owner. */
 export interface OwnItem {
@@ -52,6 +54,10 @@ export interface FeaturedIn {
   readonly doc: RemoteCollection | null;
   /** Its server showed the owner in it. */
   readonly isListed: boolean;
+  /** The address of the owner's item in it, when that is known. */
+  readonly item: string | null;
+  /** Its curator took an item out since it was read, and maybe the owner's. */
+  readonly isInDoubt: boolean;
   readonly attempts: number;
   readonly createdAt: number;
 }
@@ -86,6 +92,8 @@ type FeaturedInRow = {
   state: string;
   json: string | null;
   listed: number;
+  item: string | null;
+  in_doubt: number;
   attempts: number;
   created_at: number;
 };
@@ -116,6 +124,8 @@ const toFeaturedIn = (row: FeaturedInRow): FeaturedIn => ({
   state: row.state as FeaturedIn["state"],
   doc: row.json === null ? null : (JSON.parse(row.json) as RemoteCollection),
   isListed: row.listed === 1,
+  item: row.item,
+  isInDoubt: row.in_doubt === 1,
   attempts: row.attempts,
   createdAt: row.created_at,
 });
@@ -146,7 +156,8 @@ export class ClientCollections {
       `CREATE TABLE IF NOT EXISTS featured_in (
          id INTEGER PRIMARY KEY AUTOINCREMENT, collection TEXT NOT NULL UNIQUE,
          curator TEXT NOT NULL, request TEXT NOT NULL, state TEXT NOT NULL,
-         json TEXT, listed INTEGER NOT NULL DEFAULT 0,
+         json TEXT, listed INTEGER NOT NULL DEFAULT 0, item TEXT,
+         in_doubt INTEGER NOT NULL DEFAULT 0,
          attempts INTEGER NOT NULL DEFAULT 0, next_at INTEGER,
          created_at INTEGER NOT NULL)`,
     );
@@ -308,8 +319,8 @@ export class ClientCollections {
   #featuredIn(where: string, ...bound: (string | number)[]): FeaturedIn[] {
     return this.#sql
       .exec<FeaturedInRow>(
-        `SELECT id, collection, curator, request, state, json, listed, attempts,
-                created_at FROM featured_in WHERE ${where}`,
+        `SELECT id, collection, curator, request, state, json, listed, item,
+                in_doubt, attempts, created_at FROM featured_in WHERE ${where}`,
         ...bound,
       )
       .toArray()
@@ -361,14 +372,21 @@ export class ClientCollections {
 
   /**
    * Keep a request until the alarm looked at the collection. `false` when there
-   * are too many. A request that waits gives way to a newer one, because nobody
+   * are too many, of all servers or of this one. A request that waits gives way to a newer one, because nobody
    * checked yet whose collection it is.
    */
   ask(collection: string, curator: string, request: string): boolean {
-    const { n } = this.#sql
-      .exec<{ n: number }>(`SELECT COUNT(*) AS n FROM featured_in`)
+    const { n, by_server } = this.#sql
+      .exec<{ n: number; by_server: number }>(
+        `SELECT COUNT(*) AS n,
+                COUNT(CASE WHEN instr(curator, ?) = 1 THEN 1 END) AS by_server
+           FROM featured_in`,
+        `${new URL(curator).origin}/`,
+      )
       .one();
-    if (n >= MAX_FEATURED_IN && !this.inCollection(collection)) return false;
+    const isFull =
+      n >= MAX_FEATURED_IN || by_server >= MAX_FEATURED_IN_BY_SERVER;
+    if (isFull && !this.inCollection(collection)) return false;
     const now = Date.now();
     this.#sql.exec(
       `INSERT INTO featured_in (collection, curator, request, state, next_at,
@@ -383,6 +401,15 @@ export class ClientCollections {
       now,
     );
     return true;
+  }
+
+  /** The curator says that this is the owner's item. */
+  setFeaturedItem(id: number, item: string): void {
+    this.#sql.exec(`UPDATE featured_in SET item = ? WHERE id = ?`, item, id);
+  }
+
+  doubt(id: number): void {
+    this.#sql.exec(`UPDATE featured_in SET in_doubt = 1 WHERE id = ?`, id);
   }
 
   /** Read the collection again at `at`, or before when that is due. */
@@ -404,20 +431,22 @@ export class ClientCollections {
   }
 
   /**
-   * The alarm read the collection: the owner is in it from now on. `leasedTo` is
+   * The alarm read the collection, and the owner agrees to be in it. `item` is the
+   * owner's item, or `null` when it is not there yet. `leasedTo` is
    * what `retry` set before; a message that came since then asks to read it again.
    */
   keep(
     id: number,
     doc: RemoteCollection,
-    isListed: boolean,
+    item: { readonly id?: string } | null,
     leasedTo: number,
   ): void {
     this.#sql.exec(
       `UPDATE featured_in SET state = 'accepted', json = ?, listed = ?,
-         attempts = 0, next_at = NULLIF(next_at, ?) WHERE id = ?`,
+         item = COALESCE(?, item), in_doubt = 0, attempts = 0, next_at = NULLIF(next_at, ?) WHERE id = ?`,
       JSON.stringify(doc),
-      isListed ? 1 : 0,
+      item ? 1 : 0,
+      item?.id ?? null,
       leasedTo,
       id,
     );

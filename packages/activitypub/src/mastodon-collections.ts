@@ -6,15 +6,17 @@
  * @see spec/packages/activitypub.md § Collections of accounts
  */
 
-import type {
-  BackendActorProfile,
-  BackendCollection,
-  BackendCollectionItem,
-  BackendCollections,
-  BackendRefusal,
-  BackendRelationship,
+import {
+  COLLECTION_LIMITS,
+  type BackendActorProfile,
+  type BackendCollection,
+  type BackendCollectionItem,
+  type BackendCollections,
+  type BackendRefusal,
+  type BackendRelationship,
 } from "@dwk/mastodon-api";
 
+import { TOO_MANY_ITEMS } from "./collection-exchange.js";
 import type { ResolvedConfig } from "./config.js";
 import {
   isAddress,
@@ -393,6 +395,8 @@ export function createCollections({
 
     async create(settings, wanted) {
       const actors = wanted.map((actor) => actor ?? me);
+      // First, because the rest can send a request for each account.
+      if (actors.length > COLLECTION_LIMITS.items) return TOO_MANY_ITEMS;
       if (!(await permits(actors))) return NOT_ALLOWED;
       const answer = await write({
         action: "create",
