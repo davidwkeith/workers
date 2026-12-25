@@ -95,6 +95,8 @@ With `allowWrites: true` in the config, an app that the owner approved with the
 - follow and unfollow: `POST /api/v1/accounts/:id/follow` and `/unfollow`
 - follow a hashtag: `POST /api/v1/tags/:name/follow` and `/unfollow`. The app shows
   it as followed, but it brings no more posts
+- remove a follower: `POST /api/v1/accounts/:id/remove_from_followers`
+- keep a private note about an account: `POST /api/v1/accounts/:id/note`
 - answer follow requests: `POST /api/v1/follow_requests/:id/authorize` and
   `/reject`
 - dismiss notifications: `POST /api/v1/notifications/:id/dismiss` and

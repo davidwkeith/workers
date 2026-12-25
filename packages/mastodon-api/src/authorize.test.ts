@@ -12,6 +12,8 @@ const SCOPED: readonly (readonly [string, string])[] = [
   ["/api/v1/accounts/1/following", "read:accounts"],
   ["/api/v1/accounts/relationships", "read:follows"],
   ["/api/v1/accounts/search?q=a", "read:accounts"],
+  ["/api/v1/accounts/lookup?acct=owner", "read:accounts"],
+  ["/api/v1/accounts/familiar_followers", "read:follows"],
   ["/api/v2/search?q=a", "read:search"],
   ["/api/v1/timelines/home", "read:statuses"],
   ["/api/v1/timelines/public", "read:statuses"],
@@ -107,6 +109,7 @@ describe("the scope of a read route", () => {
 
   it.each([
     "/api/v1/accounts/relationships",
+    "/api/v1/accounts/familiar_followers",
     "/api/v1/follow_requests",
     "/api/v1/blocks",
     "/api/v1/mutes",
