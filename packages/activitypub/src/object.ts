@@ -57,6 +57,12 @@ import {
   type PendingMetric,
 } from "./log.js";
 import {
+  ClientConversations,
+  type ConversationRow,
+  type DirectQuery,
+  type DirectRow,
+} from "./client-conversations.js";
+import {
   ClientLists,
   listedRows,
   notExclusive,
@@ -367,6 +373,13 @@ const POST_SHAPES: readonly (string | undefined)[] = [
   "Page",
   "Video",
 ];
+/**
+ * The address of a list of followers, by its name: the author's document is not at
+ * hand. Friendica has the account after it.
+ */
+const FOLLOWERS_LIST = /\/followers(\/|$)/;
+/** Most participants of a conversation that an app gets. */
+const MAX_SHOWN_PARTICIPANTS = 20;
 /** The days in the usage of a hashtag, and the most posts that one count reads. */
 const HASHTAG_HISTORY_DAYS = 7;
 const MAX_COUNTED_POSTS = 500;
@@ -522,10 +535,14 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
   readonly #sql: SqlStorage;
   /** The lists of accounts that the owner made in an app. */
   readonly #lists: ClientLists;
+  /** The owner's direct posts, and the conversations that they make. */
+  readonly #conversations: ClientConversations;
   /** The posts from an app that go out later. */
   readonly #scheduled: ClientScheduled;
   readonly #serverBlocks: ServerBlocks;
   #config: ForwardedConfig | null = null;
+  /** Whether this isolate made sure of `#indexStoredDirectPosts`. */
+  #directPostsIndexed = false;
   /** The imported FEP-8b32 signer, keyed by the persisted actor + JWK it came from. */
   #integrityCache: { key: string; signer: IntegritySigner | null } | null =
     null;
@@ -1000,8 +1017,9 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       );
     }
     this.#lists = new ClientLists(this.#sql);
-    this.#scheduled = new ClientScheduled(this.#sql);
     this.#serverBlocks = new ServerBlocks(this.#sql);
+    this.#conversations = new ClientConversations(this.#sql);
+    this.#scheduled = new ClientScheduled(this.#sql);
   }
 
   /**
@@ -1030,6 +1048,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     if (!config) return text(500, "missing internal config");
     this.#config = config;
     this.#persistDeliveryConfig(config);
+    this.#indexStoredDirectPosts();
 
     const response = await this.#route(request, config);
     // Alarm-driven work (delivery retries) has no request of its own, so its
@@ -1359,6 +1378,18 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         return text(404, "not found");
       }
       return this.#clientListMembers(request);
+    }
+    if (path === `${pathOf(iris.id)}/__client/conversations`) {
+      if (request.headers.get(INTERNAL_HEADERS.internal) !== "1") {
+        return text(404, "not found");
+      }
+      return this.#clientConversations(request);
+    }
+    if (path === `${pathOf(iris.id)}/__client/direct`) {
+      if (request.headers.get(INTERNAL_HEADERS.internal) !== "1") {
+        return text(404, "not found");
+      }
+      return this.#clientDirect(request);
     }
     if (path === `${pathOf(iris.id)}/__client/handles`) {
       if (request.headers.get(INTERNAL_HEADERS.internal) !== "1") {
@@ -2309,6 +2340,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       .toArray();
     if (stored) {
       this.#indexHashtags(0, stored.seq, receivedAt, activity);
+      if (!relay) this.#keepDirectPost(0, stored.seq, receivedAt, activity);
       this.#queuePush(stored.seq, activity);
     }
     const actor = actorIri(activity.actor);
@@ -3597,7 +3629,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     );
   }
 
-  /** Store what the owner published, once, and index the hashtags of a post. */
+  /** Store what the owner published, once, and index a post. */
   #insertOwnActivity(
     id: string,
     activity: Record<string, JsonValue>,
@@ -3614,7 +3646,10 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         restricted ? 1 : 0,
       )
       .toArray();
-    if (stored) this.#indexHashtags(1, stored.seq, publishedAt, activity);
+    if (stored) {
+      this.#indexHashtags(1, stored.seq, publishedAt, activity);
+      this.#keepDirectPost(1, stored.seq, publishedAt, activity);
+    }
   }
 
   /** Whether this is an `Update` or `Delete` of a post that anyone can read. */
@@ -5027,6 +5062,220 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         ? this.#lists.add(id, addresses)
         : { refused: 404, message: "Record not found" };
     return refusal ? text(refusal.refused, refusal.message) : json(200, {});
+  }
+
+  /**
+   * Put a post that was just stored in its conversation, when it is direct: it
+   * names its readers, and neither the public nor a list of followers. One from
+   * another account must name the owner, as for the notification of a mention.
+   * What a group relayed is not for the owner alone, so it never gets here.
+   */
+  #keepDirectPost(
+    source: 0 | 1,
+    seq: number,
+    at: number,
+    activity: Readonly<Record<string, JsonValue>> | ActivityObject,
+    isOld = false,
+  ): void {
+    const { type, object } = activity;
+    if (type !== "Create" || !POST_SHAPES.includes(objectType(object))) return;
+    // The alarm publishes scheduled posts, perhaps with no config.
+    const iris = this.#iris();
+    const { id: me, followers } = iris;
+    const id = objectId(object);
+    const author = actorIri(activity.actor);
+    if (!id || !author || (author === me) !== (source === 1)) return;
+    // As in `#resolveLocalObject`: a peer cannot write under another origin.
+    if (source === 0 && !sameOrigin(author, id)) return;
+
+    const record = activity as Record<string, JsonValue>;
+    const named = addressingSources(record).flatMap((level) =>
+      [...ADDRESSING, "audience" as const].flatMap((field) =>
+        audienceValues(level[field]),
+      ),
+    );
+    if (
+      named.some(
+        (iri) =>
+          iri === PUBLIC_AUDIENCE ||
+          iri === followers ||
+          FOLLOWERS_LIST.test(iri),
+      )
+    ) {
+      return;
+    }
+    const readers = addressees(record);
+    if (source === 1) {
+      for (const reader of blindRecipients(record, iris)) {
+        readers.add(reader);
+      }
+      if (readers.size === 0) return;
+    } else if (
+      !readers.has(me) &&
+      this.#classifyClientEntry(activity as ActivityObject) === "timeline"
+    ) {
+      return;
+    }
+
+    const parentOf = (post: JsonValue | undefined): string | null => {
+      const parent = parentIri(post);
+      return parent && this.#ownActivityPost(parent);
+    };
+    // As in Mastodon, neither a muted account nor a muted thread asks for a look.
+    const isQuiet = () => this.#isHidden(author) || this.#isThreadMuted(id);
+    this.#conversations.add(
+      {
+        object: id,
+        parent: parentOf(object),
+        author,
+        participants: [author, ...readers].filter((iri) => iri !== me),
+        source,
+        seq,
+        at,
+        unread: source === 1 || isOld ? false : isQuiet() ? null : true,
+      },
+      (iri) => parentOf(this.#resolveLocalObject(iri)?.object),
+    );
+  }
+
+  /**
+   * Find the direct posts that an older version stored. Once. All of them count as
+   * read, because nothing says which ones the owner read.
+   */
+  #indexStoredDirectPosts(): void {
+    if (this.#directPostsIndexed) return;
+    this.#directPostsIndexed = true;
+    if (this.#kvGet("directPostsIndexed") !== null) return;
+    const { id: me } = this.#config!.iris;
+    for (const [source, rows] of [
+      [
+        0,
+        `SELECT seq, received_at AS at, json FROM inbox
+           WHERE relayed_by IS NULL AND removed_at IS NULL
+             AND ${INBOX_TYPE} = 'Create' AND instr(json, ?) > 0`,
+      ],
+      [
+        1,
+        `SELECT seq, published_at AS at, json FROM outbox
+           WHERE restricted = 1 AND json_extract(json, '$.type') = 'Create'
+             AND instr(json, ?) > 0`,
+      ],
+    ] as const) {
+      // In parts, so that a large inbox is not in memory at once.
+      let part: { seq: number; at: number; json: string }[] = [];
+      do {
+        part = this.#sql
+          .exec<{ seq: number; at: number; json: string }>(
+            `${rows} AND seq > ? ORDER BY seq LIMIT 200`,
+            me,
+            part.at(-1)?.seq ?? 0,
+          )
+          .toArray();
+        for (const { seq, at, json } of part) {
+          const activity = JSON.parse(json) as ActivityObject;
+          if (
+            source === 1 &&
+            this.#ownPostDeleted(objectId(activity.object) ?? "")
+          ) {
+            continue;
+          }
+          this.#keepDirectPost(source, seq, at, activity, true);
+        }
+      } while (part.length > 0);
+    }
+    this.#kvPut("directPostsIndexed", "1");
+  }
+
+  /**
+   * `__client/conversations` — the owner's conversations, the one with the latest
+   * post first, with the cursors of `__client/interacted`; here they are status
+   * ids. `POST` with `id` marks one as read, and `DELETE` removes it from the
+   * list. Nothing is sent to anyone.
+   */
+  async #clientConversations(request: Request): Promise<Response> {
+    const { searchParams } = new URL(request.url);
+    if (request.method === "GET") {
+      const rows = this.#conversations.list(directQuery(searchParams));
+      const items = rows.map((row) => this.#renderConversation(row));
+      await this.#armAlarm();
+      return json(200, {
+        items,
+        first: rows[0]?.cursor ?? null,
+        last: rows.at(-1)?.cursor ?? null,
+      } as unknown as JsonValue);
+    }
+    if (request.headers.get(INTERNAL_HEADERS.publish) !== "1") {
+      return text(403, "Publishing is not enabled");
+    }
+    const id = Number(searchParams.get("id"));
+    const row = this.#conversations.get(id);
+    if (!row) return text(404, "Record not found");
+    if (request.method === "DELETE") {
+      this.#conversations.remove(id);
+      return json(200, {});
+    }
+    this.#conversations.markRead(id);
+    return json(200, this.#renderConversation({ ...row, unread: false }));
+  }
+
+  /** A profile that is not cached is queued for the alarm. */
+  #renderConversation(row: ConversationRow): JsonValue {
+    const participants = row.participants
+      .slice(0, MAX_SHOWN_PARTICIPANTS)
+      .map((actor) => {
+        const profile = this.#cachedActorProfile(actor);
+        if (!profile && isSafeTarget(actor)) this.#queueActorProfile(actor);
+        return profile ?? this.#actorProfile(actor);
+      });
+    return {
+      id: row.id,
+      unread: row.unread,
+      participants,
+      lastPost: this.#renderDirectPost(row),
+    } as unknown as JsonValue;
+  }
+
+  /**
+   * `__client/direct` — the direct posts one by one, newest first, with the
+   * cursors of `__client/conversations`.
+   */
+  #clientDirect(request: Request): Response {
+    const { searchParams } = new URL(request.url);
+    const rows = this.#conversations.posts(directQuery(searchParams));
+    return json(200, {
+      items: rows.map((row) => this.#renderDirectPost(row)),
+      first: rows[0]?.cursor ?? null,
+      last: rows.at(-1)?.cursor ?? null,
+    });
+  }
+
+  /**
+   * A direct post with the text of its last edit, under the id of the row that
+   * published it, so that an edit does not change its place. The readers are those
+   * of the first version too: an edit must not make the post look public. Only the
+   * author's own edits count, and not those of another account on the same server.
+   */
+  #renderDirectPost({ source, seq }: DirectRow): JsonValue {
+    // The triggers of `client_direct` delete its row with the post.
+    const row = this.#clientRowBySeq(source, seq)!;
+    const activity = JSON.parse(row.json) as Record<string, JsonValue>;
+    const object = activity.object as Record<string, JsonValue>;
+    const last = this.#resolveLocalObject(
+      object.id as string,
+      // An edit that a group relayed must not show while it is in doubt.
+      this.#trustedRow(),
+      actorIri(activity.actor),
+    )?.object as Record<string, JsonValue> | null | undefined;
+    return this.#renderClientEntry({
+      seq,
+      receivedAt: row.received_at,
+      activity: {
+        ...activity,
+        object: { ...(last ?? object), to: object.to, cc: object.cc },
+      } as unknown as JsonValue,
+      relayedBy: null,
+      source,
+    });
   }
 
   /** The address under which we follow an account that perhaps moved. */
@@ -6798,11 +7047,13 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
    * (source 1) first, then the inbox (source 0) — returning the row's
    * snowflake coordinates, its author IRI, and the embedded object JSON.
    * `null` when we hold no copy. Pure SQL; the caller never fetches the IRI.
-   * `inboxRow` is SQL for the inbox rows that count.
+   * `inboxRow` is SQL for the inbox rows that count, and with `author`, only those
+   * by that actor do.
    */
   #resolveLocalObject(
     iri: string,
     inboxRow = READABLE_ROW,
+    author?: string,
   ): {
     receivedAt: number;
     seq: number;
@@ -6834,7 +7085,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         receivedAt: outboxRow.published_at,
         seq: outboxRow.seq,
         source: 1,
-        authorIri: this.#config!.iris.id,
+        authorIri: this.#iris().id,
         // The id is that of the first row, and the text that of the last edit.
         object: this.#lastOwnVersion(iri) ?? parseObject(outboxRow.json),
       };
@@ -6852,8 +7103,10 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
            WHERE json_extract(json, '$.object.id') = ?
              AND COALESCE(type, json_extract(json, '$.type')) IN ('Create', 'Update')
              AND ${inboxRow}
+             ${author === undefined ? "" : `AND ${INBOX_ACTOR} = ?`}
            ORDER BY seq DESC LIMIT 5`,
         iri,
+        ...(author === undefined ? [] : [author]),
       )
       .toArray();
     for (const inboxRow of inboxRows) {
@@ -6863,13 +7116,13 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       } catch {
         continue;
       }
-      const author = actorIri(activity.actor);
-      if (!author || !sameOrigin(author, iri)) continue;
+      const authorIri = actorIri(activity.actor);
+      if (!authorIri || !sameOrigin(authorIri, iri)) continue;
       return {
         receivedAt: inboxRow.received_at,
         seq: inboxRow.seq,
         source: 0,
-        authorIri: author,
+        authorIri,
         object: activity.object ?? null,
       };
     }
@@ -9348,6 +9601,16 @@ function clientStatusFilter(
     return attachments.some((item) =>
       ["Document", "Image", "Video", "Audio"].includes(objectType(item) ?? ""),
     );
+  };
+}
+
+/** The page that `__client/conversations` and `__client/direct` are asked for. */
+function directQuery(params: URLSearchParams): DirectQuery {
+  return {
+    limit: Number(params.get("limit")) || 20,
+    before: params.get("before"),
+    after: params.get("after"),
+    nextAfter: params.get("next_after"),
   };
 }
 
