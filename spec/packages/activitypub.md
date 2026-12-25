@@ -907,6 +907,33 @@ sent, and when.
   can start with no request. It is deleted, and the queue emptied, when the config
   has no `webPush` any more.
 
+## Public and hashtag timelines
+
+The public and hashtag timelines of the Mastodon client API, and the hashtags that
+the owner follows. All of it is SQL in the DO, with no fetch.
+
+- **`post_tag`** has a row for each hashtag of a stored `Create` or `Update`:
+  `source` (0 `inbox`, 1 `outbox`), the `seq` there, the `tag` and the time. It is
+  written with the post, and deleted with an `inbox` row. The first start after the
+  upgrade fills it once from the stored posts.
+- `tag` is the `hashtagKey` of the name: no `#`, lower case, and `Malmø` is `malmo`.
+  These are the rules of Mastodon's `HashtagNormalizer`. At most 100 hashtags of one post are kept.
+- **The index does not say who may see a post.** It has private posts too.
+  `__client/timeline?public=1` MUST pass each row through `#publicPost`. That
+  refuses a post that does not name the Public collection in `to`, a post whose
+  activity and object do not agree that it is public, a version that an edit
+  replaced, a deleted post of the owner, and a copy that claims an id of another
+  origin. A relayed post, or a relayed edit, waits until its origin confirmed it, and
+  the confirmed version shows until then. When `verifyRelayedObjects` is `off`,
+  nothing confirms it, so it shows at once. An edit by the owner
+  that leaves out the readers has those of the version before it.
+- `tag`, `all` and `none` select by hashtag. `source=1` gives only the owner's posts,
+  and `source=0` only those of others. Blocked and muted accounts are left out.
+- **`followed_tag`** has the hashtags that the owner follows. `__client/hashtag`
+  reads or changes one, with its use in the last 7 days, and
+  `__client/followed_tags` lists them. Nothing is sent to anyone, and the home
+  timeline does not change.
+
 ## Multi-platform interop (design)
 
 v1 interop targets Mastodon. The approved design for interoperating with

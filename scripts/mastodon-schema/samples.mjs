@@ -161,6 +161,15 @@ const relationship = (actor) => ({
   mutingNotifications: false,
 });
 
+const hashtag = (name, following) => ({
+  name,
+  following,
+  history: [
+    { day: AT / 1000, uses: 3, accounts: 2 },
+    { day: AT / 1000 - 86_400, uses: 0, accounts: 0 },
+  ],
+});
+
 const page = (entries) => async () => ({ entries });
 
 /** @type {import("../../packages/mastodon-api/src/backend.js").MastodonBackend} */
@@ -181,6 +190,10 @@ const backend = {
   timeline: page(timeline),
   ownStatuses: page([ownerPost]),
   accountStatuses: page([timeline[1]]),
+  publicTimeline: page([ownerPost, timeline[1]]),
+  hashtag: async (name) => hashtag(name, true),
+  setHashtagFollowing: async (name, following) => hashtag(name, following),
+  followedHashtags: page([hashtag("web", true)]),
   notifications: page(notifications),
   notification: async (id) =>
     notifications.find((item) => item.id === id) ?? null,
@@ -456,6 +469,15 @@ export const SAMPLES = [
     "/api/v1/accounts/1/featured_tags",
   ),
   get("GET /api/v1/timelines/home"),
+  get("GET /api/v1/timelines/public"),
+  get("GET /api/v1/timelines/tag/{hashtag}", "/api/v1/timelines/tag/web"),
+  get("GET /api/v1/tags/{name}", "/api/v1/tags/web"),
+  ...["follow", "unfollow"].map((action) => ({
+    call: `POST /api/v1/tags/{name}/${action}`,
+    path: `/api/v1/tags/web/${action}`,
+    init: { method: "POST" },
+  })),
+  get("GET /api/v1/followed_tags"),
   get("GET /api/v1/notifications"),
   get("GET /api/v2/notifications"),
   ...["201", "202", "203", "102"].map((id) =>

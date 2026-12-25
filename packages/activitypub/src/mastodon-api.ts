@@ -22,12 +22,14 @@ import {
   type BackendContext,
   type BackendEntry,
   type BackendCursorPage,
+  type BackendHashtag,
   type BackendHiddenAccount,
   type BackendInteraction,
   type BackendListedAccount,
   type BackendPage,
   type BackendPageQuery,
   type BackendProfileUpdate,
+  type BackendPublicFilter,
   type BackendPublishInput,
   type BackendRefusal,
   type BackendRelationship,
@@ -247,6 +249,21 @@ function filterParams(
   };
 }
 
+/** The filters of a public or hashtag timeline, as query params for the DO. */
+function publicParams({
+  origin,
+  onlyMedia,
+  excludeReplies,
+  hashtags: tags,
+}: BackendPublicFilter): Record<string, string | readonly string[]> {
+  return {
+    public: "1",
+    ...(origin ? { source: origin === "local" ? "1" : "0" } : {}),
+    ...filterParams({ onlyMedia, excludeReplies }),
+    ...(tags ? { tag: tags.any, all: tags.all, none: tags.none } : {}),
+  };
+}
+
 /** The post that a reply answers. */
 export interface ReplyTarget {
   readonly object: string;
@@ -348,14 +365,14 @@ export function buildMastodonBackend(options: {
   async function listEntries(
     kind: "timeline" | "notifications",
     query: BackendPageQuery,
-    extraParams?: Readonly<Record<string, string>>,
+    extraParams?: Readonly<Record<string, string | readonly string[]>>,
   ): Promise<BackendPage<BackendEntry>> {
     const url = new URL(`${config.iris.id}/__client/${kind}`);
     for (const [key, value] of cursorParams(query)) {
       url.searchParams.set(key, value);
     }
     for (const [key, value] of Object.entries(extraParams ?? {})) {
-      url.searchParams.set(key, value);
+      for (const each of [value].flat()) url.searchParams.append(key, each);
     }
     const response = await stub().fetch(
       new Request(url.toString(), { headers: internalHeaders() }),
@@ -544,6 +561,28 @@ export function buildMastodonBackend(options: {
       ...(last === null ? {} : { lastCursor: String(last) }),
     };
   }
+
+  /** Read a hashtag, or first follow it or end that. */
+  const hashtag = async (
+    name: string,
+    following?: boolean,
+  ): Promise<BackendHashtag> => {
+    const url = new URL(`${config.iris.id}/__client/hashtag`);
+    url.searchParams.set("name", name);
+    if (following === false) url.searchParams.set("undo", "1");
+    const response = await stub().fetch(
+      new Request(
+        url.toString(),
+        following === undefined
+          ? { headers: internalHeaders() }
+          : { method: "POST", headers: publishHeaders() },
+      ),
+    );
+    if (!response.ok) {
+      throw new Error(`__client/hashtag failed (${response.status})`);
+    }
+    return (await response.json()) as BackendHashtag;
+  };
 
   /**
    * Keep an actor document that the front door read from its own server; one that
@@ -837,6 +876,12 @@ export function buildMastodonBackend(options: {
     // One remote actor's held posts (`author=` skips the outbox scan).
     accountStatuses: (author, query, filter) =>
       listEntries("timeline", query, { author, ...filterParams(filter) }),
+    publicTimeline: (query, filter = {}) =>
+      listEntries("timeline", query, publicParams(filter)),
+    hashtag: (name) => hashtag(name),
+    setHashtagFollowing: (name, following) => hashtag(name, following),
+    followedHashtags: (query) =>
+      cursorPage("followed_tags", "", query, (item: BackendHashtag) => item),
     notifications: ({ types, ...query }) =>
       listEntries("notifications", query, types && { types: types.join(",") }),
     notification: (id) => readEntry("notification", id),

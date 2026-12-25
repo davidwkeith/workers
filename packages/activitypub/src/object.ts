@@ -58,6 +58,7 @@ import {
   wordFilter,
 } from "./client-search.js";
 import { participationTarget } from "./events.js";
+import { hashtagKey, postHashtags } from "./hashtag.js";
 import {
   buildAnnounceActivity,
   buildPostActivity,
@@ -314,6 +315,23 @@ const MAX_SEARCH_CANDIDATES = 500;
 /** Most posts above and below one post in its thread (Mastodon: 40 and 60). */
 const MAX_CONTEXT_ANCESTORS = 40;
 const MAX_CONTEXT_DESCENDANTS = 60;
+/**
+ * SQL for the {@link READABLE_ROW}s that are not in doubt: a row that a group
+ * relayed is, until its origin confirmed it.
+ */
+const CONFIRMED_ROW = `removed_at IS NULL
+  AND (verify_state IS NULL OR verify_state = 'verified')`;
+/** The object types that are posts. */
+const POST_SHAPES: readonly (string | undefined)[] = [
+  "Note",
+  "Article",
+  "Page",
+  "Video",
+];
+/** The days in the usage of a hashtag, and the most posts that one count reads. */
+const HASHTAG_HISTORY_DAYS = 7;
+const MAX_COUNTED_POSTS = 500;
+const DAY_MS = 24 * 60 * 60 * 1000;
 /** Most profile fields shown for a remote actor. */
 const MAX_PROFILE_FIELDS = 16;
 /**
@@ -832,6 +850,25 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       `CREATE INDEX IF NOT EXISTS idx_inbox_object_id
          ON inbox (json_extract(json, '$.object.id'))`,
     );
+    // The hashtags of each `Create` and `Update` in `inbox` (source 0) and
+    // `outbox` (source 1), by their `hashtagKey`. `at` is the time of the row.
+    // This says nothing about who may see the post: `#publicPost` does.
+    this.#sql.exec(
+      `CREATE TABLE IF NOT EXISTS post_tag (
+         source INTEGER NOT NULL, seq INTEGER NOT NULL, tag TEXT NOT NULL,
+         at INTEGER NOT NULL, PRIMARY KEY (source, seq, tag)) WITHOUT ROWID`,
+    );
+    this.#sql.exec(
+      `CREATE INDEX IF NOT EXISTS idx_post_tag_tag ON post_tag (tag, source, at)`,
+    );
+    this.#indexStoredHashtags();
+    // The hashtags that the owner follows in an app, by their `hashtagKey`, with
+    // the name as the owner gave it. Known to nobody else.
+    this.#sql.exec(
+      `CREATE TABLE IF NOT EXISTS followed_tag (
+         seq INTEGER PRIMARY KEY AUTOINCREMENT, tag TEXT NOT NULL UNIQUE,
+         name TEXT NOT NULL)`,
+    );
     // The owner's replies to one post (`statuses/:id/context`); the inbox side
     // uses `idx_inbox_target_seq`.
     this.#sql.exec(
@@ -1180,6 +1217,18 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         return text(404, "not found");
       }
       return this.#clientInteracted(request);
+    }
+    if (path === `${pathOf(iris.id)}/__client/hashtag`) {
+      if (request.headers.get(INTERNAL_HEADERS.internal) !== "1") {
+        return text(404, "not found");
+      }
+      return this.#clientHashtag(request);
+    }
+    if (path === `${pathOf(iris.id)}/__client/followed_tags`) {
+      if (request.headers.get(INTERNAL_HEADERS.internal) !== "1") {
+        return text(404, "not found");
+      }
+      return this.#clientFollowedTags(request);
     }
     if (path === `${pathOf(iris.id)}/__client/handles`) {
       if (request.headers.get(INTERNAL_HEADERS.internal) !== "1") {
@@ -1800,6 +1849,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         deleter,
       )
       .toArray();
+    for (const { seq } of dropped) this.#forgetHashtags(Number(seq));
     if (dropped.length > 0 && sameOrigin(gone, deleter)) {
       this.#forgetInteractions(gone);
     }
@@ -2096,6 +2146,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     // with NULL columns exactly as before.
     const { objectType, audience } = classifyActivity(activity);
     const type = typeof activity.type === "string" ? activity.type : null;
+    const receivedAt = Date.now();
     const [stored] = this.#sql
       .exec<{ seq: number }>(
         `INSERT OR IGNORE INTO inbox
@@ -2103,7 +2154,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING seq`,
         id,
         JSON.stringify(activity),
-        Date.now(),
+        receivedAt,
         objectType ?? null,
         audience ?? relay?.audienceFallback ?? null,
         relay?.relayedBy ?? null,
@@ -2112,7 +2163,10 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         interactionTarget(activity) ?? null,
       )
       .toArray();
-    if (stored) this.#queuePush(stored.seq, activity);
+    if (stored) {
+      this.#indexHashtags(0, stored.seq, receivedAt, activity);
+      this.#queuePush(stored.seq, activity);
+    }
     const actor = actorIri(activity.actor);
     if (actor && isSafeTarget(actor)) this.#queueActorProfile(actor);
     if (relay?.relayedBy && isSafeTarget(relay.relayedBy)) {
@@ -2353,13 +2407,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     const restricted =
       isPrivate ||
       (blind.length > 0 && !isPubliclyAddressed(activity, config.iris));
-    this.#sql.exec(
-      `INSERT OR IGNORE INTO outbox (id, json, published_at, restricted) VALUES (?, ?, ?, ?)`,
-      id,
-      JSON.stringify(activity),
-      Date.parse(activity.published as string),
-      restricted ? 1 : 0,
-    );
+    this.#insertOwnActivity(id, activity, restricted);
 
     // Quiet-insert mode (#451, backfill): write the historical activity to
     // the outbox and stop — no follower fan-out, no relationship routing (a
@@ -3349,13 +3397,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     });
     // Only a post for the public is served to anyone who asks (`restricted`):
     // one for followers or for a few accounts reaches them by delivery alone.
-    this.#sql.exec(
-      `INSERT OR IGNORE INTO outbox (id, json, published_at, restricted) VALUES (?, ?, ?, ?)`,
-      activityId,
-      JSON.stringify(activity),
-      Date.parse(published),
-      isForEveryone(activity) ? 0 : 1,
-    );
+    this.#insertOwnActivity(activityId, activity, !isForEveryone(activity));
 
     // Quiet-insert mode (#451, backfill): store the row and stop — no
     // follower fan-out, no community delivery, no alarm. `#clientPublish`
@@ -3365,6 +3407,26 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       await this.#armAlarm();
     }
     return { activityId, activity };
+  }
+
+  /** Store what the owner published, once, and index the hashtags of a post. */
+  #insertOwnActivity(
+    id: string,
+    activity: Record<string, JsonValue>,
+    restricted: boolean,
+  ): void {
+    const publishedAt = Date.parse(activity.published as string);
+    const [stored] = this.#sql
+      .exec<{ seq: number }>(
+        `INSERT OR IGNORE INTO outbox (id, json, published_at, restricted)
+           VALUES (?, ?, ?, ?) RETURNING seq`,
+        id,
+        JSON.stringify(activity),
+        publishedAt,
+        restricted ? 1 : 0,
+      )
+      .toArray();
+    if (stored) this.#indexHashtags(1, stored.seq, publishedAt, activity);
   }
 
   /** Whether this is an `Update` or `Delete` of a post that anyone can read. */
@@ -4039,6 +4101,203 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       )
       .toArray();
     return upward === null ? rows : rows.reverse();
+  }
+
+  /** Keep the hashtags of a post that was just stored in `post_tag`. */
+  #indexHashtags(
+    source: 0 | 1,
+    seq: number,
+    at: number,
+    { type, object }: Readonly<Record<string, JsonValue>> | ActivityObject,
+  ): void {
+    if (type !== "Create" && type !== "Update") return;
+    for (const tag of postHashtags(object)) {
+      this.#sql.exec(
+        `INSERT OR IGNORE INTO post_tag (source, seq, tag, at)
+           VALUES (?, ?, ?, ?)`,
+        source,
+        seq,
+        tag,
+        at,
+      );
+    }
+  }
+
+  /** The inbox row is deleted, so its hashtags go too. */
+  #forgetHashtags(seq: number): void {
+    this.#sql.exec(`DELETE FROM post_tag WHERE source = 0 AND seq = ?`, seq);
+  }
+
+  /** Fill `post_tag` from the posts that an older version stored. Once. */
+  #indexStoredHashtags(): void {
+    if (this.#kvGet("hashtagsIndexed") !== null) return;
+    for (const [source, table, timestamp] of [
+      [0, "inbox", "received_at"],
+      [1, "outbox", "published_at"],
+    ] as const) {
+      // In parts, so that a large inbox is not in memory at once.
+      let rows: { seq: number; at: number; json: string }[] = [];
+      do {
+        rows = this.#sql
+          .exec<{ seq: number; at: number; json: string }>(
+            `SELECT seq, ${timestamp} AS at, json FROM ${table}
+               WHERE seq > ? AND json_extract(json, '$.object.tag') IS NOT NULL
+               ORDER BY seq LIMIT 200`,
+            rows.at(-1)?.seq ?? 0,
+          )
+          .toArray();
+        for (const { seq, at, json } of rows) {
+          const activity = JSON.parse(json) as ActivityObject;
+          this.#indexHashtags(source, seq, at, activity);
+        }
+      } while (rows.length > 0);
+    }
+    this.#kvPut("hashtagsIndexed", "1");
+  }
+
+  /**
+   * `__client/hashtag?name=…` — whether the owner follows a hashtag, and how
+   * much it is used in the posts held here. A `POST` follows it first, or ends
+   * that with `undo=1`. Nothing is sent to anyone.
+   */
+  #clientHashtag(request: Request): Response {
+    const { searchParams } = new URL(request.url);
+    const name = searchParams.get("name") ?? "";
+    const tag = hashtagKey(name);
+    if (!tag) return json(404, { error: "not found" } as JsonValue);
+    if (request.method === "POST") {
+      if (request.headers.get(INTERNAL_HEADERS.publish) !== "1") {
+        return text(403, "Publishing is not enabled");
+      }
+      if (searchParams.get("undo") === "1") {
+        this.#sql.exec(`DELETE FROM followed_tag WHERE tag = ?`, tag);
+      } else {
+        this.#sql.exec(
+          `INSERT OR IGNORE INTO followed_tag (tag, name) VALUES (?, ?)`,
+          tag,
+          name,
+        );
+      }
+    }
+    const [followed] = this.#sql
+      .exec<{ name: string }>(
+        `SELECT name FROM followed_tag WHERE tag = ?`,
+        tag,
+      )
+      .toArray();
+    return json(200, {
+      name: followed?.name ?? name,
+      following: followed !== undefined,
+      history: this.#hashtagHistory(tag),
+    });
+  }
+
+  /**
+   * `__client/followed_tags?limit=…` — the hashtags that the owner follows, the
+   * latest first, with the cursors of `__client/interacted`.
+   */
+  #clientFollowedTags(request: Request): Response {
+    const rows = this.#cursorPage<{ tag: string; name: string }>(
+      "followed_tag",
+      new URL(request.url).searchParams,
+    );
+    return json(200, {
+      items: rows.map(({ tag, name }) => ({
+        name,
+        following: true,
+        history: this.#hashtagHistory(tag),
+      })),
+      first: rows[0]?.seq ?? null,
+      last: rows.at(-1)?.seq ?? null,
+    });
+  }
+
+  /**
+   * How many posts in the hashtag's timeline each of the last days (UTC) has,
+   * and from how many accounts, today first.
+   */
+  #hashtagHistory(
+    tag: string,
+  ): { day: number; uses: number; accounts: number }[] {
+    const today = Math.floor(Date.now() / DAY_MS);
+    const days = Array.from({ length: HASHTAG_HISTORY_DAYS }, () => ({
+      uses: 0,
+      accounts: new Set<string | undefined>(),
+    }));
+    const since = (today - HASHTAG_HISTORY_DAYS + 1) * DAY_MS;
+    const rows = this.#sql
+      .exec<ClientRow>(
+        `SELECT * FROM (
+           SELECT 0 AS source, seq, json, received_at, relayed_by FROM inbox
+             WHERE seq IN (SELECT seq FROM post_tag
+                             WHERE tag = ?1 AND source = 0 AND at >= ?2)
+               AND ${this.#trustedRow()}
+           UNION ALL
+           SELECT 1 AS source, seq, json, published_at AS received_at,
+                  NULL AS relayed_by FROM outbox
+             WHERE seq IN (SELECT seq FROM post_tag
+                             WHERE tag = ?1 AND source = 1 AND at >= ?2))
+           ORDER BY received_at DESC LIMIT ?3`,
+        tag,
+        since,
+        MAX_COUNTED_POSTS,
+      )
+      .toArray();
+    for (const row of rows) {
+      const activity = JSON.parse(row.json) as ActivityObject;
+      const author = actorIri(activity.actor);
+      const day = days[today - Math.floor(row.received_at / DAY_MS)];
+      if (
+        !day ||
+        this.#isHidden(author ?? null) ||
+        this.#isHidden(row.relayed_by) ||
+        !this.#publicPost(row, activity)
+      ) {
+        continue;
+      }
+      day.uses += 1;
+      day.accounts.add(author);
+    }
+    return days.map(({ uses, accounts }, ago) => ({
+      day: (today - ago) * (DAY_MS / 1000),
+      uses,
+      accounts: accounts.size,
+    }));
+  }
+
+  /**
+   * The activity of a stored row, when the row has a public post as its author
+   * published it last, and `null` for all others: an unlisted, followers-only or
+   * direct post, a version that an edit replaced, a deleted post of the owner,
+   * and a copy that claims another server's id. Only what passes here may show
+   * in a public or hashtag timeline.
+   */
+  #publicPost(
+    { source, seq }: { readonly source: 0 | 1; readonly seq: number },
+    activity: ActivityObject,
+  ): ActivityObject | null {
+    if (activity.type !== "Create" && activity.type !== "Update") return null;
+    const id = objectId(activity.object);
+    if (!id || !POST_SHAPES.includes(objectType(activity.object))) return null;
+    if (source === 1) {
+      if (!this.#isOwnLastVersion(id, seq)) return null;
+      // With the addressing that an edit left out.
+      const object = this.#lastOwnVersion(id);
+      const post = { ...activity, object } as Record<string, JsonValue>;
+      return isListedPublicly(post) ? post : null;
+    }
+    if (!isListedPublicly(activity as Record<string, JsonValue>)) return null;
+    // An edit that a group relayed must not hide the post while it is in doubt.
+    const held = this.#resolveLocalObject(id, this.#trustedRow());
+    return held?.source === 0 && held.seq === seq ? activity : null;
+  }
+
+  /**
+   * SQL for the inbox rows that a public list can show. When the owner turned the
+   * check of relayed posts off, they stay `pending`, and the owner trusts them.
+   */
+  #trustedRow(): string {
+    return this.#verifyMode() === "off" ? READABLE_ROW : CONFIRMED_ROW;
   }
 
   /** The owner's mute of an account, or `undefined` when there is none now. */
@@ -5061,6 +5320,12 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         this.#clientResolved(activity as unknown as JsonValue).replyTo
           ?.authorIri ?? null,
     );
+    // `public=1` is a public or hashtag timeline: only what `#publicPost` lets
+    // through, from any account, and no boosts.
+    const isPublicList =
+      kind === "timeline" && url.searchParams.get("public") === "1";
+    // `source=0` leaves the owner's own posts out.
+    const inboxOnly = url.searchParams.get("source") === "0";
 
     const oldestFirst = minReceivedAt !== null;
     /**
@@ -5171,8 +5436,11 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       inboxBatches < MAX_SCAN_BATCHES
     ) {
       inboxBatches++;
-      let batchWhere = where;
-      const batchParams = [...params];
+      const listed = isPublicList
+        ? publicListRows(url.searchParams, 0, this.#trustedRow())
+        : { sql: "", params: [] };
+      let batchWhere = where + listed.sql;
+      const batchParams = [...params, ...listed.params];
       if (cursorReceivedAt !== null && !isFirstBatch) {
         // Subsequent internal batches page from the last row seen so far.
         batchWhere +=
@@ -5220,6 +5488,10 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
               (activity.type === "Announce" &&
                 !!this.#clientResolved(activity as unknown as JsonValue)
                   .boost));
+        } else if (isPublicList) {
+          wanted =
+            passesFilter(activity) &&
+            this.#publicPost({ source: 0, seq: row.seq }, activity) !== null;
         } else {
           wanted =
             classification === "timeline" ||
@@ -5231,8 +5503,11 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
             seq: row.seq,
             receivedAt: row.received_at,
             activity: activity as unknown as JsonValue,
+            // In a public list, a relayed post is its author's own post.
             relayedBy:
-              author && row.relayed_by !== author ? null : row.relayed_by,
+              isPublicList || (author && row.relayed_by !== author)
+                ? null
+                : row.relayed_by,
           });
           if (matches.length >= limit) break;
         }
@@ -5246,7 +5521,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     // 1 in their snowflake so they never collide with inbox rows, even when a
     // publish and a delivery share the same millisecond.
     let combinedNewestFirst = false;
-    if (kind === "timeline" && !author) {
+    if (kind === "timeline" && !author && !inboxOnly) {
       const initialOutbox = boundedWhere("published_at", 1, "1 = 1");
       const outboxMatches: typeof matches = [];
       let outboxCursorReceivedAt =
@@ -5271,8 +5546,14 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         outboxBatches < MAX_SCAN_BATCHES
       ) {
         outboxBatches++;
-        let outboxWhere = initialOutbox.where;
-        const outboxParams = [...initialOutbox.params];
+        const listed = isPublicList
+          ? publicListRows(url.searchParams, 1)
+          : { sql: "", params: [] };
+        let outboxWhere = initialOutbox.where + listed.sql;
+        const outboxParams: (string | number)[] = [
+          ...initialOutbox.params,
+          ...listed.params,
+        ];
         if (outboxCursorReceivedAt !== null && !isFirstOutboxBatch) {
           outboxWhere +=
             outboxCursorSeq !== null
@@ -5298,7 +5579,11 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         isFirstOutboxBatch = false;
         if (rows.length === 0) break;
         for (const row of rows) {
-          const activity = JSON.parse(row.json) as ActivityObject;
+          const stored = JSON.parse(row.json) as ActivityObject;
+          const activity = isPublicList
+            ? this.#publicPost({ source: 1, seq: row.seq }, stored)
+            : stored;
+          if (!activity) continue;
           const type = activity.type;
           const shape = objectType(activity.object);
           const isPost =
@@ -5462,8 +5747,12 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
    * (source 1) first, then the inbox (source 0) — returning the row's
    * snowflake coordinates, its author IRI, and the embedded object JSON.
    * `null` when we hold no copy. Pure SQL; the caller never fetches the IRI.
+   * `inboxRow` is SQL for the inbox rows that count.
    */
-  #resolveLocalObject(iri: string): {
+  #resolveLocalObject(
+    iri: string,
+    inboxRow = READABLE_ROW,
+  ): {
     receivedAt: number;
     seq: number;
     source: 0 | 1;
@@ -5511,7 +5800,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         `SELECT seq, received_at, json FROM inbox
            WHERE json_extract(json, '$.object.id') = ?
              AND COALESCE(type, json_extract(json, '$.type')) IN ('Create', 'Update')
-             AND removed_at IS NULL AND verify_state IS NOT 'failed'
+             AND ${inboxRow}
            ORDER BY seq DESC LIMIT 5`,
         iri,
       )
@@ -7230,6 +7519,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
   /** A refuted relayed activity: remove it and count the failure. */
   #dropRelayedRow(seq: number, activityId: string): void {
     this.#sql.exec(`DELETE FROM inbox WHERE id = ?`, activityId);
+    this.#forgetHashtags(seq);
     this.#sql.exec(`DELETE FROM verify_queue WHERE seq = ?`, seq);
     const failed = Number(this.#kvGet("verifyFailed") ?? "0");
     this.#kvPut("verifyFailed", String(failed + 1));
@@ -8117,6 +8407,49 @@ function isForNamedReaders(activity: Record<string, JsonValue>): boolean {
     addressees(activity).size > 0 &&
     !isForEveryone(activity)
   );
+}
+
+/**
+ * Whether a post is `public` and not `unlisted`: it names the Public collection
+ * in `to`, and no level of its addressing leaves it out.
+ */
+function isListedPublicly(activity: Record<string, JsonValue>): boolean {
+  return (
+    isOpenlyAddressed(activity) &&
+    addressingSources(activity).some(({ to }) =>
+      audienceValues(to).includes(PUBLIC_AUDIENCE),
+    )
+  );
+}
+
+/**
+ * SQL to add to the `WHERE` of `inbox` (source 0) or `outbox` (source 1), for
+ * the rows that can be in a public or hashtag timeline, so that the others do
+ * not use up the scan. `#publicPost` decides. `tag` are hashtags of which a post
+ * has one, `all` those that it has too, and `none` those that it does not have.
+ * `trustedRow` is `#trustedRow`, for `inbox`.
+ */
+function publicListRows(
+  query: URLSearchParams,
+  source: 0 | 1,
+  trustedRow = "",
+): { sql: string; params: string[] } {
+  const keys = (name: string) => query.getAll(name).map(hashtagKey);
+  const tagged = (tags: readonly string[]) =>
+    `seq IN (SELECT seq FROM post_tag WHERE source = ${source}
+       AND tag IN (${tags.map(() => "?").join(", ")}))`;
+  const [any, all, none] = [keys("tag"), keys("all"), keys("none")];
+  return {
+    sql: [
+      "",
+      `json_extract(json, '$.type') IN ('Create', 'Update')`,
+      ...(trustedRow ? [trustedRow] : []),
+      ...(any.length > 0 ? [tagged(any)] : []),
+      ...all.map((tag) => tagged([tag])),
+      ...(none.length > 0 ? [`NOT ${tagged(none)}`] : []),
+    ].join(" AND "),
+    params: [...any, ...all, ...none],
+  };
 }
 
 /**

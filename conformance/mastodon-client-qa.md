@@ -278,6 +278,19 @@ Tusky:
 - [ ] Clear all notifications. They do not come back after a restart of the app,
       and the replies are still in the threads.
 
+## Hashtags (not run yet)
+
+In Ice Cubes, and then in Tusky:
+
+- [ ] Tap a hashtag in a post by another account: its posts open, also the owner's.
+      The page has fewer posts than on a large server. **Expected, not a bug**: it
+      has only what this server holds.
+- [ ] Ice Cubes shows the number of posts and participants above the list.
+- [ ] Send a followers-only post with the hashtag: it is not on the page.
+- [ ] Follow the hashtag. It stays followed after a restart of the app, and it is in
+      the list of followed hashtags. The home timeline does not change.
+- [ ] Open the local and the federated timeline.
+
 ## Quirks surfaced (2026-12-24 Ice Cubes on iPhone, dwk.io)
 
 Not a full run of this procedure: the owner used the app on a live site. Sign-in

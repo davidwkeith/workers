@@ -134,8 +134,8 @@ async function search(
 }
 
 /**
- * `GET /api/v2/search`. `hashtags` is always empty, because tags are not
- * indexed; a `#tag` query finds the held posts that contain it.
+ * `GET /api/v2/search`. `hashtags` is always empty: this does not look for
+ * hashtags. A `#tag` query finds the held posts that contain it.
  */
 export async function handleSearch(ctx: RouteContext): Promise<Response> {
   const type = ctx.url.searchParams.get("type");
