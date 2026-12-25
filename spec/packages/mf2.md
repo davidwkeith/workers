@@ -50,6 +50,11 @@ global.
 - **Omitted end tags:** `HTMLRewriter` does not add them, so the extractor closes
   `p`, `li`, `dt`, `dd`, `td`, `th` and `tr` where
   [HTML allows it](https://html.spec.whatwg.org/multipage/syntax.html#optional-tags).
+- **Limits:** the pages come from strangers, so the work for one is bounded. A
+  captured text or HTML has 64 KB, all of them together 8 M characters, a URL
+  8 KB, an entry 100 photos and 100 categories. 32 properties and 512 elements can
+  be open at a time. The extractor reads nothing after the point where a page goes
+  past a limit of the document, and gives what it has.
 - `e-content` is captured **both** as plain text and as its inner HTML
   (reconstructed from the stream, entities preserved as written, capped so an
   attacker-sized page cannot balloon memory). The HTML is **unsanitized** —

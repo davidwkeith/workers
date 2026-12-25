@@ -21,7 +21,7 @@
 import { decodeEntities } from "./entities.js";
 import { fnv1aBase36 } from "./jf2.js";
 import type { Jf2Author, Jf2Content, Jf2Entry } from "./jf2.js";
-import { atElementEnd, VOID_ELEMENTS } from "./void-elements.js";
+import { atElementEnd, scan, VOID_ELEMENTS } from "./elements.js";
 
 interface MutableCard {
   name?: string;
@@ -80,6 +80,40 @@ interface PropFrame extends Prop {
  * nested properties, must not balloon memory — consumers truncate far below this anyway.
  */
 const MAX_CAPTURED = 65536;
+
+/** The same for all properties of a document together, in characters. */
+const MAX_CAPTURED_TOTAL = 8 * 1024 * 1024;
+
+/** The longest URL or date that a property can have. */
+const MAX_ATTRIBUTE_VALUE = 8192;
+
+/** How many photos, and how many categories, an entry can have. */
+const MAX_VALUES = 100;
+
+/** How many properties can be open at one point of the document. */
+const MAX_OPEN_PROPERTIES = 32;
+
+/**
+ * How deep the elements that matter can nest. The extractor looks through all
+ * open ones at each tag. It stops reading where a document goes past this.
+ */
+const MAX_OPEN_ELEMENTS = 512;
+
+/** The properties that the extractor reads. */
+const PROPERTY_NAMES: ReadonlySet<string> = new Set([
+  "author",
+  "bookmark-of",
+  "category",
+  "content",
+  "in-reply-to",
+  "like-of",
+  "name",
+  "photo",
+  "published",
+  "repost-of",
+  "summary",
+  "url",
+]);
 
 /** Elements whose text is not part of a property's plain text. */
 const TEXTLESS_ELEMENTS: ReadonlySet<string> = new Set([
@@ -271,6 +305,21 @@ export async function parseHEntries(
   const openElements: OpenElement[] = [];
   /** How many lists and tables are open. */
   let depth = 0;
+  /** Set where the document is past a limit: nothing after it is read. */
+  let stopped = false;
+  let captured = 0;
+
+  /** Add `value` to what `frame` captures, up to the limits. */
+  const capture = (
+    frame: PropFrame,
+    kind: "buf" | "html",
+    value: string,
+  ): void => {
+    const part = value.slice(0, MAX_CAPTURED - frame[kind].length);
+    frame[kind] += part;
+    captured += part.length;
+    if (captured > MAX_CAPTURED_TOTAL) stopped = true;
+  };
 
   /** Close the open element at `index`, and all that are inside it. */
   const closeFrom = (index: number): void => {
@@ -294,6 +343,11 @@ export async function parseHEntries(
 
   const rewriter = new HTMLRewriter().on("*", {
     element(el) {
+      if (stopped) return;
+      if (openElements.length >= MAX_OPEN_ELEMENTS) {
+        stopped = true;
+        return;
+      }
       const classList = classes(el.getAttribute("class"));
       const tagName = el.tagName;
       const isVoid = VOID_ELEMENTS.has(tagName);
@@ -306,19 +360,18 @@ export async function parseHEntries(
       // Capture this element's markup into any `e-*` property currently being
       // collected. The element that *opens* a frame is not part of its own
       // inner HTML, so this runs before any frame is pushed below.
-      const capturing = propStack.filter(
-        (frame) => frame.format === "e" && frame.html.length < MAX_CAPTURED,
-      );
-      if (capturing.length > 0) {
+      const markup = propStack.filter(hasMarkup);
+      if (markup.length > 0) {
         const start = serializeStartTag(el, tagName);
-        for (const frame of capturing) frame.html += start;
-        if (!isVoid) {
+        // A tag goes in whole or not at all.
+        const capturing = markup.filter(
+          (frame) => frame.html.length + start.length <= MAX_CAPTURED,
+        );
+        for (const frame of capturing) capture(frame, "html", start);
+        if (!isVoid && capturing.length > 0) {
           endActions.push(() => {
-            for (const frame of capturing) {
-              if (frame.html.length < MAX_CAPTURED) {
-                frame.html += `</${tagName}>`;
-              }
-            }
+            // Always: what has a start tag gets its end tag.
+            for (const frame of capturing) frame.html += `</${tagName}>`;
           });
         }
       }
@@ -385,7 +438,13 @@ export async function parseHEntries(
         }
 
         if (parent === undefined) return;
-        for (const prop of props) openProperty(prop, parent.target);
+        const seen = new Set<string>();
+        for (const prop of props) {
+          const key = `${prop.format}-${prop.name}`;
+          if (!PROPERTY_NAMES.has(prop.name) || seen.has(key)) continue;
+          seen.add(key);
+          openProperty(prop, parent.target);
+        }
       };
 
       /**
@@ -431,7 +490,7 @@ export async function parseHEntries(
         }
 
         // Text-valued property: a void element has no text to capture.
-        if (isVoid) return;
+        if (isVoid || propStack.length >= MAX_OPEN_PROPERTIES) return;
 
         propStack.push({ ...prop, target, buf: "", html: "" });
         endActions.push(() => {
@@ -458,24 +517,25 @@ export async function parseHEntries(
       }
     },
     text(chunk) {
-      if (chunk.text === "") return;
+      if (stopped || chunk.text === "") return;
       // Text belongs to every open property: a `p-category` hashtag inside
       // `e-content` is part of both. Chunks arrive as written (entities are NOT
       // decoded), so they are appended to the HTML capture verbatim — already
       // valid HTML text.
       for (const open of propStack) {
-        if (textless === 0 && open.buf.length < MAX_CAPTURED) {
-          open.buf += chunk.text;
-        }
-        if (open.format === "e" && open.html.length < MAX_CAPTURED) {
-          open.html += chunk.text;
-        }
+        if (textless === 0) capture(open, "buf", chunk.text);
+        if (hasMarkup(open)) capture(open, "html", chunk.text);
       }
     },
   });
 
-  await rewriter.transform(new Response(html)).text();
+  await scan(rewriter, html);
   return entries;
+}
+
+/** Whether a property also takes its inner HTML: only the content uses that. */
+function hasMarkup({ format, name }: Prop): boolean {
+  return format === "e" && name === "content";
 }
 
 /**
@@ -511,6 +571,12 @@ function assignProperty(
   value: string,
 ): void {
   if (value === "") return;
+  if (
+    (prop.format === "u" || prop.format === "dt") &&
+    value.length > MAX_ATTRIBUTE_VALUE
+  ) {
+    return;
+  }
   // Card target (author).
   if (isCard(target)) {
     if (prop.name === "name" && target.name === undefined) target.name = value;
@@ -538,10 +604,10 @@ function assignProperty(
       target.published ??= value;
       break;
     case "photo":
-      target.photo.push(value);
+      if (target.photo.length < MAX_VALUES) target.photo.push(value);
       break;
     case "category":
-      target.category.push(value);
+      if (target.category.length < MAX_VALUES) target.category.push(value);
       break;
     case "in-reply-to":
       target.inReplyTo ??= value;

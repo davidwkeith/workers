@@ -219,6 +219,19 @@ describe("sanitizeHtml", () => {
     ).toBe("<p>a b</p>");
   });
 
+  it("limits the markup, not only the text", async () => {
+    const out = await sanitizeHtml("<b><i></i></b>".repeat(10_000) + "end", {
+      maxTextLength: 100,
+    });
+    expect(out.length).toBeLessThan(5000);
+    expect(out.endsWith("…</b>") || out.endsWith("…")).toBe(true);
+    expect(await sanitizeHtml("x" + "<b>".repeat(100_000))).toMatch(/^x<b>/);
+    const long = `https://x.example/${"a".repeat(3000)}`;
+    expect(
+      await sanitizeHtml(`<a href="${long}">x</a><img src="${long}">`),
+    ).toBe("x");
+  });
+
   it("returns '' when nothing survives", async () => {
     expect(await sanitizeHtml("")).toBe("");
     expect(await sanitizeHtml("<script>x()</script>")).toBe("");

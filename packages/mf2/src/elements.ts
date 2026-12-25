@@ -1,5 +1,5 @@
 /**
- * `@dwk/mf2` — HTML void elements, shared by the extractor and the sanitizer.
+ * `@dwk/mf2` — what the extractor and the sanitizer share for reading elements.
  *
  * Void elements have no end tag, so `HTMLRewriter#onEndTag` throws on them.
  * They also carry no text content — a `u-photo` / `dt-published` on one always
@@ -37,4 +37,19 @@ export function atElementEnd(el: Element, action: () => void): void {
     }
   }
   action();
+}
+
+/**
+ * Read `html` through `rewriter` for its handlers. A document that nests deeper
+ * than the runtime can hold ends there, as if it were cut off.
+ */
+export async function scan(
+  rewriter: HTMLRewriter,
+  html: string,
+): Promise<void> {
+  try {
+    await rewriter.transform(new Response(html)).text();
+  } catch (error) {
+    if (!/memory limit/i.test(String(error))) throw error;
+  }
 }

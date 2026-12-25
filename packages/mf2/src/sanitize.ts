@@ -24,7 +24,7 @@
  */
 
 import { decodeEntities } from "./entities.js";
-import { atElementEnd } from "./void-elements.js";
+import { atElementEnd, scan } from "./elements.js";
 
 /** The formatting tags {@link sanitizeHtml} lets through. */
 export const SANITIZE_ALLOWED_TAGS: ReadonlySet<string> = new Set([
@@ -87,6 +87,9 @@ const DROPPED_SUBTREES: ReadonlySet<string> = new Set([
 /** The `rel` value forced onto every link surviving {@link sanitizeHtml}. */
 export const SANITIZE_LINK_REL = "ugc nofollow";
 
+/** A longer link or image address is not kept. */
+const MAX_URL_LENGTH = 2048;
+
 /** Options for {@link sanitizeHtml}. */
 export interface SanitizeOptions {
   /**
@@ -98,7 +101,8 @@ export interface SanitizeOptions {
   /**
    * Maximum text characters (as written in the source, i.e. before entity
    * decoding) to emit before truncating with an ellipsis and closing any open
-   * tags. Unlimited when omitted.
+   * tags. The markup can take four times this and 4096 characters more, and is
+   * truncated the same way. Unlimited when omitted.
    */
   readonly maxTextLength?: number;
 }
@@ -127,6 +131,7 @@ function escapeText(value: string): string {
 function resolveHttpUrl(href: string | null, baseUrl?: string): string | null {
   if (href === null || href === "") return null;
   href = decodeEntities(href);
+  if (href.length > MAX_URL_LENGTH) return null;
   try {
     const url = baseUrl === undefined ? new URL(href) : new URL(href, baseUrl);
     return url.protocol === "http:" || url.protocol === "https:"
@@ -166,6 +171,7 @@ export async function sanitizeHtml(
 ): Promise<string> {
   if (html === "") return "";
   const maxTextLength = options?.maxTextLength ?? Number.POSITIVE_INFINITY;
+  const maxLength = 4096 + 5 * maxTextLength;
   const baseUrl = options?.baseUrl;
 
   let out = "";
@@ -205,6 +211,11 @@ export async function sanitizeHtml(
           return;
         }
         if (droppedDepth > 0 || truncated) return;
+        if (out.length > maxLength) {
+          truncated = true;
+          out += "…";
+          return;
+        }
         if (tag === "img") {
           // Rewritten, not embedded: an `<img>` auto-fetches on every render,
           // so a pass-through `src` would let received content beacon to
@@ -270,7 +281,7 @@ export async function sanitizeHtml(
       },
     });
 
-  await rewriter.transform(new Response(html)).text();
+  await scan(rewriter, html);
   for (const { close } of open.reverse()) {
     out += close;
   }
