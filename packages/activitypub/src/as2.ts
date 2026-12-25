@@ -52,6 +52,8 @@ export const ACTOR_CONTEXT: readonly unknown[] = [
     // Account-migration aliases (Mastodon `Move` target validation): the IRIs
     // of other actors this one is also known as.
     alsoKnownAs: { "@id": "as:alsoKnownAs", "@type": "@id" },
+    // The collection of the posts that the owner pinned to the profile.
+    featured: { "@id": "toot:featured", "@type": "@id" },
     // Profile metadata (Mastodon's "fields"): `attachment` entries typed
     // `schema:PropertyValue`, each a label and an HTML value.
     // `http:` and the trailing `#` are deliberate: the IRI Mastodon uses.
@@ -141,6 +143,11 @@ export interface ActorIris {
   readonly followers: string;
   readonly following: string;
   readonly keyId: string;
+}
+
+/** The address of the collection of the posts that the owner pinned. */
+export function featuredIri({ id }: Pick<ActorIris, "id">): string {
+  return `${id}/collections/featured`;
 }
 
 /** The human-facing profile fields of an actor. */
@@ -317,6 +324,7 @@ export function buildActorDocument(
     outbox: iris.outbox,
     followers: iris.followers,
     following: iris.following,
+    featured: featuredIri(iris),
     manuallyApprovesFollowers: profile.manuallyApprovesFollowers ?? false,
     discoverable: profile.discoverable ?? true,
     publicKey: {

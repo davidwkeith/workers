@@ -20,6 +20,7 @@ import {
   pictureId,
 } from "./media-limits.js";
 import type { MastodonMarkerRecord } from "./store.js";
+import { MAX_PINNED_STATUSES } from "./backend.js";
 import type {
   BackendAccount,
   BackendActorProfile,
@@ -155,7 +156,10 @@ export function compatibilityVersion(config: MastodonApiConfig): string {
  */
 function instanceConfiguration(uploads: boolean): Record<string, unknown> {
   return {
-    accounts: { max_featured_tags: 0 },
+    accounts: {
+      max_featured_tags: 0,
+      max_pinned_statuses: MAX_PINNED_STATUSES,
+    },
     statuses: {
       max_characters: 500,
       max_media_attachments: MAX_ATTACHMENTS,
@@ -778,6 +782,10 @@ export function statusEntity(
         ? encodeRemoteAccountId(entry.inReplyTo.authorIri)
         : null
     : null;
+  const shownTo = visibility(
+    entry.activity,
+    object as Readonly<Record<string, unknown>>,
+  );
 
   const media = mediaAttachments(object.attachment, opts.baseUrl);
   const inner: Record<string, unknown> = {
@@ -788,10 +796,7 @@ export function statusEntity(
     in_reply_to_account_id: inReplyToAccountId,
     sensitive,
     spoiler_text: summary,
-    visibility: visibility(
-      entry.activity,
-      object as Readonly<Record<string, unknown>>,
-    ),
+    visibility: shownTo,
     language: null,
     uri,
     url: mediaUrl(uri),
@@ -801,6 +806,13 @@ export function statusEntity(
     favourited: entry.viewer?.favourited ?? false,
     reblogged: entry.viewer?.reblogged ?? false,
     bookmarked: entry.viewer?.bookmarked ?? false,
+    muted: entry.viewer?.muted ?? false,
+    // As in Mastodon, only on a post that the owner can pin.
+    ...(entry.source === 1 &&
+    activity.type !== "Announce" &&
+    (shownTo === "public" || shownTo === "unlisted")
+      ? { pinned: entry.viewer?.pinned ?? false }
+      : {}),
     content,
     reblog: null,
     account:

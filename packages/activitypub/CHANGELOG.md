@@ -1,5 +1,68 @@
 # @dwk/activitypub
 
+## 1.0.0-beta.30
+
+### Minor Changes
+
+- 664048f: Show the right join date of an account in Mastodon apps.
+
+  - `@dwk/activitypub`: new option `actor.published`, the date on which the account
+    was created (`2026-07-05`, or a date-time with an offset). The actor document
+    sends it, so other servers show it as the join date. Set it to the same date as
+    `account.createdAt` of `@dwk/mastodon-api`. Followers' servers get one profile
+    `Update` when you add it.
+  - An account whose server sends no date showed "Joined December 31, 1969" (or
+    January 1, 1970). It now shows when this site first saw the account, as Mastodon
+    does.
+
+- 2c9f696: An app can edit a post that came from an app. New calls: `PUT /api/v1/statuses/:id` (with `allowWrites`), `GET /api/v1/statuses/:id/source` and `GET /api/v1/statuses/:id/history`. Each account that got the post gets the new text. An edit cannot change who sees the post. A status now has `edited_at`.
+
+  **An app can no longer delete a post that came from your site**, and it cannot edit one: the site has the original. Both answer `422`. Before, a delete in an app took such a post away from other servers, but the page on your site stayed.
+
+  An edited post of your own now shows once in the app, at its place, with its new text. Before, the edit was a second post.
+
+  At the first start after the upgrade, the actor marks the posts that came from an app: each stored `Note` that has no `url`. If your site sent posts without a `url`, an app can edit and delete those older posts. You do not have to do anything.
+
+  A `MastodonBackend` of your own can add `editStatus`, `statusSource` and `statusHistory`. `deleteStatus` can now also answer a `BackendRefusal`.
+
+- 639af70: A Mastodon app shows who follows an account, and whom it follows. Before, `GET /api/v1/accounts/:id/followers` and `/following` were always empty, also where the profile showed a count. The owner's lists come from the site itself. The list of an account on another server is read from that server, when it gives the list to anyone, with limits on requests and time, and kept for 10 minutes. An account that hides its list still shows an empty one. Only a token that the owner approved gets the lists.
+
+  New calls: `GET /api/v1/accounts` (several accounts by id; without a token that the owner approved, only the owner's), `GET /api/v1/accounts/lookup`, `GET /api/v1/accounts/familiar_followers` (always empty lists), and with `allowWrites`, `POST /api/v1/accounts/:id/remove_from_followers` and `POST /api/v1/accounts/:id/note`. A private note is never sent to anyone.
+
+  `GET /api/v1/accounts/:id` no longer gives the cached profile of a remote account to an app-level token, which any app gets with no approval: it showed whom the site knows.
+
+  For authors of a `MastodonBackend`: new optional members `accountFollows`, `removeFollower` and `setNote`, and `note` in `BackendRelationship`.
+
+- db9dfd8: An app can open a hashtag and see its posts, and it can show the public timeline. New calls: `GET /api/v1/timelines/tag/:hashtag`, `GET /api/v1/timelines/public`, `GET /api/v1/tags/:name`, `POST /api/v1/tags/:name/follow` and `/unfollow` (with `allowWrites`), and `GET /api/v1/followed_tags`.
+
+  Both timelines have only the public posts that your server holds: your own, and those that other servers sent to it. They are not all posts of the network. Only your own token can read them. A hashtag that you follow shows as followed in the app, but it brings no more posts.
+
+  At the first start after the upgrade, the actor reads its stored posts once to make an index of their hashtags. You do not have to do anything.
+
+- e97f8b1: An app can make lists of accounts that you follow, and show the posts of each list alone. Before, the list of lists was always empty. New calls: `GET /api/v1/lists/:id`, `GET /api/v1/lists/:id/accounts`, `GET /api/v1/accounts/:id/lists` and `GET /api/v1/timelines/list/:id`, and with `allowWrites`, the calls to make, change and delete a list and to add and remove accounts.
+
+  `replies_policy` selects which replies a list shows, and `exclusive` takes the accounts of a list out of the home timeline. An account leaves all lists when you stop following it. Nothing about a list is sent to anyone. As in the home timeline, boosts do not show.
+
+  For authors of a `MastodonBackend`: a new optional member `lists`.
+
+- 6febfb2: A tap on a push alert opens the post in Ice Cubes, and an app can dismiss notifications. New calls: `GET /api/v1/notifications/:id`, `GET /api/v1/notifications/unread_count`, `POST /api/v1/notifications/:id/dismiss` and `POST /api/v1/notifications/clear`. The last two need `allowWrites` and the `write:notifications` scope. A dismissed notification does not come back; the reply, like or boost stays on the post.
+
+  The notification of a like or a boost now has the owner's post in `status`. A post that the owner edited shows its last text there, and also when an app opens it.
+
+  A `MastodonBackend` of your own can add `notification`, `unreadNotifications`, `dismissNotification` and `clearNotifications`. Without one of them, its call answers `404`. `BackendEntry.boost` is now also the post of a `Like`, and of a boost that has a copy of the post in it.
+
+### Patch Changes
+
+- Updated dependencies [664048f]
+- Updated dependencies [2c9f696]
+- Updated dependencies [1805497]
+- Updated dependencies [639af70]
+- Updated dependencies [db9dfd8]
+- Updated dependencies [e97f8b1]
+- Updated dependencies [6febfb2]
+- Updated dependencies [48ca411]
+  - @dwk/mastodon-api@1.0.0-beta.11
+
 ## 1.0.0-beta.29
 
 ### Minor Changes

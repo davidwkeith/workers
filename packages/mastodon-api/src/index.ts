@@ -64,7 +64,7 @@ export type {
   BackendRefusal,
   Visibility,
 } from "./backend.js";
-export { repeatSeconds } from "./backend.js";
+export { MAX_PINNED_STATUSES, repeatSeconds } from "./backend.js";
 export type {
   BackendList,
   BackendLists,
