@@ -10,6 +10,7 @@ import {
   textToBase64url,
 } from "./encoding.js";
 import { SolidOidcLogEvent } from "./log.js";
+import { createCodeStore } from "./store.js";
 import type { SolidOidcConfig, SolidOidcEnv } from "./index.js";
 
 const testEnv = env as unknown as SolidOidcEnv;
@@ -702,6 +703,20 @@ describe("createSolidOidc — logger/metrics on token-endpoint rejections", () =
 
 describe("createSolidOidc — performance (CodeStore memoization)", () => {
   beforeEach(resetDb);
+
+  it("makes the table at the next request after a failure", async () => {
+    const { AUTH_DB: db } = testEnv;
+    let failures = 1;
+    const prepare = (sql: string) => {
+      if (sql.startsWith("CREATE") && failures-- > 0) {
+        throw new Error("D1 is busy");
+      }
+      return db.prepare(sql);
+    };
+    const store = createCodeStore({ prepare } as never);
+    await expect(store.redeem("none", 0)).rejects.toThrow("D1 is busy");
+    expect(await store.redeem("none", 0)).toBeNull();
+  });
 
   it("does not rebuild CodeStore's D1 schema check on every /authorize request", async () => {
     let schemaCheckCalls = 0;

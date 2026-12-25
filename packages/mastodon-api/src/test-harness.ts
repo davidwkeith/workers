@@ -29,7 +29,7 @@ export function api(
   return (request) => handler(request, bindings, testCtx);
 }
 
-/** Drop every package table so each test starts from a fresh schema. */
+/** Empty every package table so each test starts without data. */
 export async function resetDb(): Promise<void> {
   // The tables stay: the stores make them one time for each isolate.
   const { results } = await testEnv.AUTH_DB.prepare(

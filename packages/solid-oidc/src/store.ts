@@ -53,9 +53,12 @@ interface CodeRow {
 
 /** Build a D1-backed {@link CodeStore}. The table is created on first use. */
 export function createCodeStore(db: D1Database): CodeStore {
-  let ready: Promise<void> | null = null;
-  const ensureSchema = (): Promise<void> => {
-    ready ??= db
+  // A flag and not the promise: a failure must not stay, and one request must
+  // not wait for the I/O of another.
+  let made = false;
+  const ensureSchema = async (): Promise<void> => {
+    if (made) return;
+    await db
       .prepare(
         `CREATE TABLE IF NOT EXISTS solid_oidc_codes (
            code_hash TEXT PRIMARY KEY,
@@ -68,9 +71,8 @@ export function createCodeStore(db: D1Database): CodeStore {
            expires_at INTEGER NOT NULL,
            used INTEGER NOT NULL DEFAULT 0)`,
       )
-      .run()
-      .then(() => {});
-    return ready;
+      .run();
+    made = true;
   };
 
   return {

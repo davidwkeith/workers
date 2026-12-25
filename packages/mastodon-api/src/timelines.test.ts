@@ -54,7 +54,8 @@ describe("the tables of the database", () => {
       return sent.filter((sql) => sql.startsWith("CREATE")).length;
     };
     expect(await read()).toBeGreaterThan(0);
-    expect(trips).toBeLessThanOrEqual(2);
+    // One for the sign-in tables, and one for the filters with theirs.
+    expect(trips).toBe(2);
     expect(await read()).toBe(0);
     expect(sent.length).toBeGreaterThan(0);
   });
