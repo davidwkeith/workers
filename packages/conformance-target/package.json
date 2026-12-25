@@ -23,6 +23,7 @@
   },
   "dependencies": {
     "@dwk/activitypub": "workspace:*",
+    "@dwk/atproto-oauth": "workspace:*",
     "@dwk/atproto-pds": "workspace:*",
     "@dwk/host-meta": "workspace:*",
     "@dwk/indieauth": "workspace:*",
