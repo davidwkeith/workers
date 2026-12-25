@@ -240,6 +240,21 @@ In Ice Cubes, and then in Tusky, with `allowWrites` on:
       timeline either.
 - [ ] Delete the list. The accounts are in the home timeline again.
 
+## Reports (not run yet)
+
+Use a second account of your own, on a Mastodon server where you can read the
+reports. Never report a real person as a test. With `allowWrites` on:
+
+- [ ] In Tusky, report the second account with one post and a comment, and forward
+      it: its server shows one report, with the comment and the post.
+- [ ] That report names your domain as the sender. **Expected, not a bug**: the app
+      calls it anonymized, but this server has only your account to sign with.
+- [ ] Report it again and do not forward it: its server shows nothing new.
+- [ ] In Ice Cubes, report a post: the app closes the form with no error. Nothing
+      goes to the other server. **Expected, not a bug**: Ice Cubes does not ask for
+      that.
+- [ ] Your outbox and your profile do not show a report.
+
 ## Direct messages (not run yet)
 
 In Ice Cubes (Messages), and then in Tusky (Direct messages), with `allowWrites`

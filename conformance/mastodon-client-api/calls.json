@@ -113,9 +113,6 @@
       "DELETE /api/v1/profile/avatar": "planned",
       "DELETE /api/v1/profile/header": "planned"
     },
-    "reports": {
-      "POST /api/v1/reports": "planned"
-    },
     "statuses": {
       "PUT /api/v1/statuses/{id}/interaction_policy": "planned (new in 4.5.0)",
       "GET /api/v1/statuses/{id}/quotes": "planned (new in 4.5.0)",
