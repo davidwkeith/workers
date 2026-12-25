@@ -66,9 +66,9 @@ The owner decided these four points on 2026-12-24. Each later change to
    ([#696](https://github.com/davidwkeith/workers/issues/696) and
    [#697](https://github.com/davidwkeith/workers/issues/697)). Then
    [#698](https://github.com/davidwkeith/workers/issues/698) changes it to
-   `4.3.0`. That change also needs `GET /api/v1/statuses`
-   ([#683](https://github.com/davidwkeith/workers/issues/683)), which Phanpy calls
-   from this version on. Apps read the version and then send more requests, so a
+   `4.3.0`. That change also needs `GET /api/v1/statuses`, which Phanpy calls from
+   this version on, and which is there
+   ([#683](https://github.com/davidwkeith/workers/issues/683)). Apps read the version and then send more requests, so a
    version that is too high causes new errors.
 4. **Where a post from an app lives.** It exists only in the ActivityPub outbox,
    not in the content of the site. An app MUST NOT change or delete a post that

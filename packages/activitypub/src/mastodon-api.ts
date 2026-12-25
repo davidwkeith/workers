@@ -17,6 +17,7 @@ import {
   encodeSnowflake,
   repeatSeconds,
   RetryLaterError,
+  MAX_PINNED_STATUSES,
   type BackendAccount,
   type BackendActorProfile,
   type BackendContext,
@@ -94,6 +95,14 @@ const INTERACTIONS = {
   bookmark: "Bookmark",
 } as const;
 
+/** Why a post cannot be pinned (`#clientPin`), for the app to show. */
+const PIN_REFUSALS: Readonly<Record<string, string>> = {
+  boost: "A boost cannot be pinned",
+  not_own: "Someone else's post cannot be pinned",
+  not_public: "Only a public or unlisted post can be pinned",
+  limit: `You have already pinned the maximum number of posts (${MAX_PINNED_STATUSES})`,
+};
+
 /** Options for {@link createActivitypubMastodonApi}. */
 export interface ActivitypubMastodonApiOptions {
   readonly config: ResolvedConfig;
@@ -112,6 +121,9 @@ export interface ClientViewer {
   readonly liked: boolean;
   readonly boosted: boolean;
   readonly bookmarked: boolean;
+  readonly pinned: boolean;
+  /** The thread of the post is muted. */
+  readonly muted: boolean;
 }
 
 interface ClientHeldPost {
@@ -161,6 +173,8 @@ function toViewer(viewer: ClientViewer | undefined): {
           favourited: viewer.liked,
           reblogged: viewer.boosted,
           bookmarked: viewer.bookmarked,
+          pinned: viewer.pinned,
+          muted: viewer.muted,
         },
       }
     : {};
@@ -536,8 +550,8 @@ export function buildMastodonBackend(options: {
     kind: string,
     query: BackendPageQuery,
     render: (item: Item) => T,
+    url = new URL(`${config.iris.id}/__client/${route}`),
   ): Promise<BackendCursorPage<T>> {
-    const url = new URL(`${config.iris.id}/__client/${route}`);
     url.searchParams.set("kind", kind);
     url.searchParams.set("limit", String(query.limit));
     for (const [name, cursor] of [
@@ -1302,6 +1316,81 @@ export function buildMastodonBackend(options: {
         query,
         toBackendEntry,
       );
+    },
+
+    async interactedBy(
+      id: string,
+      kind: "favourite" | "reblog",
+      query: BackendPageQuery,
+    ): Promise<BackendCursorPage<BackendListedAccount>> {
+      const route = "interacted_by";
+      const url = entryUrl(route, id);
+      if (!url) return { entries: [] };
+      return cursorPage(
+        route,
+        INTERACTIONS[kind],
+        query,
+        (profile: BackendActorProfile) => ({
+          profile,
+          isOwner: profile.actor === config.iris.id,
+        }),
+        url,
+      );
+    },
+
+    async setPinned(
+      id: string,
+      pinned: boolean,
+    ): Promise<BackendEntry | BackendRefusal> {
+      const notFound = { refused: 404, message: "Record not found" } as const;
+      const url = entryUrl("pin", id);
+      if (!url) return notFound;
+      if (!pinned) url.searchParams.set("undo", "1");
+      const response = await stub().fetch(
+        new Request(url.toString(), {
+          method: "POST",
+          headers: publishHeaders(),
+          body: JSON.stringify(currentProfile(config, actor)),
+        }),
+      );
+      if (response.status === 404) return notFound;
+      if (response.status === 422) {
+        const { reason } = (await response.json()) as { reason: string };
+        return {
+          refused: 422,
+          message: `Validation failed: ${PIN_REFUSALS[reason]}`,
+        };
+      }
+      if (!response.ok) {
+        throw new Error(`__client/pin failed (${response.status})`);
+      }
+      return toBackendEntry((await response.json()) as ClientEntryRow);
+    },
+
+    async pinnedStatuses(): Promise<readonly BackendEntry[]> {
+      const query = { limit: MAX_PINNED_STATUSES };
+      return (await cursorPage("interacted", "Pin", query, toBackendEntry))
+        .entries;
+    },
+
+    async setThreadMuted(
+      id: string,
+      muted: boolean,
+    ): Promise<BackendEntry | null> {
+      const url = entryUrl("mute_thread", id);
+      if (!url) return null;
+      if (!muted) url.searchParams.set("undo", "1");
+      const response = await stub().fetch(
+        new Request(url.toString(), {
+          method: "POST",
+          headers: publishHeaders(),
+        }),
+      );
+      if (response.status === 404) return null;
+      if (!response.ok) {
+        throw new Error(`__client/mute_thread failed (${response.status})`);
+      }
+      return toBackendEntry((await response.json()) as ClientEntryRow);
     },
 
     async setBlocking(
