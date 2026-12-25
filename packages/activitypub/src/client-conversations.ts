@@ -21,7 +21,10 @@ export interface DirectPost {
   readonly source: 0 | 1;
   readonly seq: number;
   readonly at: number;
-  /** What this makes of its conversation; `null` leaves it as it is. */
+  /**
+   * What this makes of its conversation, when no later post is in it; `null` leaves
+   * it as it is.
+   */
   readonly unread: boolean | null;
 }
 
@@ -127,11 +130,17 @@ export class ClientConversations {
         `INSERT INTO client_conversation (thread, participants, unread)
            VALUES (?1, ?2, COALESCE(?3, 0))
            ON CONFLICT (thread, participants)
-             DO UPDATE SET unread = COALESCE(?3, unread)
+             DO UPDATE SET unread = CASE
+               WHEN EXISTS (SELECT 1 FROM client_direct
+                              WHERE conversation = client_conversation.id
+                                AND status >= (?4 + 1) << 16) THEN unread
+               ELSE COALESCE(?3, unread) END
            RETURNING id`,
         thread,
         JSON.stringify([...new Set(post.participants)].sort()),
         post.unread === null ? null : Number(post.unread),
+        // The site can publish a post with an older date.
+        post.at,
       )
       .one();
     this.#sql.exec(

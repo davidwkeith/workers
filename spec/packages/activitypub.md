@@ -1020,7 +1020,8 @@ All of it is SQL in the DO, with no fetch, and nothing is sent to anyone.
 
 - **`client_direct`** has a row for each stored `Create` of a direct post. It is
   written with the post. A direct post names readers, and neither the Public
-  collection nor a followers collection, in the activity and in the object. One in
+  collection nor a followers collection, in the activity and in the object, `bto`,
+  `bcc` and `audience` included. One in
   the `inbox` MUST also name the owner, or answer a post of the owner. What a group
   relayed is never direct.
 - **`client_conversation`** has a row for each thread and set of participants. The

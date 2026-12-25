@@ -4832,13 +4832,22 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     if (source === 0 && !sameOrigin(author, id)) return;
 
     const record = activity as Record<string, JsonValue>;
-    const readers = addressees(record);
+    const named = addressingSources(record).flatMap((level) =>
+      [...ADDRESSING, "audience" as const].flatMap((field) =>
+        audienceValues(level[field]),
+      ),
+    );
     if (
-      isForEveryone(record) ||
-      [...readers].some((iri) => iri === followers || FOLLOWERS_LIST.test(iri))
+      named.some(
+        (iri) =>
+          iri === PUBLIC_AUDIENCE ||
+          iri === followers ||
+          FOLLOWERS_LIST.test(iri),
+      )
     ) {
       return;
     }
+    const readers = addressees(record);
     if (source === 1) {
       for (const reader of blindRecipients(record, this.#config!.iris)) {
         readers.add(reader);
@@ -4986,7 +4995,8 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
   /**
    * A direct post with the text of its last edit, under the id of the row that
    * published it, so that an edit does not change its place. The readers are those
-   * of the first version too: an edit must not make the post look public.
+   * of the first version too: an edit must not make the post look public. Only the
+   * author's own edits count, and not those of another account on the same server.
    */
   #renderDirectPost({ source, seq }: DirectRow): JsonValue {
     // The triggers of `client_direct` delete its row with the post.
@@ -4997,6 +5007,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       object.id as string,
       // An edit that a group relayed must not show while it is in doubt.
       this.#trustedRow(),
+      actorIri(activity.actor),
     )?.object as Record<string, JsonValue> | null | undefined;
     return this.#renderClientEntry({
       seq,
@@ -6773,11 +6784,13 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
    * (source 1) first, then the inbox (source 0) — returning the row's
    * snowflake coordinates, its author IRI, and the embedded object JSON.
    * `null` when we hold no copy. Pure SQL; the caller never fetches the IRI.
-   * `inboxRow` is SQL for the inbox rows that count.
+   * `inboxRow` is SQL for the inbox rows that count, and with `author`, only those
+   * by that actor do.
    */
   #resolveLocalObject(
     iri: string,
     inboxRow = READABLE_ROW,
+    author?: string,
   ): {
     receivedAt: number;
     seq: number;
@@ -6827,8 +6840,10 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
            WHERE json_extract(json, '$.object.id') = ?
              AND COALESCE(type, json_extract(json, '$.type')) IN ('Create', 'Update')
              AND ${inboxRow}
+             ${author === undefined ? "" : `AND ${INBOX_ACTOR} = ?`}
            ORDER BY seq DESC LIMIT 5`,
         iri,
+        ...(author === undefined ? [] : [author]),
       )
       .toArray();
     for (const inboxRow of inboxRows) {
@@ -6838,13 +6853,13 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       } catch {
         continue;
       }
-      const author = actorIri(activity.actor);
-      if (!author || !sameOrigin(author, iri)) continue;
+      const authorIri = actorIri(activity.actor);
+      if (!authorIri || !sameOrigin(authorIri, iri)) continue;
       return {
         receivedAt: inboxRow.received_at,
         seq: inboxRow.seq,
         source: 0,
-        authorIri: author,
+        authorIri,
         object: activity.object ?? null,
       };
     }

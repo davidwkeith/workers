@@ -729,7 +729,7 @@ is sent to anyone, and nobody but the owner can read it: an app-level token gets
   has the author and the readers without the owner, and at most 20 of them.
   Mastodon has only the accounts that the text mentions.
 - **`unread`** becomes `true` with each post from another account, and `false` when
-  an app marks the conversation as read or the owner writes in it. A post by a muted
+  an app marks the conversation as read or the owner writes in it after the last post. A post by a muted
   account or in a muted thread does not change it.
 - **To remove a conversation deletes no posts.** They stay in their thread and in
   `timelines/direct`. The next post in the thread makes a new conversation, with a

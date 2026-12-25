@@ -185,7 +185,7 @@ describe("conversations", () => {
   });
 
   it("shows only direct posts that name the owner", async () => {
-    const { send, write, show, direct, me } = await makeReader();
+    const { send, write, publish, show, direct, me } = await makeReader();
     for (const [index, to] of [
       [PUBLIC],
       ["as:Public"],
@@ -201,6 +201,19 @@ describe("conversations", () => {
     await send(ALICE, "not hers", { id: `${BOB}/1` });
     await write([PUBLIC, ALICE], "public");
     await write([`${me}/followers`, ALICE], "followers");
+    for (const field of ["audience", "bto", "bcc"]) {
+      const followers = { [field]: [`${me}/followers`] };
+      await write([ALICE], field, followers);
+      await publish({
+        type: "Create",
+        to: [ALICE],
+        ...followers,
+        object: { id: `${me}/posts/${field}`, type: "Note", content: field },
+      });
+      const hers = { [field]: `${ALICE}/followers` };
+      await send(ALICE, `${field} in`, hers);
+      await send(ALICE, `${field} at`, {}, hers);
+    }
     expect(await show()).toEqual([]);
     expect(await direct()).toEqual([]);
   });
@@ -324,6 +337,48 @@ describe("conversations", () => {
     const { lastPost } = (await list())[1]!;
     expect(lastPost.id).toBe(before);
     expect((lastPost.activity.object as Json).to).toEqual([me]);
+  });
+
+  it("shows no text by another account of the author's server", async () => {
+    const { send, list, receive, me } = await makeReader();
+    const mallory = "https://a.friend.example/users/mallory";
+    const id = await send(ALICE, "real");
+    const edit = (actor: string, content: string) =>
+      receive({
+        id: `${actor}/edit/${content}`,
+        type: "Update",
+        actor,
+        to: [me],
+        object: { id, type: "Note", attributedTo: actor, content },
+      });
+    const text = async () =>
+      ((await list())[0]!.lastPost.activity.object as Json).content;
+    await edit(mallory, "forged");
+    await send(mallory, "again", { id });
+    expect(await list()).toHaveLength(1);
+    expect(await text()).toBe("real");
+    await edit(ALICE, "edited");
+    await edit(mallory, "forged more");
+    expect(await text()).toBe("edited");
+  });
+
+  it("stays unread when the site adds an older answer", async () => {
+    const { send, publish, show, me } = await makeReader();
+    const first = await send(ALICE, "hi");
+    const to = [ALICE];
+    await publish({
+      type: "Create",
+      to,
+      published: "2020-01-01T00:00:00Z",
+      object: {
+        id: `${me}/posts/old`,
+        type: "Note",
+        to,
+        content: "old",
+        inReplyTo: first,
+      },
+    });
+    expect(await show()).toEqual(["*hi (alice)"]);
   });
 
   it("joins replies that arrive before the post that they answer", async () => {
