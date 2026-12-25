@@ -26,8 +26,12 @@ import {
   type BackendHiddenAccount,
   type BackendInteraction,
   type BackendListedAccount,
+  type BackendNotificationFilter,
+  type BackendNotificationPolicy,
+  type BackendNotificationRequest,
   type BackendPage,
   type BackendPageQuery,
+  type BackendPolicyState,
   type BackendProfileUpdate,
   type BackendPublicFilter,
   type BackendPublishInput,
@@ -149,6 +153,15 @@ interface ClientEntryRow {
   readonly viewer?: ClientViewer;
 }
 
+/** One item of `__client/notification_requests`. */
+interface ClientNotificationRequest extends Omit<
+  BackendNotificationRequest,
+  "id" | "post"
+> {
+  readonly id: number;
+  readonly post: ClientEntryRow | null;
+}
+
 function toViewer(viewer: ClientViewer | undefined): {
   viewer?: BackendEntry["viewer"];
 } {
@@ -255,12 +268,14 @@ function publicParams({
   onlyMedia,
   excludeReplies,
   hashtags: tags,
+  link,
 }: BackendPublicFilter): Record<string, string | readonly string[]> {
   return {
     public: "1",
     ...(origin ? { source: origin === "local" ? "1" : "0" } : {}),
     ...filterParams({ onlyMedia, excludeReplies }),
     ...(tags ? { tag: tags.any, all: tags.all, none: tags.none } : {}),
+    ...(link === undefined ? {} : { link }),
   };
 }
 
@@ -533,9 +548,11 @@ export function buildMastodonBackend(options: {
     kind: string,
     query: BackendPageQuery,
     render: (item: Item) => T,
+    id?: string,
   ): Promise<BackendCursorPage<T>> {
     const url = new URL(`${config.iris.id}/__client/${route}`);
     url.searchParams.set("kind", kind);
+    if (id !== undefined) url.searchParams.set("id", id);
     url.searchParams.set("limit", String(query.limit));
     for (const [name, cursor] of [
       ["before", query.maxId],
@@ -561,6 +578,79 @@ export function buildMastodonBackend(options: {
       ...(last === null ? {} : { lastCursor: String(last) }),
     };
   }
+
+  /** The notification policy, after `change` when that is given. */
+  const notificationPolicy = async (
+    change?: Partial<BackendNotificationPolicy>,
+  ): Promise<BackendPolicyState> => {
+    const response = await stub().fetch(
+      new Request(`${config.iris.id}/__client/notification_policy`, {
+        ...(change ? { method: "PATCH", body: JSON.stringify(change) } : {}),
+        headers: change ? publishHeaders() : internalHeaders(),
+      }),
+    );
+    if (!response.ok) {
+      throw new Error(
+        `__client/notification_policy failed (${response.status})`,
+      );
+    }
+    const { policy, requests, notifications } = (await response.json()) as {
+      policy: BackendNotificationPolicy;
+      requests: number;
+      notifications: number;
+    };
+    return {
+      policy,
+      pendingRequests: requests,
+      pendingNotifications: notifications,
+    };
+  };
+
+  const notificationRequests = (
+    query: BackendPageQuery,
+    id?: string,
+  ): Promise<BackendCursorPage<BackendNotificationRequest>> =>
+    cursorPage(
+      "notification_requests",
+      "",
+      query,
+      ({ id: seq, post, ...request }: ClientNotificationRequest) => ({
+        ...request,
+        id: String(seq),
+        ...(post ? { post: toBackendEntry(post) } : {}),
+      }),
+      id,
+    );
+
+  const notificationFilter: BackendNotificationFilter = {
+    policy: () => notificationPolicy(),
+    setPolicy: (change) => notificationPolicy(change),
+    requests: (query) => notificationRequests(query),
+    async request(id) {
+      if (!/^\d+$/.test(id)) return null;
+      const { entries } = await notificationRequests({ limit: 1 }, id);
+      return entries[0] ?? null;
+    },
+    async answer(ids, answer) {
+      const url = new URL(`${config.iris.id}/__client/notification_requests`);
+      url.searchParams.set("action", answer);
+      for (const id of ids) {
+        if (/^\d+$/.test(id)) url.searchParams.append("id", id);
+      }
+      const response = await stub().fetch(
+        new Request(url.toString(), {
+          method: "POST",
+          headers: publishHeaders(),
+        }),
+      );
+      if (!response.ok) {
+        throw new Error(
+          `__client/notification_requests failed (${response.status})`,
+        );
+      }
+      return ((await response.json()) as { found: number }).found;
+    },
+  };
 
   /** Read a hashtag, or first follow it or end that. */
   const hashtag = async (
@@ -882,9 +972,14 @@ export function buildMastodonBackend(options: {
     setHashtagFollowing: (name, following) => hashtag(name, following),
     followedHashtags: (query) =>
       cursorPage("followed_tags", "", query, (item: BackendHashtag) => item),
-    notifications: ({ types, ...query }) =>
-      listEntries("notifications", query, types && { types: types.join(",") }),
+    notifications: ({ types, actor: from, includeFiltered, ...query }) =>
+      listEntries("notifications", query, {
+        ...(types ? { types: types.join(",") } : {}),
+        ...(from === undefined ? {} : { actor: from }),
+        ...(includeFiltered ? { filtered: "1" } : {}),
+      }),
     notification: (id) => readEntry("notification", id),
+    notificationFilter,
 
     async unreadNotifications({ sinceId, limit, types, actor: from }) {
       const url = new URL(`${config.iris.id}/__client/unread`);

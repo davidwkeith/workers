@@ -878,6 +878,32 @@ of a remote actor's `followers`, `following` and `outbox` collections (same
 origin as the actor only, never their pages), at most every 6 hours per actor
 and for 5 actors per alarm run.
 
+## Notification policy
+
+Which notifications the owner's Mastodon apps show (`notification-policy.ts`). What the
+app gets is in [its spec](mastodon-api.md#notification-policy).
+
+- The policy is one `kv` entry, `notificationPolicy`. Without it, or when each part of
+  it is `accept`, nothing is examined.
+- **It is decided once, in `#storeInbox`**, for a row that is a notification. The
+  activity MUST be stored in each case: threads, counts and the backfeed read it.
+  `inbox.filtered` is `NULL` for one that shows, and 1 for one that waits in the request
+  of its account. A dropped one gets `dismissed_at`, as when the owner dismisses it.
+- The age of an account is `published` in its actor document. For a server that sends
+  none, it is the time of the first contact.
+- **An account that is not known yet:** when only its age can decide, `filtered` is 2.
+  Such a row shows nowhere, and its push waits. The alarm reads the profile about a
+  second later and decides. After three failed tries the time of the first contact
+  counts, so the account is new.
+- **A direct post** names neither the Public collection nor an address that ends in
+  `/followers`. It is an answer when a post above it in the thread is a direct post of
+  the owner to that account. Only 40 posts are examined.
+- **A request is not stored.** `__client/notification_requests` groups the rows with
+  `filtered = 1` by actor. Its id is the `seq` of the first row. Blocked accounts, and
+  muted ones, have none.
+- `notification_permission` has the accounts that the owner accepted. The policy does
+  not apply to them.
+
 ## Web Push
 
 With `webPush` in the config, a new notification reaches the owner's Mastodon apps
@@ -927,6 +953,9 @@ the owner follows. All of it is SQL in the DO, with no fetch.
   the confirmed version shows until then. When `verifyRelayedObjects` is `off`,
   nothing confirms it, so it shows at once. An edit by the owner
   that leaves out the readers has those of the version before it.
+- `link` selects by an address in the `href` of a link in `content`, or of an attached
+  `Link`. There is no index of the links: SQL looks for the text of the address in the
+  stored JSON, and `hasLink` compares.
 - `tag`, `all` and `none` select by hashtag. `source=1` gives only the owner's posts,
   and `source=0` only those of others. Blocked and muted accounts are left out.
 - **`followed_tag`** has the hashtags that the owner follows. `__client/hashtag`

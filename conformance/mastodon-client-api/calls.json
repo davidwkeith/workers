@@ -119,17 +119,6 @@
       "POST /api/v1/lists/{id}/accounts": "planned",
       "DELETE /api/v1/lists/{id}/accounts": "planned"
     },
-    "notifications": {
-      "GET /api/v1/notifications/requests": "planned (new in 4.3.0)",
-      "GET /api/v1/notifications/requests/{id}": "planned (new in 4.3.0)",
-      "POST /api/v1/notifications/requests/{id}/accept": "planned (new in 4.3.0)",
-      "POST /api/v1/notifications/requests/{id}/dismiss": "planned (new in 4.3.0)",
-      "POST /api/v1/notifications/requests/accept": "planned (new in 4.3.0)",
-      "POST /api/v1/notifications/requests/dismiss": "planned (new in 4.3.0)",
-      "GET /api/v1/notifications/requests/merged": "planned (new in 4.3.0)",
-      "GET /api/v2/notifications/policy": "planned (new in 4.3.0)",
-      "PATCH /api/v2/notifications/policy": "planned (new in 4.3.0)"
-    },
     "oauth": {
       "GET /oauth/userinfo": "planned (new in 4.4.0)",
       "GET /.well-known/oauth-authorization-server": "left out: @dwk/indieauth owns this address"
@@ -198,7 +187,6 @@
     },
     "timelines": {
       "GET /api/v1/timelines/direct": "planned",
-      "GET /api/v1/timelines/link": "planned (new in 4.3.0)",
       "GET /api/v1/timelines/list/{list_id}": "planned"
     },
     "trends": {

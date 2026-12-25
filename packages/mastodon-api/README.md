@@ -97,6 +97,9 @@ With `allowWrites: true` in the config, an app that the owner approved with the
   it as followed, but it brings no more posts
 - remove a follower: `POST /api/v1/accounts/:id/remove_from_followers`
 - keep a private note about an account: `POST /api/v1/accounts/:id/note`
+- choose which notifications to filter, and accept or dismiss the accounts that
+  wait: `PATCH /api/v2/notifications/policy`, and `POST
+  /api/v1/notifications/requests/:id/accept` and `/dismiss`
 - answer follow requests: `POST /api/v1/follow_requests/:id/authorize` and
   `/reject`
 - dismiss notifications: `POST /api/v1/notifications/:id/dismiss` and

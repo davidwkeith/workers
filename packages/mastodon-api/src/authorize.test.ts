@@ -18,6 +18,7 @@ const SCOPED: readonly (readonly [string, string])[] = [
   ["/api/v1/timelines/home", "read:statuses"],
   ["/api/v1/timelines/public", "read:statuses"],
   ["/api/v1/timelines/tag/web", "read:statuses"],
+  ["/api/v1/timelines/link?url=https://a.example/", "read:statuses"],
   ["/api/v1/followed_tags", "read:follows"],
   ["/api/v1/statuses/1", "read:statuses"],
   ["/api/v1/statuses/1/context", "read:statuses"],
@@ -25,6 +26,10 @@ const SCOPED: readonly (readonly [string, string])[] = [
   ["/api/v2/notifications", "read:notifications"],
   ["/api/v1/notifications/1", "read:notifications"],
   ["/api/v1/notifications/unread_count", "read:notifications"],
+  ["/api/v2/notifications/policy", "read:notifications"],
+  ["/api/v1/notifications/requests", "read:notifications"],
+  ["/api/v1/notifications/requests/1", "read:notifications"],
+  ["/api/v1/notifications/requests/merged", "read:notifications"],
   ["/api/v1/markers", "read:statuses"],
   ["/api/v1/follow_requests", "read:follows"],
   ["/api/v1/favourites", "read:favourites"],
@@ -39,6 +44,18 @@ const SCOPED: readonly (readonly [string, string])[] = [
   ["/api/v1/suggestions", "read:accounts"],
   ["/api/v2/suggestions", "read:accounts"],
 ];
+
+const noPolicy = async () => ({
+  policy: {
+    notFollowing: "accept",
+    notFollowers: "accept",
+    newAccounts: "accept",
+    privateMentions: "accept",
+    limitedAccounts: "accept",
+  } as const,
+  pendingRequests: 0,
+  pendingNotifications: 0,
+});
 
 /** Holds one post and one like, and finds nothing. */
 const backend: MastodonBackend = {
@@ -55,6 +72,19 @@ const backend: MastodonBackend = {
     relayedBy: null,
   }),
   unreadNotifications: async () => 1,
+  notificationFilter: {
+    policy: noPolicy,
+    setPolicy: noPolicy,
+    requests: async () => ({ entries: [] }),
+    request: async (id) => ({
+      id,
+      profile: { actor: "https://remote.example/users/alice" },
+      count: 1,
+      firstAt: 0,
+      lastAt: 0,
+    }),
+    answer: async () => 0,
+  },
   entry: async (id) => ({
     id,
     activity: {

@@ -353,10 +353,12 @@ the binding acceptance test is real clients (see Conformance).
 | `GET /api/v1/accounts/relationships` | `__client/relationships` (the `following`, `followers` and `blocked` rows). A stub until the 2026-12-23 client-QA run — Ice Cubes never ends its spinner on an empty answer. |
 | `GET /api/v1/accounts/:id/followers`, `/following` | `__client/follows` (the owner's own lists); for a remote account, the public collection on its own server, read in the front door for the owner's token only. Stubs until the 2026-12-24 client-QA run: the app showed 24 followers and an empty list. |
 | `GET /api/v1/timelines/home` | `__client/timeline` |
-| `GET /api/v1/timelines/public`, `GET /api/v1/timelines/tag/:hashtag` | `__client/timeline?public=1` via the `publicTimeline` seam: the public posts that the DO holds, and not all of the network |
+| `GET /api/v1/timelines/public`, `GET /api/v1/timelines/tag/:hashtag`, `GET /api/v1/timelines/link` | `__client/timeline?public=1` via the `publicTimeline` seam: the public posts that the DO holds, and not all of the network |
 | `GET /api/v1/tags/:name` (also `/follow`, `/unfollow`), `GET /api/v1/followed_tags` | `__client/hashtag`, `__client/followed_tags` |
 | `GET`/`POST /api/v1/markers` | D1 `mastodon_markers` (two rows: `home` + `notifications` read positions) |
 | `GET /api/v1/notifications` | `__client/notifications` |
+| `GET`/`PATCH /api/v2/notifications/policy` | `__client/notification_policy` |
+| `GET /api/v1/notifications/requests` (also `/:id`, `/merged`, and `POST` to accept or dismiss) | `__client/notification_requests` |
 | `GET /api/v2/notifications` | `__client/notifications`, each notification as a group of one. Added for the 2026-12-24 client-QA run — the Metrics view of Ice Cubes reads only this one, and shows zeros without it. |
 | `GET /api/v1/statuses/:id` | `entry(id)` |
 | `GET /api/v1/statuses/:id/context` | `__client/context` (held posts only). Added for the 2026-12-23 client-QA run — Ice Cubes closes a post again when this answers `404`. |
