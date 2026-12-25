@@ -110,12 +110,12 @@ routes are in the next section.
 | Route (`GET` when no method is given) | Scope |
 | --- | --- |
 | `accounts/verify_credentials` | `read:accounts` or `profile` |
-| `accounts/:id`, `accounts/:id/followers`, `accounts/:id/following`, `accounts/search`, `preferences`, `suggestions` (v1 and v2) | `read:accounts` |
+| `accounts/:id`, `accounts/:id/followers`, `accounts/:id/following`, `accounts/search`, `accounts/lookup`, `preferences`, `suggestions` (v1 and v2) | `read:accounts` |
 | `timelines/home`, `statuses/:id`, `statuses/:id/context`, `accounts/:id/statuses`, `conversations`, `markers` | `read:statuses` |
 | `POST markers` | `write:statuses` |
-| `notifications` (v1 and v2) | `read:notifications` |
+| `notifications` (v1 and v2), `notifications/:id`, `notifications/unread_count` | `read:notifications` |
 | `search` (v2) | `read:search` |
-| `accounts/relationships`, `follow_requests` | `read:follows` or `follow` |
+| `accounts/relationships`, `accounts/familiar_followers`, `follow_requests` | `read:follows` or `follow` |
 | `blocks` | `read:blocks` or `follow` |
 | `mutes` | `read:mutes` or `follow` |
 | `favourites` | `read:favourites` |
@@ -124,13 +124,14 @@ routes are in the next section.
 | `lists` | `read:lists` |
 | `push/subscription` (all methods) | `push` |
 | `apps/verify_credentials`, `accounts/:id/featured_tags`, `announcements` | any valid token |
+| `accounts` (several by id) | no token, or a token with `read:accounts` |
 | `instance` (v1 and v2), `custom_emojis`, `trends/*` | no token |
 
 - Without the scope the answer is `403` with Mastodon's text:
   `{"error": "This action is outside the authorized scopes"}`.
-- The read routes and `POST markers` check in Mastodon's order: `401` without a
-  valid token, then `403`, then `422` for an app-level token on a route that
-  needs the owner. The other write routes check the owner (`422`) before the
+- The read routes, `POST markers` and the two that dismiss notifications check in
+  Mastodon's order: `401` without a valid token, then `403`, then `422` for an
+  app-level token on a route that needs the owner. The other write routes check the owner (`422`) before the
   scope (`403`).
 - `follow` is Mastodon's older scope for relationships. It covers the `follows`,
   `blocks` and `mutes` scopes, read and write.
@@ -213,6 +214,16 @@ That extension is therefore **opt-in and owner-scoped**, not on by default:
     when it is absent.
   - The home timeline, notifications and threads leave out both. The profile of
     the account still shows its posts.
+- **`POST /api/v1/notifications/:id/dismiss`** and
+  **`POST /api/v1/notifications/clear`**, with the scope `write:notifications`
+  (`MastodonBackend.dismissNotification?` and `.clearNotifications?`). Both
+  answer `{}`.
+  - A dismissed notification MUST NOT come back: not in a list, not by its id,
+    not in the unread count and not as a push. `clear` dismisses the ones that
+    are there at that time, and not later ones.
+  - The activity behind it MUST stay stored. The thread, the counts of the post
+    and the backfeed still read it. Nothing is sent to anyone.
+  - An id that the list does not show is `404`, also a second time.
 - **Not yet:** an edit (`PUT /api/v1/statuses/:id`).
 - **Backend seam:** `MastodonBackend.publishStatus?` and `.deleteStatus?`
   (optional — a backend without one leaves its route `404` even when
@@ -239,6 +250,18 @@ That extension is therefore **opt-in and owner-scoped**, not on by default:
     an account that can be followed is `404`.
   - `reblogs`, `notify` and `languages` are ignored: `showing_reblogs` is always
     `true` and `notifying` always `false`.
+- **`POST /api/v1/accounts/:id/remove_from_followers`**, with the scope
+  `write:follows` or `follow`, makes an account stop following the owner
+  (`MastodonBackend.removeFollower?`) and answers the new `Relationship`. Its
+  server is told once. An account that is not a follower is no error, as in
+  Mastodon, and nothing is sent. A request to follow is not a follower.
+- **`POST /api/v1/accounts/:id/note`**, with the scope `write:accounts`, keeps
+  the owner's private note about an account (`MastodonBackend.setNote?`), at most
+  2000 characters. A blank or absent `comment` deletes it. The note shows as
+  `note` in each `Relationship` that the backend reads, and MUST NOT be sent to
+  anyone.
+- In both, the owner's own account is `403`, and an id that names no remote
+  account is `404`.
 
 - **`PATCH /api/v1/accounts/update_credentials`** (the owner edits the
   profile): has its own opt-in, not `allowWrites`, so a deployment can allow it
@@ -365,11 +388,13 @@ has a VAPID key.
 - `notification_id` is a JSON number, as Mastodon sends it, with every digit of
   the snowflake. JavaScript rounds such a number, so a web app MUST NOT rely on
   its last digits.
-- `icon` is left out. With an icon, Ice Cubes first asks for
-  `GET /api/v1/notifications/:id` and shows nothing useful when there is no
-  answer. That route is
-  [#681](https://github.com/davidwkeith/workers/issues/681). Until then, an alert
-  has no avatar, and a tap on it opens the app but not the post.
+- After a tap on an alert, an app asks for `GET /api/v1/notifications/:id` with
+  the `notification_id`. Ice Cubes opens the `status` in the answer, or the
+  account for a follow.
+- `icon` is left out, so an alert has no avatar. With an icon, Ice Cubes loads the
+  picture from the other server before it shows the alert, and shows nothing
+  useful when the answer is not a picture, for example after the account changed
+  its avatar.
 
 ### Delivery
 
@@ -457,20 +482,26 @@ token (`422` for an app-level `client_credentials` token, same as phase
 1's account endpoints; the rows marked "bearer" accept any valid token)
 and, absent a configured `backend`, degrades to an
 empty-but-valid response (`[]` for the list endpoints, `404` for the
-two entry endpoints) rather than erroring.
+entry endpoints) rather than erroring.
 
 | Endpoint | Auth | Backing |
 | --- | --- | --- |
 | `GET /api/v1/timelines/home` | account token | `MastodonBackend.timeline()` |
 | `GET /api/v1/notifications` | account token | `MastodonBackend.notifications()` |
 | `GET /api/v2/notifications` | account token | `MastodonBackend.notifications()`, as `GroupedNotificationsResults` (see below) |
+| `GET /api/v1/notifications/:id` | account token | `MastodonBackend.notification(id)`: one entry of the list, or `404`; `404` without a backend member |
+| `GET /api/v1/notifications/unread_count` | account token | `MastodonBackend.unreadNotifications()` from the saved `notifications` marker; `404` without a backend member (see below) |
 | `GET /api/v1/statuses/:id` | account token | `MastodonBackend.entry(id)` |
 | `GET /api/v1/statuses/:id/context` | account token | `MastodonBackend.context(id)`: the held posts above (at most 40) and below (at most 60) in the thread; what is not held is left out |
 | `GET /api/v1/accounts/:id` | bearer | owner (config) or reversibly-decoded remote id + `MastodonBackend.actorProfile()` (cached profile and counts) |
 | `GET /api/v1/accounts/:id/statuses` | account token | owner id → `MastodonBackend.ownStatuses()` (own outbox posts); remote ids → `MastodonBackend.accountStatuses()` (only the posts already held; nothing is fetched); undecodable ids → `404` |
 | `GET /api/v1/favourites`, `GET /api/v1/bookmarks` | account token | `MastodonBackend.interactedWith()`: the held posts that the owner liked or bookmarked, the latest first. The `Link` cursors belong to the list, not to the statuses; without a backend member it answers `[]` |
 | `GET /api/v1/blocks`, `GET /api/v1/mutes` | account token | `MastodonBackend.hiddenAccounts()`: the accounts that the owner blocked or muted, the latest first, paged like the row above; a mute has `mute_expires_at` |
-| `GET /api/v1/accounts/:id/{followers,following,featured_tags}` | bearer | valid-but-empty `[]` (follower/following IRIs are not exposed through the client API) |
+| `GET /api/v1/accounts/:id/followers`, `/following` | bearer | `MastodonBackend.accountFollows()` for the owner's token; `[]` for an app-level one (see [Followers and following](#followers-and-following)) |
+| `GET /api/v1/accounts/:id/featured_tags` | bearer | valid-but-empty `[]` |
+| `GET /api/v1/accounts` | none | the accounts with the given `id[]` (at most 40, else `422`), like `accounts/:id`; without the owner's token, only the owner's account |
+| `GET /api/v1/accounts/lookup` | account token | the owner, or the known account with the whole handle `acct` (`MastodonBackend.search()`); else `404`. No other server is asked, as in Mastodon |
+| `GET /api/v1/accounts/familiar_followers` | account token | an empty list for each `id[]`: this deployment does not know which followed accounts follow another one |
 | `GET /api/v2/search` | account token | `MastodonBackend.search()`; `404` without it (see [Search](#search)) |
 | `GET /api/v1/accounts/search` | account token | `MastodonBackend.search()`, accounts alone; `404` without it |
 | `GET /api/v1/accounts/relationships` | account token | `MastodonBackend.relationships()` for each decodable `id[]` (at most 80), and a row of `false` for the owner's own id, as in Mastodon; an **exact** route so the id is never misread by the dynamic `accounts/:id` pattern |
@@ -505,7 +536,13 @@ v2 notification routes (`policy`, `unread_count`, `:group_key`) are not there,
 so the `version` string MUST stay below `4.3`: from that version clients use
 them and the grouped list in place of the v1 one.
 
-Both notification routes apply `types[]`, `exclude_types[]` and `account_id`, and
+`GET /api/v1/notifications/unread_count` answers `{ "count": n }`: the entries of
+the list that are newer than the `notifications` marker, or all of them when no app
+saved one. It applies the same three filters as the list. `limit` is where it
+stops: 100 by default and 1000 at most, as in Mastodon, which added the route in
+4.3.
+
+Both notification lists apply `types[]`, `exclude_types[]` and `account_id`, and
 read on through at most five backend pages to fill a filtered one. The types also
 go to the backend, so that a mention is found behind any number of newer likes.
 The Mentions list of Ice Cubes is the v1 route with an `exclude_types[]` for each
@@ -516,6 +553,32 @@ List endpoints (`timelines/home`, `notifications`,
 (opaque decimal snowflake strings) and
 answer an RFC 8288 `Link: rel="next"/"prev"` header built from the
 returned page's first/last ids, Mastodon's own pagination convention.
+
+### Followers and following
+
+`accounts/:id/followers` and `/following` give the lists of the owner, and those
+of an account on another server when that server gives them to anyone.
+Mastodon itself shows only the part of such a list that it knows. A single-owner
+server knows almost nothing of it, so the backend asks the other server
+([how](activitypub.md#followers-of-other-accounts)).
+
+- The lists are for the owner's token alone. Any app gets an app-level token with
+  no approval. It MUST NOT learn whom the owner knows, or make this deployment
+  send requests, so it gets `[]`.
+- An account that hides its list, or whose server does not answer, gives `[]` and
+  no error. The profile can still show a count, because servers give the count
+  of a hidden list.
+- An account whose profile is not known shows with the name from its address and
+  no picture. It opens like any other, and its counts are read then; until then
+  they are `0`.
+- `limit` is 40 by default and 80 at most. A page can have fewer accounts and
+  still a `next` link. The cursors are decimal digits, because Ice Cubes reads
+  nothing else in `max_id`.
+
+`GET /api/v1/accounts` is public in Mastodon. Without a token, or with an
+app-level one, this one gives the owner's account alone: the cached profile of
+another account would show that the owner has a tie to it. For the same reason,
+`accounts/:id` gives an app-level token a remote account without its profile.
 
 ### Search
 
@@ -598,8 +661,12 @@ for the full cursor contract (`max_received_at`/`since_received_at`/
   an absolute http(s) `url`; never an empty one; the `type` of an AS2
   `Document` comes from its `mediaType`; `meta` has the size and the focus that
   the attachment gives; an uploaded picture has its real `id`), `mentions` (from the
-  `Mention` tags),
-  `tags: []`, `emojis: []`, `card: null`, `poll: null`, and `quote`
+  `Mention` tags), `tags` (from the `Hashtag` tags: `name` without `#`, and
+  `url`, which is the `href` when it is an http(s) URL. A tag without an `href`,
+  as in the owner's own posts, gets `<baseUrl>/tags/<name>`, because apps need
+  an address; this site has no page there. A tag with a different shape is left
+  out. The hashtag timeline is not implemented (#690), so an app that opens a
+  hashtag there gets an error), `emojis: []`, `card: null`, `poll: null`, and `quote`
   (Mastodon 4.5's `Quote`; see below).
 - **`quote`**: `null` unless the post quotes another post the backend holds
   locally (`BackendEntry.quote`, hydrated like a bare-IRI boost). The quoted
@@ -615,7 +682,9 @@ for the full cursor contract (`max_received_at`/`since_received_at`/
 - **`Notification`**: `Like` → `favourite` (as is a Pleroma/Akkoma
   `EmojiReact`: Mastodon has no reaction notification type, so the emoji is
   not shown), `Announce` of the owner's own post → `reblog` (the backend leaves
-  out a followed account's boost of someone else's post), a
+  out a followed account's boost of someone else's post). Both have the owner's
+  post as `status`, from the copy that the backend holds
+  (`BackendEntry.boost`); it is `null` when that is gone. A
   `Create` whose `inReplyTo` targets this instance, or that has a `Mention` tag
   for the owner → `mention` (with the full mapped `Status` attached). An edit
   gives no notification. `@dwk/activitypub` also keeps a tagged post that is not

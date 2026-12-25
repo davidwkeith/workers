@@ -1,9 +1,9 @@
 /**
- * What a bearer token may do: the check in front of each read route, and of
- * `POST /api/v1/markers`. The scope of a route is the one in Mastodon's
- * documentation, and the answers come in Mastodon's order: `401` without a valid
- * token, `403` without the scope, `422` for an app-level token on a route that
- * needs the owner.
+ * What a bearer token may do: the check in front of each read route, and of the
+ * writes that only the owner sees (markers, dismissed notifications). The scope
+ * of a route is the one in Mastodon's documentation, and the answers come in
+ * Mastodon's order: `401` without a valid token, `403` without the scope, `422`
+ * for an app-level token on a route that needs the owner.
  *
  * @see https://docs.joinmastodon.org/api/oauth-scopes/
  * @see spec/packages/mastodon-api.md § Scopes

@@ -37,11 +37,15 @@ removed from `conformance/mastodon-client-api/calls.json`; else CI fails. Run
   (`POST /api/v1/statuses`, `DELETE /api/v1/statuses/:id`), like,
   boost and bookmark (`POST /api/v1/statuses/:id/favourite`/`reblog`/`bookmark`
   and their undos), block and mute (`POST /api/v1/accounts/:id/block`/`mute` and
-  their undos),
+  their undos), dismiss notifications (`POST /api/v1/notifications/:id/dismiss`
+  and `/clear`),
   follow and unfollow (`POST /api/v1/accounts/:id/follow`/`unfollow`) and
   manage pending follow requests
   (`POST /api/v1/follow_requests/:id/authorize`/`reject`). See
   `spec/packages/mastodon-api.md` § Write surface.
+- **Only the owner's token may ask another server.** Any app gets an app-level
+  token with no approval. The search and `follows.ts` (the lists of followers)
+  can make the backend send requests, so they check for the owner first.
 - **Profile edits have their own opt-in.** `PATCH
 /api/v1/accounts/update_credentials` exists only when the backend has
   `updateProfile`, not with `allowWrites`. `source` must hold the owner's real

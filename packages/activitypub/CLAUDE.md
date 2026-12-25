@@ -103,7 +103,8 @@ Also contributes a read-only `@dwk/mcp` tool (`createActivitypubMcpTools` →
 - **Web Push.** With `webPush`, `#storeInbox` queues a notification in
   `push_queue`, and the alarm sends it (`#processPushes`). What is a notification
   is decided by `notificationRows`, as for the list that the app shows; do not add
-  a second rule. A push cannot be taken back, so `#pushNotification` reads the row
+  a second rule. What the owner dismissed is part of it (`NOT_DISMISSED`): never
+  delete the `inbox` row, because threads and counts read it. A push cannot be taken back, so `#pushNotification` reads the row
   again before each try. The encryption, the message and the D1 table are
   `@dwk/mastodon-api`'s (`createPushSender`). Never log a push address: it names
   the owner's device. Log only the host.
@@ -115,6 +116,10 @@ Also contributes a read-only `@dwk/mcp` tool (`createActivitypubMcpTools` →
   never let a reply be wider than the post. Keep
   `Referrer-Policy: same-origin`: with `no-referrer`, browsers send
   `Origin: null` with the form and the page refuses it.
+- **Lists of other accounts' followers.** `remote-list.ts` reads what another
+  server says about who follows whom, for the owner's app only. Keep it in the
+  front door, on the origin of the account and within its limits. Never use such
+  a list for a decision: nothing in it is proof.
 - **Hosting `Group` actors (#376).** `actor.type: "Group"` hosts a FEP-1b12
   community: members are `followers` (a `Follow`, or a `Join`/`Leave` targeting
   the Group actor itself rather than one of its owned events, is the same

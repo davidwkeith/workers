@@ -6,14 +6,19 @@
  */
 
 import {
-  handleAccountCompanionStub,
   handleAccountStatuses,
+  handleFeaturedTags,
   handleGetAccount,
   handleRelationships,
   handleSetFollowing,
   handleVerifyAccountCredentials,
 } from "./accounts.js";
 import { handleUpdateCredentials } from "./accounts-update.js";
+import {
+  handleAccounts,
+  handleLookup,
+  handleSetNote,
+} from "./accounts-more.js";
 import { handleCreateApp, handleVerifyAppCredentials } from "./apps.js";
 import type { MastodonApiConfig, MastodonHandlerEnv } from "./config.js";
 import { mastodonError, recordNotFound } from "./errors.js";
@@ -21,14 +26,23 @@ import {
   handleFollowRequestRespond,
   handleFollowRequests,
 } from "./follow-requests.js";
+import {
+  handleAccountFollows,
+  handleFamiliarFollowers,
+  handleRemoveFollower,
+} from "./follows.js";
 import { handleHiddenAccounts, handleSetHidden } from "./hidden-accounts.js";
 import { handleInstanceV1, handleInstanceV2 } from "./instance.js";
 import { handleInteractedWith, handleSetInteraction } from "./interactions.js";
 import { handleGetMarkers, handleSaveMarkers } from "./markers.js";
 import { handleMedia, handleMediaFile, handleUploadMedia } from "./media.js";
 import {
+  handleClearNotifications,
+  handleDismissNotification,
+  handleGetNotification,
   handleGroupedNotifications,
   handleNotifications,
+  handleUnreadCount,
 } from "./notifications.js";
 import { handleAuthorize, handleRevoke, handleToken } from "./oauth-flow.js";
 import {
@@ -65,6 +79,9 @@ const ROUTES: ReadonlyMap<string, RouteHandler> = new Map<string, RouteHandler>(
     // the dynamic `accounts/:id` pattern (a 404 in the 2026-07-23 QA run).
     ["GET /api/v1/accounts/relationships", handleRelationships],
     ["GET /api/v1/accounts/search", handleAccountSearch],
+    ["GET /api/v1/accounts/lookup", handleLookup],
+    ["GET /api/v1/accounts/familiar_followers", handleFamiliarFollowers],
+    ["GET /api/v1/accounts", handleAccounts],
     ["GET /api/v2/search", handleSearch],
     ["GET /api/v1/instance", handleInstanceV1],
     ["GET /api/v2/instance", handleInstanceV2],
@@ -76,6 +93,8 @@ const ROUTES: ReadonlyMap<string, RouteHandler> = new Map<string, RouteHandler>(
     ["POST /api/v2/media", handleUploadMedia],
     ["GET /api/v1/notifications", handleNotifications],
     ["GET /api/v2/notifications", handleGroupedNotifications],
+    ["GET /api/v1/notifications/unread_count", handleUnreadCount],
+    ["POST /api/v1/notifications/clear", handleClearNotifications],
     ["GET /api/v1/follow_requests", handleFollowRequests],
     ["GET /api/v1/favourites", (ctx) => handleInteractedWith(ctx, "favourite")],
     ["GET /api/v1/bookmarks", (ctx) => handleInteractedWith(ctx, "bookmark")],
@@ -118,6 +137,13 @@ const DYNAMIC_ROUTES: readonly [string, RegExp, DynamicRouteHandler][] = [
     /^\/api\/v1\/statuses\/([^/]+)\/context$/,
     (ctx, id) => handleGetStatusContext(ctx, id),
   ],
+  // Only digits, because `requests` and `policy` are other calls in Mastodon.
+  ["GET", /^\/api\/v1\/notifications\/(\d+)$/, handleGetNotification],
+  [
+    "POST",
+    /^\/api\/v1\/notifications\/(\d+)\/dismiss$/,
+    handleDismissNotification,
+  ],
   [
     "GET",
     /^\/api\/v1\/accounts\/([^/]+)$/,
@@ -128,13 +154,20 @@ const DYNAMIC_ROUTES: readonly [string, RegExp, DynamicRouteHandler][] = [
     /^\/api\/v1\/accounts\/([^/]+)\/statuses$/,
     (ctx, id) => handleAccountStatuses(ctx, id),
   ],
-  ...(["followers", "following", "featured_tags"] as const).map(
+  ...(["followers", "following"] as const).map(
     (kind): (typeof DYNAMIC_ROUTES)[number] => [
       "GET",
       new RegExp(`^/api/v1/accounts/([^/]+)/${kind}$`),
-      (ctx, id) => handleAccountCompanionStub(ctx, id, kind),
+      (ctx, id) => handleAccountFollows(ctx, id, kind),
     ],
   ),
+  ["GET", /^\/api\/v1\/accounts\/([^/]+)\/featured_tags$/, handleFeaturedTags],
+  [
+    "POST",
+    /^\/api\/v1\/accounts\/([^/]+)\/remove_from_followers$/,
+    handleRemoveFollower,
+  ],
+  ["POST", /^\/api\/v1\/accounts\/([^/]+)\/note$/, handleSetNote],
   [
     "POST",
     /^\/api\/v1\/accounts\/([^/]+)\/follow$/,

@@ -24,6 +24,7 @@ import {
   type BackendCursorPage,
   type BackendHiddenAccount,
   type BackendInteraction,
+  type BackendListedAccount,
   type BackendPage,
   type BackendPageQuery,
   type BackendProfileUpdate,
@@ -68,7 +69,14 @@ import {
   profileEditChange,
   type ProfileEditRequest,
 } from "./profile.js";
+import { readActors, readRemoteList, type RemoteList } from "./remote-list.js";
 import { isActorDocument, resolveObject } from "./remote-object.js";
+
+/**
+ * Most accounts of another account's list on one page. Each can need a request
+ * for its profile, and a Worker has a limit on the requests that it sends.
+ */
+const REMOTE_LIST_PAGE = 20;
 
 /** Most accounts and hashtags that one post from an app can name. */
 const MAX_MENTIONS = 20;
@@ -132,7 +140,7 @@ interface ClientEntryRow {
     readonly source: 0 | 1;
     readonly authorIri: string | null;
   };
-  /** Boosted object hydrated from a local row by the DO (`#resolveLocalObject`). */
+  /** Boosted or liked object, hydrated from a local row by the DO. */
   readonly boost?: ClientHeldPost;
   /** Quoted post hydrated from a local row by the DO, like `boost`. */
   readonly quote?: ClientHeldPost;
@@ -396,14 +404,34 @@ export function buildMastodonBackend(options: {
     return url;
   };
 
-  const entry = async (id: string): Promise<BackendEntry | null> => {
-    const url = entryUrl("entry", id);
+  const readEntry = async (
+    route: "entry" | "notification",
+    id: string,
+  ): Promise<BackendEntry | null> => {
+    const url = entryUrl(route, id);
     if (!url) return null;
     const response = await stub().fetch(
       new Request(url.toString(), { headers: internalHeaders() }),
     );
     if (!response.ok) return null;
     return toBackendEntry((await response.json()) as ClientEntryRow);
+  };
+  const entry = (id: string): Promise<BackendEntry | null> =>
+    readEntry("entry", id);
+
+  /** `false` when there is no such notification. */
+  const dismiss = async (url: URL): Promise<boolean> => {
+    const response = await stub().fetch(
+      new Request(url.toString(), {
+        method: "POST",
+        headers: publishHeaders(),
+      }),
+    );
+    await response.body?.cancel();
+    if (!response.ok && response.status !== 404) {
+      throw new Error(`__client/dismiss failed (${response.status})`);
+    }
+    return response.ok;
   };
 
   /** The post that a reply answers, or `null` when it is not a held post. */
@@ -516,6 +544,146 @@ export function buildMastodonBackend(options: {
       ...(last === null ? {} : { lastCursor: String(last) }),
     };
   }
+
+  /**
+   * Keep an actor document that the front door read from its own server; one that
+   * was only `listed` goes again after a while.
+   */
+  const keepActor = async (
+    doc: Readonly<Record<string, unknown>>,
+    { listed = false } = {},
+  ): Promise<boolean> => {
+    const headers = internalHeaders();
+    headers.set("content-type", "application/json");
+    const url = new URL(`${config.iris.id}/__client/actor`);
+    if (listed) url.searchParams.set("listed", "1");
+    const response = await stub().fetch(
+      new Request(url.toString(), {
+        method: "POST",
+        headers,
+        body: JSON.stringify(doc),
+      }),
+    );
+    await response.body?.cancel();
+    return response.ok;
+  };
+
+  /** The cached profile of each account, or `null`. */
+  const cachedProfiles = async (
+    actors: readonly string[],
+  ): Promise<readonly (BackendActorProfile | null)[]> => {
+    if (actors.length === 0) return [];
+    const url = new URL(`${config.iris.id}/__client/profiles`);
+    for (const iri of actors) url.searchParams.append("actor", iri);
+    const response = await stub().fetch(
+      new Request(url.toString(), { headers: internalHeaders() }),
+    );
+    if (!response.ok) {
+      throw new Error(`__client/profiles failed (${response.status})`);
+    }
+    return (
+      (await response.json()) as { items: (BackendActorProfile | null)[] }
+    ).items;
+  };
+
+  /**
+   * One page of another account's followers or followed accounts, from the list
+   * that its own server gives to anyone. The cursor is a position in the list.
+   */
+  const remoteFollows = async (
+    kind: "followers" | "following",
+    query: BackendPageQuery,
+    account: string,
+  ): Promise<BackendCursorPage<BackendListedAccount>> => {
+    // Nobody gets a cursor to look for newer ones.
+    if (query.sinceId || query.minId) return { entries: [] };
+    const start = Number(query.maxId ?? 0);
+    if (!Number.isSafeInteger(start) || start < 0) return { entries: [] };
+    const end = start + Math.min(query.limit, REMOTE_LIST_PAGE);
+
+    const url = new URL(`${config.iris.id}/__client/remote_list`);
+    url.searchParams.set("actor", account);
+    url.searchParams.set("kind", kind);
+    const stored = await stub().fetch(
+      new Request(url.toString(), { headers: internalHeaders() }),
+    );
+    if (!stored.ok) {
+      throw new Error(`__client/remote_list failed (${stored.status})`);
+    }
+    const { list, isFresh, address } = (await stored.json()) as {
+      list: RemoteList | null;
+      isFresh: boolean;
+      address: string | null;
+    };
+
+    // From the start when there is no list, or an old one that the app opens
+    // again. An old one stays as it is while the app goes through its pages.
+    const restarts = !list || (start === 0 && !isFresh);
+    const reads = restarts || (list.next !== null && list.members.length < end);
+    let from = restarts ? address : list.next;
+    if (restarts && from === null) {
+      const [doc] = await readActors([account], config);
+      if (doc) await keepActor(doc);
+      from = typeof doc?.[kind] === "string" ? doc[kind] : null;
+    }
+    let read =
+      reads && from !== null
+        ? await readRemoteList(
+            account,
+            from,
+            restarts ? null : list,
+            end,
+            config,
+          )
+        : null;
+    // The collection answered, but not its first page. That is no empty list.
+    if (restarts && read?.members.length === 0 && read.next !== null) {
+      read = null;
+    }
+    let current = read ?? list;
+    if (!current) return { entries: [] };
+
+    const page = current.members.slice(start, end);
+    let profiles = await cachedProfiles(page);
+    // Once for each account: one that does not answer must not slow down the
+    // list each time that the owner opens it.
+    const { lookedUp } = current;
+    if (page.length > 0 && lookedUp < start + page.length) {
+      const docs = await readActors(
+        page.filter((_iri, i) => !profiles[i] && start + i >= lookedUp),
+        config,
+      );
+      await Promise.all(docs.map((doc) => keepActor(doc, { listed: true })));
+      if (docs.length > 0) profiles = await cachedProfiles(page);
+      // An app can open a later page first. The accounts before it still wait.
+      if (start <= lookedUp) {
+        current = { ...current, lookedUp: start + page.length };
+      }
+    }
+    if (current !== list) {
+      if (read && restarts) url.searchParams.set("restarted", "1");
+      const kept = await stub().fetch(
+        new Request(url.toString(), {
+          method: "POST",
+          headers: internalHeaders(),
+          body: JSON.stringify(current),
+        }),
+      );
+      await kept.body?.cancel();
+    }
+    // When the server stopped answering, the list ends here for now.
+    const isMore =
+      page.length > 0 &&
+      (current.members.length > end ||
+        (current.next !== null && (!reads || read !== null)));
+    return {
+      entries: page.map((iri, i) => ({
+        profile: profiles[i] ?? { actor: iri },
+        isOwner: iri === config.iris.id,
+      })),
+      ...(isMore ? { lastCursor: String(start + page.length) } : {}),
+    };
+  };
 
   /** Publish a post. `known` are handles that need no lookup. */
   const publish = async (
@@ -671,6 +839,32 @@ export function buildMastodonBackend(options: {
       listEntries("timeline", query, { author, ...filterParams(filter) }),
     notifications: ({ types, ...query }) =>
       listEntries("notifications", query, types && { types: types.join(",") }),
+    notification: (id) => readEntry("notification", id),
+
+    async unreadNotifications({ sinceId, limit, types, actor: from }) {
+      const url = new URL(`${config.iris.id}/__client/unread`);
+      for (const [key, value] of cursorParams({ limit, sinceId })) {
+        url.searchParams.set(key, value);
+      }
+      if (types) url.searchParams.set("types", types.join(","));
+      if (from !== undefined) url.searchParams.set("actor", from);
+      const response = await stub().fetch(
+        new Request(url.toString(), { headers: internalHeaders() }),
+      );
+      if (!response.ok) {
+        throw new Error(`__client/unread failed (${response.status})`);
+      }
+      return ((await response.json()) as { count: number }).count;
+    },
+
+    async dismissNotification(id: string): Promise<boolean> {
+      const url = entryUrl("dismiss", id);
+      return url !== null && dismiss(url);
+    },
+
+    async clearNotifications(): Promise<void> {
+      await dismiss(new URL(`${config.iris.id}/__client/dismiss?all=1`));
+    },
 
     entry,
 
@@ -754,21 +948,49 @@ export function buildMastodonBackend(options: {
         const post = statuses && (await run(doc.id, { statuses }));
         return post ? { ...known, statuses: post.statuses } : known;
       }
-      const headers = internalHeaders();
-      headers.set("content-type", "application/json");
-      const kept = await stub().fetch(
-        new Request(`${config.iris.id}/__client/actor`, {
-          method: "POST",
-          headers,
-          body: JSON.stringify(doc),
-        }),
-      );
-      if (!kept.ok) return known;
+      if (!(await keepActor(doc))) return known;
       const { accounts: found } = await run(q, { accounts }, doc.id);
       return { ...known, accounts: found };
     },
 
     relationships,
+
+    accountFollows: (kind, query, actorIri) =>
+      actorIri === undefined || actorIri === config.iris.id
+        ? cursorPage(
+            "follows",
+            kind,
+            query,
+            (profile: BackendActorProfile) => ({
+              profile,
+            }),
+          )
+        : remoteFollows(kind, query, actorIri),
+
+    async removeFollower(actorIri: string): Promise<BackendRelationship> {
+      await publishOnce(config, actor, { type: "Reject", object: actorIri });
+      return relationship(actorIri);
+    },
+
+    async setNote(
+      actorIri: string,
+      note: string,
+    ): Promise<BackendRelationship | null> {
+      const url = new URL(`${config.iris.id}/__client/note`);
+      url.searchParams.set("actor", actorIri);
+      const response = await stub().fetch(
+        new Request(url.toString(), {
+          method: "POST",
+          headers: publishHeaders(),
+          body: note,
+        }),
+      );
+      if (response.status === 404) return null;
+      if (!response.ok) {
+        throw new Error(`__client/note failed (${response.status})`);
+      }
+      return (await response.json()) as BackendRelationship;
+    },
 
     async setFollowing(
       actorIri: string,

@@ -95,9 +95,22 @@ large media; bodies **MUST** stream and **MUST NOT** be buffered in the DO.
   of the `Block` that was sent (`blocked.block_id`), and a newer one replaces
   what still waits. When the account moved, the follow of its new address ends
   too, with an `Undo(Follow)`, because the `Block` goes only to the old one.
+- **It removes a follower** with the `Reject` of the owner follower control, one
+  time for two presses, and only for an accepted follower.
 - **It mutes** over the internal `__client/mute` route. A mute is a `muted` row
   and no activity: it only keeps the account out of the owner's home timeline,
   notifications and threads until it ends.
+- **It dismisses notifications** over the internal `__client/dismiss` route. One
+  sets `inbox.dismissed_at`; all of them move the `kv` entry
+  `notificationsClearedSeq` up to the last `inbox` row, and later rows are above
+  it. `notificationRows` leaves both out, so the list, a single entry
+  (`__client/notification`), the unread count (`__client/unread`) and Web Push
+  agree. The rows MUST stay: threads, counts and the backfeed read them.
+- **A like or a boost names the post by an address**, and the client reads add
+  the post from the copy that the actor holds. They never use a copy inside the
+  activity, because that one is the sender's. A post of the owner has the text of
+  the last `Update` and the id of its `Create`, as in the push and when the app
+  opens it.
 - **A deleted post leaves the outbox collection** and `totalItems`; its `Delete`
   stays. The number of posts (`__stats`, NodeInfo `localPosts`) counts the
   public `Create`s that are not deleted, and no other activity.
@@ -775,6 +788,44 @@ the composer, so a composer that only reads the catalog cannot mount it.
   subset ([open-questions.md](../open-questions.md) §4). See
   [conformance-and-testing.md](../conformance-and-testing.md).
 
+## Followers of other accounts
+
+An app of the owner can open the followers of an account on another server, or
+the accounts it follows ([`@dwk/mastodon-api`](./mastodon-api.md#followers-and-following)).
+The list is read from the `followers` or `following` collection in the actor
+document, as that server gives it to anyone
+([ActivityPub § 5.3](https://www.w3.org/TR/activitypub/#followers)).
+
+- **Who can start it:** only the owner's token. An account id is only an encoded
+  address, so anyone else could make this site send requests to any server.
+- **Where it runs:** in the front door, like the lookup of a search, so a slow
+  server does not hold the Durable Object. Each request goes through `safeFetch`,
+  `https:` only.
+- **What counts:** a page counts only from the origin of the account. A member
+  must be a public `https:` address of at most 512 characters. The list is what
+  that server says, not proof that anyone follows anyone, and MUST NOT be used for
+  a decision.
+- **Limits for one request of the app:** 20 accounts, 5 documents of the list, 8
+  seconds for the list and 5 seconds for the profiles. Of one list, 1000 accounts
+  at most are read.
+- **Profiles:** the actor document of each account on the page that is not in
+  `actor_cache` is read from its own server and kept there, without its counts.
+  Such a row has `listed_at`. It goes after a day, like the list, unless the owner
+  opens the account, it is active here, or there is a follow, a block or a mute.
+  A search does not find it by itself.
+  One that does not answer is shown by its address, and is tried again only when
+  the list is read again.
+- **Kept:** `remote_list` has what was read of each list. It stands for 10
+  minutes; then opening the list reads it from its start. A row goes after one
+  day. The cursor is the position in the list.
+
+The owner's own lists (`__client/follows`) come from the `followers` and
+`following` rows that are accepted, and need no request. A profile that is
+missing there is queued for the alarm.
+
+**Private notes** are rows in `account_note`, read with the relationship. They
+are never part of an activity or a document.
+
 ## Client search
 
 The search behind [`@dwk/mastodon-api`](./mastodon-api.md#search) has two parts.
@@ -839,7 +890,8 @@ sent, and when.
   send it again. A push service that took a message while the object stopped can
   still get it twice.
 - The alarm reads the row again before each try. It MUST NOT send for an activity
-  that was undone or removed, for a follow that ended, for a request that the
+  that was undone or removed, for a notification that the owner dismissed, for a
+  follow that ended, for a request that the
   owner answered, or for an account that the owner blocked, or muted with its
   notifications.
 - A relayed activity MUST wait until its origin confirmed it, unless

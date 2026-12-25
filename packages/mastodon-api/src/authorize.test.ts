@@ -12,12 +12,16 @@ const SCOPED: readonly (readonly [string, string])[] = [
   ["/api/v1/accounts/1/following", "read:accounts"],
   ["/api/v1/accounts/relationships", "read:follows"],
   ["/api/v1/accounts/search?q=a", "read:accounts"],
+  ["/api/v1/accounts/lookup?acct=owner", "read:accounts"],
+  ["/api/v1/accounts/familiar_followers", "read:follows"],
   ["/api/v2/search?q=a", "read:search"],
   ["/api/v1/timelines/home", "read:statuses"],
   ["/api/v1/statuses/1", "read:statuses"],
   ["/api/v1/statuses/1/context", "read:statuses"],
   ["/api/v1/notifications", "read:notifications"],
   ["/api/v2/notifications", "read:notifications"],
+  ["/api/v1/notifications/1", "read:notifications"],
+  ["/api/v1/notifications/unread_count", "read:notifications"],
   ["/api/v1/markers", "read:statuses"],
   ["/api/v1/follow_requests", "read:follows"],
   ["/api/v1/favourites", "read:favourites"],
@@ -33,13 +37,21 @@ const SCOPED: readonly (readonly [string, string])[] = [
   ["/api/v2/suggestions", "read:accounts"],
 ];
 
-/** Holds one post, and finds nothing. */
+/** Holds one post and one like, and finds nothing. */
 const backend: MastodonBackend = {
   account: async () => ({
     counts: { followers: 0, following: 0, statuses: 0 },
   }),
   timeline: async () => ({ entries: [] }),
   notifications: async () => ({ entries: [] }),
+  notification: async (id) => ({
+    id,
+    activity: { type: "Like", actor: "https://remote.example/users/alice" },
+    receivedAt: 0,
+    objectType: null,
+    relayedBy: null,
+  }),
+  unreadNotifications: async () => 1,
   entry: async (id) => ({
     id,
     activity: {
@@ -94,6 +106,7 @@ describe("the scope of a read route", () => {
 
   it.each([
     "/api/v1/accounts/relationships",
+    "/api/v1/accounts/familiar_followers",
     "/api/v1/follow_requests",
     "/api/v1/blocks",
     "/api/v1/mutes",

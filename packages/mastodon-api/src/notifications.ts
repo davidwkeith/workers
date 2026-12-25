@@ -1,7 +1,9 @@
 /**
- * `GET /api/v1/notifications` and its grouped sibling
- * `GET /api/v2/notifications` — favourite/reblog/mention, plus follow once the
- * backend stores inbound Follows.
+ * The notifications of the owner: the list (`GET /api/v1/notifications`), its
+ * grouped sibling (`GET /api/v2/notifications`), one of them, the number of
+ * unread ones, and the two calls that dismiss them.
+ *
+ * @see https://docs.joinmastodon.org/methods/notifications/
  */
 
 import { refuseUnlessOwner } from "./authorize.js";
@@ -13,17 +15,23 @@ import {
 } from "./backend.js";
 import {
   credentialAccountEntity,
+  decodeRemoteAccountId,
   entryNeedsOwnerAccount,
   notificationEntity,
 } from "./entities.js";
+import { recordNotFound } from "./errors.js";
 import type { RouteContext } from "./handler.js";
 import { buildLinkHeader, pageQuery } from "./pagination.js";
+import { createMastodonStore } from "./store.js";
 
 const DEFAULT_LIMIT = 15;
 const MAX_LIMIT = 30;
 /** Mastodon's own bounds for the grouped endpoint. */
 const GROUPED_DEFAULT_LIMIT = 40;
 const GROUPED_MAX_LIMIT = 80;
+/** Mastodon's own bounds for the number of unread notifications. */
+const UNREAD_DEFAULT_LIMIT = 100;
+const UNREAD_MAX_LIMIT = 1000;
 /** Most backend pages one request reads to fill a filtered page. */
 const MAX_BACKEND_PAGES = 5;
 
@@ -33,11 +41,10 @@ async function renderNotifications(
   backend: MastodonBackend,
   entries: readonly BackendEntry[],
 ): Promise<Map<string, Record<string, unknown>>> {
-  // A `mention` notification for a reply to the owner's own post — the most
-  // common reply-threading path — needs the real owner account so the
-  // embedded status's `in_reply_to_account_id` resolves to it rather than a
-  // synthesized `r_...` id. Fetch it once when any entry on the page calls
-  // for it.
+  // The status of a like or a boost is the owner's own post, and that of a
+  // `mention` is often a reply to one. Both need the real owner account, not a
+  // synthesized `r_...` id. Fetch it once when any entry on the page calls for
+  // it.
   const ownerAccount = entries.some(entryNeedsOwnerAccount)
     ? credentialAccountEntity(ctx.config, await backend.account())
     : undefined;
@@ -225,4 +232,84 @@ export async function handleGroupedNotifications(
   );
   if (link) response.headers.set("link", link);
   return response;
+}
+
+/**
+ * `GET /api/v1/notifications/:id` — one notification of the list. Ice Cubes asks
+ * for it when the owner taps a push alert, and opens the `status` in it.
+ */
+export async function handleGetNotification(
+  ctx: RouteContext,
+  id: string,
+): Promise<Response> {
+  const refusal = await refuseUnlessOwner(ctx, "read:notifications");
+  if (refusal) return refusal;
+  const { backend } = ctx.config;
+  const entry = await backend?.notification?.(id);
+  if (!backend || !entry) return recordNotFound();
+
+  const notification = (await renderNotifications(ctx, backend, [entry])).get(
+    entry.id,
+  );
+  return notification ? Response.json(notification) : recordNotFound();
+}
+
+/**
+ * `GET /api/v1/notifications/unread_count` — how many notifications are newer
+ * than the saved `notifications` marker, all of them without one.
+ */
+export async function handleUnreadCount(ctx: RouteContext): Promise<Response> {
+  const refusal = await refuseUnlessOwner(ctx, "read:notifications");
+  if (refusal) return refusal;
+  const { backend } = ctx.config;
+  if (!backend?.unreadNotifications) return recordNotFound();
+
+  const params = ctx.url.searchParams;
+  const types = wantedTypes(params);
+  const accountId = params.get("account_id");
+  const actor =
+    accountId === null ? undefined : decodeRemoteAccountId(accountId);
+  // An id that names no remote account caused no notification.
+  if (types?.length === 0 || actor === null) return Response.json({ count: 0 });
+
+  const { limit } = pageQuery(ctx.url, {
+    limit: UNREAD_DEFAULT_LIMIT,
+    max: UNREAD_MAX_LIMIT,
+  });
+  const [marker] = await createMastodonStore(ctx.env).getMarkers([
+    "notifications",
+  ]);
+  const count = await backend.unreadNotifications({
+    limit,
+    sinceId: marker?.lastReadId,
+    types,
+    actor,
+  });
+  return Response.json({ count });
+}
+
+/** `POST /api/v1/notifications/:id/dismiss`. */
+export async function handleDismissNotification(
+  ctx: RouteContext,
+  id: string,
+): Promise<Response> {
+  const { allowWrites, backend } = ctx.config;
+  if (!allowWrites || !backend?.dismissNotification) return recordNotFound();
+  const refusal = await refuseUnlessOwner(ctx, "write:notifications");
+  if (refusal) return refusal;
+  return (await backend.dismissNotification(id))
+    ? Response.json({})
+    : recordNotFound();
+}
+
+/** `POST /api/v1/notifications/clear` — dismiss all of them. */
+export async function handleClearNotifications(
+  ctx: RouteContext,
+): Promise<Response> {
+  const { allowWrites, backend } = ctx.config;
+  if (!allowWrites || !backend?.clearNotifications) return recordNotFound();
+  const refusal = await refuseUnlessOwner(ctx, "write:notifications");
+  if (refusal) return refusal;
+  await backend.clearNotifications();
+  return Response.json({});
 }

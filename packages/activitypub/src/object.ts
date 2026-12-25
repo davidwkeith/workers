@@ -209,6 +209,9 @@ const STALE_PROFILE = "A previous version of the site answered. Try again.";
 const ACTOR_COUNTS_TTL_MS = 6 * 60 * 60 * 1000;
 /** Most actors whose counts (three fetches each) one alarm run refreshes. */
 const ACTOR_COUNTS_BATCH = 5;
+/** How long a list that another server gave stands, and how long it is kept. */
+const REMOTE_LIST_FRESH_MS = 10 * 60_000;
+const REMOTE_LIST_KEPT_MS = 24 * 60 * 60 * 1000;
 /** SQL for an inbox row's actor IRI, bare or embedded (indexed). */
 const INBOX_ACTOR =
   "COALESCE(json_extract(json, '$.actor.id'), json_extract(json, '$.actor'))";
@@ -216,6 +219,25 @@ const INBOX_ACTOR =
 const INBOX_TYPE = "COALESCE(type, json_extract(json, '$.type'))";
 /** A type in the list of notifications. A request to follow is a `follow` there. */
 type ListedNotification = Exclude<PushNotification["type"], "follow_request">;
+/** SQL for the inbox rows that any client read can show. */
+const READABLE_ROW = "verify_state IS NOT 'failed' AND removed_at IS NULL";
+/** The `kv` key of the last inbox `seq` that `notifications/clear` dismissed. */
+const CLEARED_SEQ = "notificationsClearedSeq";
+/**
+ * SQL for the inbox rows that the owner did not dismiss as a notification. A
+ * dismissed activity stays in `inbox`: threads, counts and the backfeed read it.
+ */
+const NOT_DISMISSED = `inbox.dismissed_at IS NULL AND inbox.seq > COALESCE(
+  (SELECT CAST(v AS INTEGER) FROM kv WHERE k = '${CLEARED_SEQ}'), 0)`;
+/** SQL without the accounts that the owner blocked or muted; takes the time now. */
+const notHidden = (kind: "timeline" | "notifications"): string =>
+  `NOT EXISTS (
+     SELECT 1 FROM (
+       SELECT actor FROM blocked
+       UNION ALL
+       SELECT actor FROM muted WHERE (until IS NULL OR until > ?)
+         ${kind === "notifications" ? "AND notifications = 1" : ""}
+     ) hidden WHERE hidden.actor IN (${INBOX_ACTOR}, relayed_by))`;
 /** The activity types behind each Mastodon notification type. */
 const NOTIFICATION_ACTIVITIES: Readonly<
   Record<ListedNotification, readonly string[]>
@@ -225,6 +247,11 @@ const NOTIFICATION_ACTIVITIES: Readonly<
   reblog: ["Announce"],
   follow: ["Follow", "Join"],
 };
+/** The activity types for a `types=mention,follow` parameter; all without one. */
+const activityTypesOf = (types: string | null): readonly string[] =>
+  (types?.split(",") ?? Object.keys(NOTIFICATION_ACTIVITIES)).flatMap(
+    (type) => NOTIFICATION_ACTIVITIES[type as ListedNotification] ?? [],
+  );
 /** SQL for the types of an `Announce`d object that is an activity, not a post. */
 const ANNOUNCED_ACTIVITY_TYPES = [
   ...RELAYED_ACTIVITY_TYPES,
@@ -256,6 +283,7 @@ const REACTED_TO = `COALESCE(inbox.target,
  */
 const notificationRows = (types: readonly string[]): string =>
   `${INBOX_TYPE} IN (${types.map(() => "?").join(", ")})
+   AND ${NOT_DISMISSED}
    AND ${INBOX_ACTOR} IS NOT ?
    AND (${INBOX_TYPE} <> 'Create' OR instr(json, ?) > 0)
    AND (${INBOX_TYPE} <> 'Announce'
@@ -595,6 +623,19 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
          actor TEXT PRIMARY KEY, attempts INTEGER NOT NULL DEFAULT 0,
          next_at INTEGER NOT NULL)`,
     );
+    // Who follows another account, or whom it follows, as its own server lists
+    // them for the owner's app. `json` is a `RemoteList`: what was read so far.
+    // A row goes after `REMOTE_LIST_KEPT_MS`.
+    this.#sql.exec(
+      `CREATE TABLE IF NOT EXISTS remote_list (
+         actor TEXT NOT NULL, kind TEXT NOT NULL, json TEXT NOT NULL,
+         read_at INTEGER NOT NULL, PRIMARY KEY (actor, kind))`,
+    );
+    // The owner's private notes about accounts. Never sent to anyone.
+    this.#sql.exec(
+      `CREATE TABLE IF NOT EXISTS account_note (
+         actor TEXT PRIMARY KEY, note TEXT NOT NULL)`,
+    );
     this.#sql.exec(
       `CREATE INDEX IF NOT EXISTS idx_actor_profile_queue_next_at
          ON actor_profile_queue (next_at)`,
@@ -688,6 +729,9 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     // owner dismissed it via `Ignore` (see `#publish`). Mirrors `removed_at`'s
     // tombstone pattern.
     this.#ensureColumn("inbox", "resolved_at", "INTEGER");
+    // Set when the owner dismissed the notification that this row is, from a
+    // Mastodon app. `clear` moves `CLEARED_SEQ` up instead of writing each row.
+    this.#ensureColumn("inbox", "dismissed_at", "INTEGER");
     // Backs both `#listReports` queries (the `COUNT` and the ordered
     // `LIMIT/OFFSET` read) so the table most exposed to a hostile peer's own
     // storage growth — inbound `Flag`s — never falls back to a full scan
@@ -822,6 +866,9 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     this.#ensureColumn("actor_cache", "followers_total", "INTEGER");
     this.#ensureColumn("actor_cache", "following_total", "INTEGER");
     this.#ensureColumn("actor_cache", "statuses_total", "INTEGER");
+    // When a list showed the account, for a row that nothing else needs. NULL
+    // for all others, and for each row from before the column.
+    this.#ensureColumn("actor_cache", "listed_at", "INTEGER");
     if (this.#ensureColumn("actor_cache", "counted_at", "INTEGER")) {
       this.#sql.exec(
         `INSERT OR IGNORE INTO actor_profile_queue (actor, attempts, next_at)
@@ -993,6 +1040,24 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       }
       return this.#listClientEntries(request, "notifications");
     }
+    if (path === `${pathOf(iris.id)}/__client/notification`) {
+      if (request.headers.get(INTERNAL_HEADERS.internal) !== "1") {
+        return text(404, "not found");
+      }
+      return this.#clientNotification(request);
+    }
+    if (path === `${pathOf(iris.id)}/__client/unread`) {
+      if (request.headers.get(INTERNAL_HEADERS.internal) !== "1") {
+        return text(404, "not found");
+      }
+      return this.#clientUnread(request);
+    }
+    if (path === `${pathOf(iris.id)}/__client/dismiss`) {
+      if (request.headers.get(INTERNAL_HEADERS.internal) !== "1") {
+        return text(404, "not found");
+      }
+      return this.#clientDismiss(request);
+    }
     if (path === `${pathOf(iris.id)}/__client/entry`) {
       if (request.headers.get(INTERNAL_HEADERS.internal) !== "1") {
         return text(404, "not found");
@@ -1063,6 +1128,32 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         return text(404, "not found");
       }
       return this.#clientHidden(request);
+    }
+    if (path === `${pathOf(iris.id)}/__client/note`) {
+      if (request.headers.get(INTERNAL_HEADERS.internal) !== "1") {
+        return text(404, "not found");
+      }
+      return this.#clientNote(request);
+    }
+    if (path === `${pathOf(iris.id)}/__client/follows`) {
+      if (request.headers.get(INTERNAL_HEADERS.internal) !== "1") {
+        return text(404, "not found");
+      }
+      return this.#clientFollows(request);
+    }
+    if (path === `${pathOf(iris.id)}/__client/remote_list`) {
+      if (request.headers.get(INTERNAL_HEADERS.internal) !== "1") {
+        return text(404, "not found");
+      }
+      return method === "POST"
+        ? this.#keepRemoteList(request)
+        : this.#clientRemoteList(request);
+    }
+    if (path === `${pathOf(iris.id)}/__client/profiles`) {
+      if (request.headers.get(INTERNAL_HEADERS.internal) !== "1") {
+        return text(404, "not found");
+      }
+      return this.#clientProfiles(request);
     }
     if (path === `${pathOf(iris.id)}/__client/interacted`) {
       if (request.headers.get(INTERNAL_HEADERS.internal) !== "1") {
@@ -2294,8 +2385,8 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
   }
 
   /**
-   * What to publish for an owner's `Follow`, `Block` or `Undo` of one that must
-   * act once, or `null` when there is nothing to change. `Undo(Follow)` names
+   * What to publish for an owner's `Follow`, `Block`, `Undo` of one or `Reject`
+   * of a follower that must act once, or `null` when there is nothing to change. `Undo(Follow)` names
    * the address that is really followed and, when we know it, the id of the
    * `Follow` we sent, because some servers find the follow only by that id.
    */
@@ -2314,6 +2405,12 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       if (!target || target === iris.id || !isSafeTarget(target)) return null;
       const now = this.#relationship(target);
       return now.following || now.requested || now.blocking ? null : input;
+    }
+    if (input.type === "Reject") {
+      const target = this.#singleFollowTarget(
+        input as Record<string, JsonValue>,
+      );
+      return target && this.#relationship(target).followedBy ? input : null;
     }
     const object = input.object as JsonValue;
     if (input.type === "Undo" && objectType(object) === "Block") {
@@ -3577,42 +3674,25 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
   /**
    * `__client/own_post?object=<iri>` — the owner's own post at an id or a web
    * address: the object as it is now, whatever its type, or `null`. The
-   * remote-interaction page asks, which cannot fetch its own hostname. An object
-   * that was published without addressing gets that of its activity.
+   * remote-interaction page asks, which cannot fetch its own hostname.
    */
   #clientOwnPost(request: Request): Response {
-    const address = new URL(request.url).searchParams.get("object");
-    const versions = this.#sql
-      .exec<{ json: string }>(
-        `SELECT json FROM outbox
+    const [found] = this.#sql
+      .exec<{ id: string }>(
+        `SELECT json_extract(json, '$.object.id') AS id FROM outbox
            WHERE json_extract(json, '$.type') IN ('Create', 'Update')
-             AND json_extract(json, '$.object.id') = (
-               SELECT json_extract(json, '$.object.id') FROM outbox
-                 WHERE json_extract(json, '$.type') IN ('Create', 'Update')
-                   AND ?1 IN (json_extract(json, '$.object.id'),
-                              json_extract(json, '$.object.url'))
-                 ORDER BY json_extract(json, '$.object.id') = ?1 DESC, seq DESC
-                 LIMIT 1)
-           ORDER BY seq DESC`,
-        address,
+             AND ?1 IN (json_extract(json, '$.object.id'),
+                        json_extract(json, '$.object.url'))
+           ORDER BY json_extract(json, '$.object.id') = ?1 DESC, seq DESC
+           LIMIT 1`,
+        new URL(request.url).searchParams.get("object"),
       )
-      .toArray()
-      .map(({ json }) => JSON.parse(json) as Record<string, JsonValue>);
-    const post = versions[0]?.object as Record<string, JsonValue> | undefined;
-    if (!post || this.#ownPostDeleted(post.id as string)) {
-      return json(200, null);
-    }
-    // An edit can leave out the author, and the addressing: then an earlier
-    // version has it.
-    const addressed = [post, ...versions].find(
-      ({ to, cc }) => (to ?? cc) !== undefined,
+      .toArray();
+    const post = this.#ownPost(found?.id);
+    return json(
+      200,
+      post ? { ...post, attributedTo: this.#config!.iris.id } : null,
     );
-    return json(200, {
-      ...post,
-      attributedTo: this.#config!.iris.id,
-      ...(addressed?.to === undefined ? {} : { to: addressed.to }),
-      ...(addressed?.cc === undefined ? {} : { cc: addressed.cc }),
-    });
   }
 
   /** The held post to like or boost. For someone's boost, the boosted post. */
@@ -3779,6 +3859,138 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       })),
       first: rows[0]?.seq ?? null,
       last: rows.at(-1)?.seq ?? null,
+    } as unknown as JsonValue);
+  }
+
+  /**
+   * `__client/note?actor=…` — keep the owner's note about an account, the body
+   * of the request; an empty one deletes it. Known to nobody but the owner.
+   */
+  async #clientNote(request: Request): Promise<Response> {
+    if (request.headers.get(INTERNAL_HEADERS.publish) !== "1") {
+      return text(403, "Publishing is not enabled");
+    }
+    const actor = new URL(request.url).searchParams.get("actor") ?? "";
+    if (!isSafeTarget(actor) || actor === this.#config!.iris.id) {
+      return json(404, { error: "not found" } as JsonValue);
+    }
+    const note = await request.text();
+    if (note) {
+      this.#sql.exec(
+        `INSERT INTO account_note (actor, note) VALUES (?, ?)
+           ON CONFLICT(actor) DO UPDATE SET note = excluded.note`,
+        actor,
+        note,
+      );
+    } else {
+      this.#sql.exec(`DELETE FROM account_note WHERE actor = ?`, actor);
+    }
+    return json(200, this.#relationship(actor));
+  }
+
+  /**
+   * `__client/follows?kind=followers|following&limit=…` — the accounts that
+   * follow the owner, or that the owner follows, the latest first, with the
+   * cursors of `__client/interacted`. One that still waits for an answer is in
+   * neither. A profile that is not cached is queued for the alarm.
+   */
+  async #clientFollows(request: Request): Promise<Response> {
+    const { searchParams } = new URL(request.url);
+    const rows = this.#cursorPage<{ actor: string }>(
+      searchParams.get("kind") === "following"
+        ? `(SELECT rowid AS seq, actor FROM following WHERE state = 'accepted')`
+        : `(SELECT rowid AS seq, actor FROM followers
+              WHERE accepted_at IS NOT NULL)`,
+      searchParams,
+    );
+    let isQueued = false;
+    const items = rows.map(({ actor }) => {
+      const profile = this.#cachedActorProfile(actor);
+      if (profile) return profile;
+      this.#queueActorProfile(actor);
+      isQueued = true;
+      return { actor };
+    });
+    if (isQueued) await this.#armAlarm();
+    return json(200, {
+      items,
+      first: rows[0]?.seq ?? null,
+      last: rows.at(-1)?.seq ?? null,
+    } as unknown as JsonValue);
+  }
+
+  /**
+   * `__client/remote_list?actor=…&kind=…` — the kept list of another account's
+   * followers or followed accounts, and the address of the list in the cached
+   * actor document. Each can be `null`. The front door does the reading, so that
+   * a slow server does not hold this object.
+   */
+  #clientRemoteList(request: Request): Response {
+    const { searchParams } = new URL(request.url);
+    const actor = searchParams.get("actor") ?? "";
+    const kind = searchParams.get("kind") ?? "";
+    const row = this.#sql
+      .exec<{ json: string; read_at: number }>(
+        `SELECT json, read_at FROM remote_list WHERE actor = ? AND kind = ?`,
+        actor,
+        kind,
+      )
+      .toArray()[0];
+    const [cached] = this.#sql
+      .exec<{ address: SqlStorageValue }>(
+        `SELECT json_extract(json, ?) AS address FROM actor_cache
+           WHERE actor = ?`,
+        kind === "following" ? "$.following" : "$.followers",
+        actor,
+      )
+      .toArray();
+    return json(200, {
+      list: row ? (JSON.parse(row.json) as JsonValue) : null,
+      isFresh: !!row && row.read_at > Date.now() - REMOTE_LIST_FRESH_MS,
+      address: typeof cached?.address === "string" ? cached.address : null,
+    });
+  }
+
+  /** `POST __client/remote_list` — keep what the front door read of a list. */
+  async #keepRemoteList(request: Request): Promise<Response> {
+    const { searchParams } = new URL(request.url);
+    const body = await request.text();
+    const now = Date.now();
+    this.#sql.exec(
+      `DELETE FROM remote_list WHERE read_at <= ?`,
+      now - REMOTE_LIST_KEPT_MS,
+    );
+    // The profiles that came only from a list go too, or each list that the
+    // owner opens would add up to 1000 for good.
+    this.#sql.exec(
+      `DELETE FROM actor_cache WHERE listed_at <= ?
+         AND actor NOT IN (SELECT actor FROM followers
+                           UNION ALL SELECT actor FROM following
+                           UNION ALL SELECT actor FROM blocked
+                           UNION ALL SELECT actor FROM muted)`,
+      now - REMOTE_LIST_KEPT_MS,
+    );
+    // More of the same list keeps its time, so that the list is read again from
+    // its start when that is due.
+    this.#sql.exec(
+      `INSERT INTO remote_list (actor, kind, json, read_at) VALUES (?, ?, ?, ?)
+         ON CONFLICT(actor, kind) DO UPDATE SET json = excluded.json,
+           read_at = CASE WHEN ? THEN excluded.read_at ELSE read_at END`,
+      searchParams.get("actor") ?? "",
+      searchParams.get("kind") ?? "",
+      body,
+      now,
+      searchParams.get("restarted") === "1" ? 1 : 0,
+    );
+    return new Response(null, { status: 204 });
+  }
+
+  /** `__client/profiles?actor=…&actor=…` — each cached profile, or `null`. */
+  #clientProfiles(request: Request): Response {
+    return json(200, {
+      items: new URL(request.url).searchParams
+        .getAll("actor")
+        .map((actor) => this.#cachedActorProfile(actor)),
     } as unknown as JsonValue);
   }
 
@@ -4646,6 +4858,134 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     return n > 0 ? type : null;
   }
 
+  /**
+   * Whether an activity in a row that `notificationRows` chose is a
+   * notification. A post there names the owner's address, but perhaps not as a
+   * reply or a mention.
+   */
+  #isNotification(activity: ActivityObject): boolean {
+    const classification = this.#classifyClientEntry(activity);
+    return classification !== null && classification !== "timeline";
+  }
+
+  /**
+   * The notifications of these types (`activityTypesOf`) that the owner's apps
+   * show, as SQL for a query on `inbox`. Check each row with `#isNotification`.
+   */
+  #shownNotifications(types: string | null): {
+    where: string;
+    params: (string | number)[];
+  } {
+    const activityTypes = activityTypesOf(types);
+    return {
+      where: `${notHidden("notifications")} AND ${notificationRows(activityTypes)}`,
+      params: [
+        Date.now(),
+        ...notificationParams(activityTypes, this.#config!.iris.id),
+      ],
+    };
+  }
+
+  /** The notification that a `received_at`/`seq_low` cursor names. */
+  #findNotification(params: URLSearchParams): ClientRow | null {
+    const shown = this.#shownNotifications(null);
+    // Without the fallback of `#findClientRow` to another row of the same
+    // millisecond: a dismissal must not take the wrong one.
+    const [row] = this.#sql
+      .exec<Omit<ClientRow, "source">>(
+        `SELECT seq, json, received_at, relayed_by FROM inbox
+           WHERE received_at = ? AND seq % 32768 = ?
+             AND ${READABLE_ROW} AND ${shown.where} LIMIT 1`,
+        Number(params.get("received_at")),
+        Number(params.get("seq_low")),
+        ...shown.params,
+      )
+      .toArray();
+    return row &&
+      params.get("source") !== "1" &&
+      this.#isNotification(JSON.parse(row.json) as ActivityObject)
+      ? { ...row, source: 0 }
+      : null;
+  }
+
+  /**
+   * `__client/notification?received_at=…&seq_low=…` — one entry of
+   * `__client/notifications`, by its id. An entry that the list does not show
+   * (dismissed, or from a blocked account) is not found.
+   */
+  #clientNotification(request: Request): Response {
+    const row = this.#findNotification(new URL(request.url).searchParams);
+    return row
+      ? json(200, this.#renderClientRow(row))
+      : json(404, { error: "not found" } as JsonValue);
+  }
+
+  /**
+   * `__client/unread?limit=…` — how many entries `__client/notifications` has
+   * after the `since_received_at`/`tie_seq` cursor, up to `limit`. `types` and
+   * `actor` leave the others out.
+   */
+  #clientUnread(request: Request): Response {
+    const { searchParams } = new URL(request.url);
+    const limit = Number(searchParams.get("limit")) || 0;
+    const since = searchParams.get("since_received_at");
+    const actor = searchParams.get("actor");
+    const shown = this.#shownNotifications(searchParams.get("types"));
+    const rows = this.#sql.exec<{ json: string }>(
+      // The cursor first: SQLite then does the costly checks only on what is
+      // newer. An app asks for this number again and again.
+      `SELECT json FROM inbox WHERE ${READABLE_ROW}
+         ${since === null ? "" : "AND (received_at > ? OR (received_at = ? AND seq % 32768 > ?))"}
+         AND ${shown.where}
+         ${actor === null ? "" : `AND ${INBOX_ACTOR} = ?`}`,
+      ...(since === null
+        ? []
+        : [
+            Number(since),
+            Number(since),
+            Number(searchParams.get("tie_seq") ?? 0),
+          ]),
+      ...shown.params,
+      ...(actor === null ? [] : [actor]),
+    );
+    let count = 0;
+    // Row by row, so that a long list is not in memory at once.
+    for (const row of rows) {
+      if (count >= limit) break;
+      if (this.#isNotification(JSON.parse(row.json) as ActivityObject)) {
+        count += 1;
+      }
+    }
+    return json(200, { count });
+  }
+
+  /**
+   * `POST __client/dismiss?received_at=…&seq_low=…` — take one entry out of
+   * `__client/notifications` for good, or with `all=1` every one that is there
+   * now. The activities stay stored.
+   */
+  #clientDismiss(request: Request): Response {
+    if (request.headers.get(INTERNAL_HEADERS.publish) !== "1") {
+      return text(403, "Publishing is not enabled");
+    }
+    const { searchParams } = new URL(request.url);
+    if (searchParams.get("all") === "1") {
+      const { seq } = this.#sql
+        .exec<{ seq: number }>(`SELECT COALESCE(MAX(seq), 0) AS seq FROM inbox`)
+        .one();
+      this.#kvPut(CLEARED_SEQ, String(seq));
+      return json(200, {});
+    }
+    const row = this.#findNotification(searchParams);
+    if (!row) return json(404, { error: "not found" } as JsonValue);
+    this.#sql.exec(
+      `UPDATE inbox SET dismissed_at = ? WHERE seq = ?`,
+      Date.now(),
+      row.seq,
+    );
+    return json(200, {});
+  }
+
   /** Whether the owner follows one of these accounts, and it accepted. */
   #followsAny(...actors: (string | null | undefined)[]): boolean {
     return actors.some(
@@ -4695,14 +5035,6 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     // `author=<iri>` restricts a timeline read to one remote actor's rows
     // (`accounts/:id/statuses` for a remote account); the outbox is skipped.
     const author = kind === "timeline" ? url.searchParams.get("author") : null;
-    // `types=mention,follow` restricts a notifications read to these.
-    const activityTypes = (
-      url.searchParams.get("types")?.split(",") ??
-      Object.keys(NOTIFICATION_ACTIVITIES)
-    ).flatMap(
-      (type) => NOTIFICATION_ACTIVITIES[type as ListedNotification] ?? [],
-    );
-    const ownId = this.#config!.iris.id;
     const passesFilter = clientStatusFilter(
       url.searchParams,
       (activity) =>
@@ -4760,34 +5092,25 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       // `removed_at IS NULL`: a moderator-tombstoned post (#376 remove-post)
       // is excluded from the owner's own client-style reads too, not just
       // from the `Undo(Announce)` fanned out to peers.
-      "verify_state IS NOT 'failed' AND removed_at IS NULL", // defensive; see cursor-contract note
+      READABLE_ROW, // defensive; see cursor-contract note
     );
     // In SQL, not in the classify loop, so that one actor's few posts are found
     // however many other rows there are (the loop stops at MAX_SCAN_BATCHES).
     // A relayed row shows as its author's own post, and on the relaying group's
     // profile as a boost. It counts only once its origin confirmed it.
-    const where = author
-      ? `${boundWhere} AND (${INBOX_ACTOR} = ? OR relayed_by = ?)
-           AND (verify_state IS NULL OR verify_state = 'verified')`
-      : // A blocked or muted account is out of the owner's home and
-        // notifications, but its profile still shows its posts.
-        `${boundWhere} AND NOT EXISTS (
-           SELECT 1 FROM (
-             SELECT actor FROM blocked
-             UNION ALL
-             SELECT actor FROM muted WHERE (until IS NULL OR until > ?)
-               ${kind === "notifications" ? "AND notifications = 1" : ""}
-           ) hidden WHERE hidden.actor IN (${INBOX_ACTOR}, relayed_by))
-         ${kind === "notifications" ? `AND ${notificationRows(activityTypes)}` : ""}`;
-    const params = author
-      ? [...boundParams, author, author]
-      : [
-          ...boundParams,
-          Date.now(),
-          ...(kind === "notifications"
-            ? notificationParams(activityTypes, ownId)
-            : []),
-        ];
+    const shown = author
+      ? {
+          where: `(${INBOX_ACTOR} = ? OR relayed_by = ?)
+             AND (verify_state IS NULL OR verify_state = 'verified')`,
+          params: [author, author],
+        }
+      : kind === "notifications"
+        ? this.#shownNotifications(url.searchParams.get("types"))
+        : // A blocked or muted account is out of the owner's home and
+          // notifications, but its profile still shows its posts.
+          { where: notHidden(kind), params: [Date.now()] };
+    const where = `${boundWhere} AND ${shown.where}`;
+    const params = [...boundParams, ...shown.params];
 
     const order = oldestFirst ? "ASC" : "DESC";
     const matches: {
@@ -4865,9 +5188,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         const classification = this.#classifyClientEntry(activity);
         let wanted: boolean;
         if (kind === "notifications") {
-          // `notificationRows` chose the row. A post in it names the owner's
-          // address, but perhaps not as a reply or a mention.
-          wanted = classification !== null && classification !== "timeline";
+          wanted = this.#isNotification(activity);
         } else if (author) {
           // On a profile, a reply to the owner and a boost are posts too.
           // A boost of a post that is not held has nothing to show.
@@ -5019,9 +5340,9 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
    * locally, so the Mastodon client API can thread replies and render boosts.
    * Pure SQL, never a network fetch (resolving a target we do not hold stays
    * a documented gap): a reply whose `inReplyTo` names a locally-stored post
-   * carries that post's snowflake coordinates + author (`replyTo`), and a
-   * bare-IRI `Announce` of a locally-stored post carries that post's embedded
-   * object so the reblog renders with real content (`boost`).
+   * carries that post's snowflake coordinates + author (`replyTo`), and an
+   * `Announce` or a like of a locally-stored post carries that post's embedded
+   * object (`boost`), so that the reblog and the notification show the post.
    */
   #clientResolved(activity: JsonValue): {
     replyTo?: {
@@ -5098,27 +5419,20 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       }
       return resolved;
     }
-    if (type === "Announce") {
-      // Only a bare-IRI boost needs hydration — an embedded object already
-      // renders. `objectId` returns the IRI for both the bare-string and
-      // embedded-with-id shapes, but we only hydrate when the stored `object`
-      // is the bare string (an embedded object is self-sufficient).
-      const object = record.object;
-      if (typeof object === "string") {
-        const target = this.#resolveLocalObject(object);
-        if (target && target.object !== null) {
-          return {
-            boost: {
-              receivedAt: target.receivedAt,
-              seq: target.seq,
-              source: target.source,
-              authorIri: target.authorIri,
-              object: target.object,
-            },
-          };
-        }
+    if (type === "Announce" || type === "Like" || type === "EmojiReact") {
+      // Also when the activity has the post in it: that copy is the sender's.
+      const target = this.#resolveLocalObject(objectId(record.object) ?? "");
+      if (target && target.object !== null) {
+        return {
+          boost: {
+            receivedAt: target.receivedAt,
+            seq: target.seq,
+            source: target.source,
+            authorIri: target.authorIri,
+            object: target.object,
+          },
+        };
       }
-      return {};
     }
     return {};
   }
@@ -5161,7 +5475,8 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         seq: outboxRow.seq,
         source: 1,
         authorIri: this.#config!.iris.id,
-        object: parseObject(outboxRow.json),
+        // The id is that of the first row, and the text that of the last edit.
+        object: this.#lastOwnVersion(iri) ?? parseObject(outboxRow.json),
       };
     }
     // Inbox: a peer's post we have stored (and not tombstoned / failed).
@@ -5466,12 +5781,22 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       : { ...row, source: 1 };
   }
 
-  /** One stored row in the `__client/*` wire shape. */
+  /**
+   * One stored row in the `__client/*` wire shape. The owner's own post has the
+   * text of the last edit, also under the id of the row that published it.
+   */
   #renderClientRow(row: ClientRow): JsonValue {
+    const activity = JSON.parse(row.json) as Record<string, JsonValue>;
+    const isOwnPost =
+      row.source === 1 &&
+      (activity.type === "Create" || activity.type === "Update");
+    const post = isOwnPost
+      ? this.#lastOwnVersion(objectId(activity.object) ?? "")
+      : undefined;
     return this.#renderClientEntry({
       seq: row.seq,
       receivedAt: row.received_at,
-      activity: JSON.parse(row.json) as JsonValue,
+      activity: post ? { ...activity, object: post } : activity,
       relayedBy: row.relayed_by,
       source: row.source,
     });
@@ -5533,6 +5858,11 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
    * `POST __client/actor` — keep the actor document that the owner's search
    * found, so the account opens with its name and picture. The front door read
    * it from the server that owns its id. The alarm then reads the counts.
+   *
+   * With `listed=1`, the account was only on a page of someone's list. Its counts
+   * would take three requests for each account, so they wait until the owner opens
+   * it. Until then the row has `listed_at`, and goes with the lists
+   * (`#keepRemoteList`).
    */
   async #cacheFoundActor(request: Request): Promise<Response> {
     const body = await request.text();
@@ -5543,14 +5873,21 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     if (typeof id !== "string" || !isSafeTarget(id)) {
       return text(400, "Bad Request");
     }
+    const listed = new URL(request.url).searchParams.get("listed") === "1";
+    const now = Date.now();
     this.#sql.exec(
-      `INSERT INTO actor_cache (actor, json, fetched_at) VALUES (?, ?, ?)
-         ON CONFLICT(actor) DO UPDATE SET json = excluded.json, fetched_at = excluded.fetched_at`,
+      `INSERT INTO actor_cache (actor, json, fetched_at, listed_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(actor) DO UPDATE SET json = excluded.json,
+           fetched_at = excluded.fetched_at,
+           listed_at = CASE WHEN listed_at IS NULL THEN NULL
+                            ELSE excluded.listed_at END`,
       id,
       body,
-      Date.now(),
+      now,
+      listed ? now : null,
     );
-    if (this.#countsDue(id)) {
+    if (!listed && this.#countsDue(id)) {
       this.#queueActorProfile(id);
       await this.#armAlarm();
     }
@@ -5597,7 +5934,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
 
   /**
    * The known accounts that match, best first: followed ones, followers, and
-   * any whose profile is cached. `found` is one that the caller just looked up
+   * any whose profile is cached, but not one that was only on someone's list. `found` is one that the caller just looked up
    * for this query, so it matches whatever its handle is.
    */
   #searchActors(
@@ -5618,7 +5955,8 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
               json_extract(c.json, '$.url') AS url
          FROM (SELECT actor, state = 'accepted' AS followed FROM following
                UNION ALL SELECT actor, 0 FROM followers
-               UNION ALL SELECT actor, 0 FROM actor_cache) AS known
+               UNION ALL SELECT actor, 0 FROM actor_cache
+                 WHERE listed_at IS NULL) AS known
          LEFT JOIN actor_cache AS c ON c.actor = known.actor
          WHERE known.actor <> ?
          GROUP BY known.actor`,
@@ -5810,11 +6148,13 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         delivery: string | null;
         follower: number;
         accepted_at: number | null;
+        note: string | null;
       }>(
         `SELECT (SELECT state FROM following WHERE actor = ?2) AS follow_state,
                 (SELECT delivery FROM following WHERE actor = ?2) AS delivery,
                 (SELECT COUNT(*) FROM followers WHERE actor = ?1) AS follower,
-                (SELECT accepted_at FROM followers WHERE actor = ?1) AS accepted_at`,
+                (SELECT accepted_at FROM followers WHERE actor = ?1) AS accepted_at,
+                (SELECT note FROM account_note WHERE actor = ?1) AS note`,
         actor,
         followed,
       )
@@ -5832,6 +6172,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       blocking: this.#isBlocked(actor),
       muting: !!mute,
       mutingNotifications: mute?.notifications === 1,
+      note: row.note ?? "",
     };
   }
 
@@ -6459,9 +6800,11 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         );
         continue;
       }
+      // No longer only on a list: the owner opened it, or it was active here.
       this.#sql.exec(
         `INSERT INTO actor_cache (actor, json, fetched_at) VALUES (?, ?, ?)
-           ON CONFLICT(actor) DO UPDATE SET json = excluded.json, fetched_at = excluded.fetched_at`,
+           ON CONFLICT(actor) DO UPDATE SET json = excluded.json,
+             fetched_at = excluded.fetched_at, listed_at = NULL`,
         row.actor,
         JSON.stringify(doc),
         Date.now(),
@@ -6740,8 +7083,8 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
 
   /**
    * What a queued push says, from the row as it is now. `null` when there is
-   * nothing to say any more: it was undone or removed, it is old, or the owner
-   * blocked or muted the account since. `"unverified"` while its origin has not
+   * nothing to say any more: it was undone, removed or dismissed, it is old, or
+   * the owner blocked or muted the account since. `"unverified"` while its origin has not
    * confirmed a relayed activity: a push cannot be taken back.
    */
   #pushNotification(row: PushRow): PushNotification | "unverified" | null {
@@ -6753,7 +7096,8 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         verify_state: string | null;
       }>(
         `SELECT json, received_at, relayed_by, verify_state FROM inbox
-           WHERE seq = ? AND removed_at IS NULL AND received_at > ?`,
+           WHERE seq = ? AND removed_at IS NULL AND received_at > ?
+             AND ${NOT_DISMISSED}`,
         row.inbox_seq,
         Date.now() - PUSH_TTL_MS,
       )
@@ -6789,17 +7133,43 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     };
   }
 
-  /** The owner's post with this address, unless it was deleted. */
-  #ownPost(iri: string | undefined): JsonValue | undefined {
-    if (!iri || this.#ownPostDeleted(iri)) return undefined;
-    const [row] = this.#sql
+  /** The owner's post with this id as it is now, unless it was deleted. */
+  #ownPost(iri: string | undefined): Record<string, JsonValue> | undefined {
+    return !iri || this.#ownPostDeleted(iri)
+      ? undefined
+      : this.#lastOwnVersion(iri);
+  }
+
+  /**
+   * The object that the owner published last under this id, in a `Create` or an
+   * edit. A post can have its addressing only in the activity, and an edit can
+   * leave it out, or leave out the parent: then an earlier version has it.
+   */
+  #lastOwnVersion(iri: string): Record<string, JsonValue> | undefined {
+    const versions = this.#sql
       .exec<{ json: string }>(
-        `SELECT json FROM outbox WHERE json_extract(json, '$.object.id') = ?
-           ORDER BY seq DESC LIMIT 1`,
+        `SELECT json FROM outbox
+           WHERE json_extract(json, '$.object.id') = ?
+             AND json_extract(json, '$.type') IN ('Create', 'Update')
+           ORDER BY seq DESC`,
         iri,
       )
-      .toArray();
-    return row && (JSON.parse(row.json) as ActivityObject).object;
+      .toArray()
+      .map(({ json }) => JSON.parse(json) as Record<string, JsonValue>);
+    const post = versions[0]?.object as Record<string, JsonValue> | undefined;
+    if (!post) return undefined;
+    const addressed = [post, ...versions].find(
+      ({ to, cc }) => (to ?? cc) !== undefined,
+    );
+    const inReplyTo = versions
+      .map(({ object }) => (object as Record<string, JsonValue>).inReplyTo)
+      .find((parent) => parent !== undefined);
+    return {
+      ...post,
+      ...(inReplyTo === undefined ? {} : { inReplyTo }),
+      ...(addressed?.to === undefined ? {} : { to: addressed.to }),
+      ...(addressed?.cc === undefined ? {} : { cc: addressed.cc }),
+    };
   }
 
   #markVerified(seq: number, activityId: string): void {

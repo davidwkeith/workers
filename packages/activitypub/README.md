@@ -260,9 +260,10 @@ The app chooses the push service, which belongs to someone else. The message is
 encrypted for the app, so the service cannot read it. It can see the time, the
 size, the address of your site and the `contact`.
 
-In Ice Cubes, an alert has no avatar yet, and a tap on it does not open the post:
-[#681](https://github.com/davidwkeith/workers/issues/681). Without `webPush`,
-nothing is sent, and an app that asks gets `404`.
+A tap on an alert opens the post, or the account for a new follower. An alert has
+no avatar: when an avatar's address no longer gives a picture, Ice Cubes shows
+nothing useful in place of the whole alert.
+Without `webPush`, nothing is sent, and an app that asks gets `404`.
 
 ## Object integrity proofs (FEP-8b32)
 

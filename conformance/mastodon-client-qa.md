@@ -201,6 +201,22 @@ follows about 140 accounts.
    opens, and goes back when the answer is `404`. The route did not exist.
    Fixed: it answers the held posts of the thread. Fixture-tested.
 
+## Lists of followers (not run yet)
+
+On 2026-12-24, Ice Cubes on a Mac showed "Followers 24" and "No accounts found":
+the count was real, and the list was always empty. In Ice Cubes, signed in as the
+owner:
+
+- [ ] Open your own profile, then the followers and the followed accounts: the
+      same accounts as the count says, with names and pictures.
+- [ ] Open the followers of an account on another server that shows them. Scroll
+      to the end: more accounts come, and the list ends.
+- [ ] Tap an account that this site did not know: the profile opens. The counts
+      are right when you open it again.
+- [ ] Open the followers of an account that hides them: an empty list, no error.
+- [ ] Write a private note on a profile, and open the profile again: the note is
+      there.
+
 ## Profile editing (not run yet)
 
 `conformance.dwk.io` sets `editableProfile`, so this can be tested there before
@@ -242,8 +258,17 @@ and a real device. In Ice Cubes: **Settings**, then **Push Notifications**.
 - [ ] Block that account and mention the owner again: no alert.
 - [ ] Turn off one switch: no alert of that type.
 - [ ] Sign out of the app: no more alerts.
-- [ ] An alert has no avatar, and a tap does not open the post. **Expected, not a
-      bug**, until #681.
+- [ ] Tap the alert of a mention, a like and a boost: the app opens the post, also
+      when the app was closed. The alert of a follow opens the account.
+- [ ] An alert has no avatar. **Expected, not a bug**: see `icon` in
+      `spec/packages/mastodon-api.md`.
+- [ ] The list of notifications shows the owner's post under each like and boost.
+
+Ice Cubes has no button to dismiss a notification. In an app that has one, such as
+Tusky:
+
+- [ ] Clear all notifications. They do not come back after a restart of the app,
+      and the replies are still in the threads.
 
 ## Quirks surfaced (2026-12-24 Ice Cubes on iPhone, dwk.io)
 
