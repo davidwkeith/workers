@@ -18,6 +18,7 @@ import {
   repeatSeconds,
   RetryLaterError,
   MAX_PINNED_STATUSES,
+  visibility as visibilityOf,
   type BackendAccount,
   type BackendAccountSettings,
   type BackendActorProfile,
@@ -59,6 +60,7 @@ import {
   actorIri,
   objectId,
   objectType,
+  quotedObjectIri,
   type ActivityObject,
   type ActorProfile,
   type JsonValue,
@@ -67,7 +69,9 @@ import {
   escapeHtml,
   hashtags,
   mentionedHandles,
+  quoteLink,
   textToHtml,
+  withQuoteLink,
   type Mention,
 } from "./compose.js";
 import {
@@ -84,7 +88,7 @@ import { createLists } from "./mastodon-lists.js";
 import { createScheduled } from "./mastodon-scheduled.js";
 import { createServerBlocks } from "./mastodon-server-blocks.js";
 import type { ActivityPubObject } from "./object.js";
-import { classifyActivity } from "./objects.js";
+import { classifyActivity, type PostQuote } from "./objects.js";
 import {
   accountSettings,
   ownerProfile,
@@ -165,6 +169,7 @@ interface ClientHeldPost {
   readonly authorIri: string | null;
   readonly object: Record<string, unknown>;
   readonly interactions?: BackendEntry["interactions"];
+  readonly quoteApproval?: BackendEntry["quoteApproval"];
   readonly viewer?: ClientViewer;
 }
 
@@ -193,6 +198,8 @@ export interface ClientEntryRow {
   readonly boost?: ClientHeldPost;
   /** Quoted post hydrated from a local row by the DO, like `boost`. */
   readonly quote?: ClientHeldPost;
+  readonly quoteState?: BackendEntry["quoteState"];
+  readonly quoteApproval?: BackendEntry["quoteApproval"];
   readonly viewer?: ClientViewer;
   /** Only on a notification: the key of its group. */
   readonly groupKey?: string;
@@ -231,6 +238,7 @@ function toHeldPost(row: ClientHeldPost): NonNullable<BackendEntry["boost"]> {
     authorIsOwner: row.source === 1,
     object: row.object,
     interactions: row.interactions,
+    quoteApproval: row.quoteApproval,
     ...toViewer(row.viewer),
   };
 }
@@ -270,6 +278,8 @@ export function toBackendEntry(row: ClientEntryRow): BackendEntry {
       : {}),
     ...(row.boost ? { boost: toHeldPost(row.boost) } : {}),
     ...(row.quote ? { quote: toHeldPost(row.quote) } : {}),
+    ...(row.quoteState ? { quoteState: row.quoteState } : {}),
+    quoteApproval: row.quoteApproval,
     ...toViewer(row.viewer),
   };
 }
@@ -351,6 +361,17 @@ export interface ReplyTarget {
   /** The community that the post is in. */
   readonly audience?: string;
 }
+
+/** The post that a new post quotes. */
+interface QuoteTarget extends PostQuote {
+  /** Where a reader of the post goes. */
+  readonly url: string;
+  /** Not everyone can read it. */
+  readonly isPrivate: boolean;
+}
+
+const isWebAddress = (value: unknown): value is string =>
+  typeof value === "string" && /^https?:\/\//.test(value);
 
 /** A post as its own server describes it. The actor need not hold it. */
 export interface NamedPost extends ReplyTarget {
@@ -579,6 +600,43 @@ export function buildMastodonBackend(options: {
       object,
       author: author === config.iris.id ? undefined : author,
       audience,
+    };
+  };
+
+  /** The post that a new one quotes, or why the owner cannot quote it. */
+  const quoteTarget = async (
+    id: string,
+  ): Promise<QuoteTarget | BackendRefusal> => {
+    const found = await entry(id);
+    // As in Mastodon, the quote of a boost is one of the boosted post.
+    const post =
+      found?.activity.type === "Announce"
+        ? found.boost
+        : found && {
+            ...found,
+            authorIri: actorIri(found.activity.actor as JsonValue),
+            object: found.activity.object,
+          };
+    const object = post?.object as Record<string, JsonValue> | undefined;
+    const iri = objectId(object);
+    // The object of a `Follow`, say, is an address and no post.
+    if (!post?.authorIri || !object || !iri || !objectType(object)) {
+      return {
+        refused: 404,
+        message: "The post you are trying to quote does not appear to exist.",
+      };
+    }
+    if ((post.quoteApproval?.currentUser ?? "denied") === "denied") {
+      return {
+        refused: 404,
+        message: "The post you are trying to quote does not allow quoting.",
+      };
+    }
+    return {
+      object: iri,
+      author: post.authorIri,
+      url: isWebAddress(object.url) ? object.url : iri,
+      isPrivate: visibilityOf(found?.activity ?? {}, object) === "private",
     };
   };
 
@@ -1014,9 +1072,13 @@ export function buildMastodonBackend(options: {
   const postBody = (
     input: BackendEditInput,
     mentions: ReadonlyMap<string, Mention>,
+    quotedUrl?: string,
   ): Record<string, unknown> => ({
     kind: "note",
-    content: input.status ? textToHtml(input.status, mentions) : "",
+    content: withQuoteLink(
+      input.status ? textToHtml(input.status, mentions) : "",
+      quotedUrl,
+    ),
     ...(input.pictures
       ? {
           attachments: input.pictures.map(
@@ -1060,14 +1122,20 @@ export function buildMastodonBackend(options: {
   /** What the owner typed in the app, or why an app cannot change the post. */
   const typedText = async (
     id: string,
-  ): Promise<BackendStatusSource | BackendRefusal | null> => {
+  ): Promise<
+    | (BackendStatusSource & { readonly quotedUrl?: unknown })
+    | BackendRefusal
+    | null
+  > => {
     const url = entryUrl("typed", id);
     if (!url) return null;
     const response = await stub().fetch(
       new Request(url.toString(), { headers: internalHeaders() }),
     );
     return response.ok
-      ? ((await response.json()) as BackendStatusSource)
+      ? ((await response.json()) as BackendStatusSource & {
+          readonly quotedUrl?: unknown;
+        })
       : refusalOf("typed", response);
   };
 
@@ -1079,8 +1147,12 @@ export function buildMastodonBackend(options: {
     input: BackendPublishInput,
     parent?: ReplyTarget,
     known?: ReadonlyMap<string, Mention>,
+    quote?: QuoteTarget,
   ): Promise<{ readonly body: unknown } | BackendRefusal> => {
-    const { visibility = "public" } = input;
+    const { visibility: asked = "public", quotePolicy = "public" } = input;
+    // As in Mastodon, not more people than could read the quoted post.
+    const visibility =
+      quote?.isPrivate && asked !== "direct" ? "private" : asked;
     // Whether anyone who has the address can read the post.
     const isOpen = visibility === "public" || visibility === "unlisted";
     const mentions = await resolveMentions(
@@ -1105,33 +1177,58 @@ export function buildMastodonBackend(options: {
         message: "Validation failed: Mention who gets this direct post",
       };
     }
+    if (
+      visibility === "direct" &&
+      quote &&
+      quote.author !== config.iris.id &&
+      ![...mentions.values()].some(({ actor: iri }) => iri === quote.author)
+    ) {
+      return {
+        refused: 422,
+        message:
+          "Validation failed: Cannot quote a non-mentioned user in a Private Mention post.",
+      };
+    }
+    // As in Mastodon, the author gets a reply or a quote that does not name them.
+    const authors = [parent?.author, quote?.author].filter(
+      (iri) => iri !== undefined && iri !== config.iris.id,
+    );
     return {
       body: {
-        ...postBody(input, mentions),
+        ...postBody(input, mentions, quote?.url),
         ...(input.poll ? { poll: input.poll } : {}),
+        ...(quote
+          ? { quote: { object: quote.object, author: quote.author } }
+          : {}),
+        quotePolicy: isOpen ? quotePolicy : "nobody",
         visibility,
         ...(parent ? { inReplyTo: parent.object } : {}),
-        // As in Mastodon, the author gets a reply that does not name them too.
-        ...(parent?.author && isOpen ? { cc: [parent.author] } : {}),
+        ...(authors.length > 0 && isOpen ? { cc: authors } : {}),
         ...(parent?.audience && isOpen ? { audience: parent.audience } : {}),
       },
     };
   };
 
-  /** The same, with the post that `in_reply_to_id` names. */
+  /** The same, with the posts that `in_reply_to_id` and `quoted_status_id` name. */
   const composeStatus = async (
     input: BackendPublishInput,
   ): Promise<{ readonly body: unknown } | BackendRefusal> => {
     const parent = input.inReplyToId
       ? await replyTarget(input.inReplyToId)
       : undefined;
-    return parent === null
-      ? {
-          refused: 404,
-          message:
-            "The post you are trying to reply to does not appear to exist.",
-        }
-      : compose(input, parent);
+    if (parent === null) {
+      return {
+        refused: 404,
+        message:
+          "The post you are trying to reply to does not appear to exist.",
+      };
+    }
+    const quote = input.quotedStatusId
+      ? await quoteTarget(input.quotedStatusId)
+      : undefined;
+    return quote && "refused" in quote
+      ? quote
+      : compose(input, parent, undefined, quote);
   };
 
   /** What names a request, so that a repeat of it posts nothing. */
@@ -1543,7 +1640,8 @@ export function buildMastodonBackend(options: {
       const mentions = new Map(await resolveMentions(named));
       // Someone that the post names already can be on a server that is down now.
       const { object } = (await entry(id))?.activity ?? {};
-      const { tag } = (object ?? {}) as { tag?: unknown };
+      const { tag, content } = (object ?? {}) as Record<string, unknown>;
+      const quoted = quotedObjectIri(object as JsonValue | undefined);
       for (const item of Array.isArray(tag) ? (tag as unknown[]) : []) {
         const { type, href, name } = (item ?? {}) as Record<string, unknown>;
         const handle = typeof name === "string" ? name.slice(1) : "";
@@ -1561,7 +1659,14 @@ export function buildMastodonBackend(options: {
           method: "POST",
           headers: publishHeaders(),
           body: JSON.stringify({
-            ...postBody(input, mentions),
+            ...postBody(
+              input,
+              mentions,
+              // The post has no link of its own when the text had the address.
+              quoted &&
+                (quoteLink(content) ??
+                  (isWebAddress(typed.quotedUrl) ? typed.quotedUrl : quoted)),
+            ),
             lost: named.filter((h) => !mentions.has(h) && !isOwnHandle(h)),
           }),
         }),
@@ -1571,7 +1676,12 @@ export function buildMastodonBackend(options: {
         : refusalOf("edit", response);
     },
 
-    statusSource: typedText,
+    async statusSource(id: string) {
+      const typed = await typedText(id);
+      if (!typed || "refused" in typed) return typed;
+      const { text, spoilerText } = typed;
+      return { text, spoilerText };
+    },
 
     async statusHistory(id: string): Promise<readonly BackendEntry[] | null> {
       const url = entryUrl("versions", id);
@@ -1708,6 +1818,49 @@ export function buildMastodonBackend(options: {
       return response.ok
         ? toBackendEntry((await response.json()) as ClientEntryRow)
         : refusalOf("vote", response);
+    },
+
+    async setQuotePolicy(id, policy): Promise<BackendEntry | null> {
+      const url = entryUrl("quote_policy", id);
+      if (!url) return null;
+      url.searchParams.set("policy", policy);
+      const response = await stub().fetch(
+        new Request(url.toString(), {
+          method: "POST",
+          headers: publishHeaders(),
+        }),
+      );
+      if (response.status === 404) return null;
+      if (!response.ok) {
+        throw new Error(`__client/quote_policy failed (${response.status})`);
+      }
+      return toBackendEntry((await response.json()) as ClientEntryRow);
+    },
+
+    async quotes(id, query) {
+      const url = entryUrl("quotes", id);
+      return url && (await entry(id))
+        ? cursorPage("quotes", "", query, toBackendEntry, url)
+        : null;
+    },
+
+    async revokeQuote(
+      id,
+      quotingId,
+    ): Promise<BackendEntry | BackendRefusal | null> {
+      const url = entryUrl("quote_revoke", quotingId);
+      const quoted = objectId((await entry(id))?.activity.object as JsonValue);
+      if (!url || !quoted) return null;
+      url.searchParams.set("quoted", quoted);
+      const response = await stub().fetch(
+        new Request(url.toString(), {
+          method: "POST",
+          headers: publishHeaders(),
+        }),
+      );
+      return response.ok
+        ? toBackendEntry((await response.json()) as ClientEntryRow)
+        : refusalOf("quote_revoke", response);
     },
 
     async interactedWith(

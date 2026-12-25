@@ -57,6 +57,10 @@ This is the second `@dwk` package to ship a Durable Object.
 - **Polls** (`Question`): votes for the owner's polls are counted, other servers get
   the results, and the owner can post a poll and vote from a Mastodon app through
   [`@dwk/mastodon-api`](../mastodon-api/README.md).
+- **Quotes** ([FEP-044f](https://codeberg.org/fediverse/fep/src/branch/main/fep/044f/fep-044f.md)):
+  another server asks before it shows a post of the owner in a quote, and the policy of
+  that post answers. `GET <actor>/quote_authorizations/<id>` has each permission. The
+  owner can quote, set the policy and take a quote back from a Mastodon app.
 
 ## Usage
 

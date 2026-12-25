@@ -244,7 +244,7 @@ describe("POST /api/v1/statuses", () => {
   it.each([
     ["media_ids[]=1", "picture was not found"],
     ["poll[options][]=a&poll[options][]=b", "Poll must have an end"],
-    ["quoted_status_id=1", "Quote"],
+    ["quote_approval_policy=friends", "Quote approval policy"],
     ["visibility=friends", "Visibility"],
   ])("422s %s, and publishes nothing", async (field, message) => {
     await resetDb();

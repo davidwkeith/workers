@@ -21,6 +21,7 @@ import {
   buildActorDocument,
   featuredCollectionsIri,
   featuredIri,
+  quoteAuthorizationsIri,
   objectId,
   type JsonValue,
 } from "./as2.js";
@@ -447,6 +448,7 @@ export function createActivityPub(
   const followersPath = pathOf(iris.followers);
   const followingPath = pathOf(iris.following);
   const featuredPath = pathOf(featuredIri(iris));
+  const quoteAuthorizationsPath = pathOf(quoteAuthorizationsIri(iris));
   const collectionsPath = pathOf(featuredCollectionsIri(iris));
   const authorizationsPath = pathOf(authorizationsIri(iris));
   const pendingFollowingPath = `${followingPath}/pending`;
@@ -825,6 +827,7 @@ export function createActivityPub(
         path === followersPath ||
         path === followingPath ||
         path === featuredPath ||
+        path.startsWith(`${quoteAuthorizationsPath}/`) ||
         path === collectionsPath ||
         path.startsWith(`${collectionsPath}/`) ||
         path.startsWith(`${authorizationsPath}/`))

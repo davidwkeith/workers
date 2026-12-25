@@ -164,6 +164,11 @@ export function featuredIri({ id }: Pick<ActorIris, "id">): string {
   return `${id}/collections/featured`;
 }
 
+/** Where the permissions to quote the actor's posts are: one address for each. */
+export function quoteAuthorizationsIri({ id }: Pick<ActorIris, "id">): string {
+  return `${id}/quote_authorizations`;
+}
+
 /** The address of the list of the owner's collections of accounts. */
 export function featuredCollectionsIri({ id }: Pick<ActorIris, "id">): string {
   return `${id}/featured_collections`;

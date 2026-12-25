@@ -139,6 +139,7 @@ export const NOTIFICATION_TYPES = [
   "favourite",
   "reblog",
   "mention",
+  "quote",
   "follow",
 ] as const;
 
@@ -283,7 +284,41 @@ export interface BackendHeldPost {
   /** The embedded AS2 object. */
   readonly object: Record<string, unknown>;
   readonly interactions?: BackendEntry["interactions"];
+  readonly quoteApproval?: BackendQuoteApproval;
   readonly viewer?: BackendViewer;
+}
+
+/** Who can quote a new post of the owner, by the name Mastodon has for it. */
+export type QuotePolicy = "public" | "followers" | "nobody";
+
+/**
+ * What Mastodon calls the state of a quote. Only an `accepted` one shows the quoted
+ * post; `pending` waits for its author.
+ *
+ * @see https://docs.joinmastodon.org/entities/Quote/#state
+ */
+export type QuoteState =
+  | "accepted"
+  | "pending"
+  | "rejected"
+  | "revoked"
+  | "deleted"
+  | "blocked_account"
+  | "blocked_domain"
+  | "muted_account";
+
+/**
+ * Who can quote a post, as its author says.
+ *
+ * @see https://docs.joinmastodon.org/entities/QuoteApproval/
+ */
+export interface BackendQuoteApproval {
+  /** Those who can quote it at once: `public`, `followers`, `following`. */
+  readonly automatic: readonly string[];
+  /** Those whose quote the author looks at first. */
+  readonly manual: readonly string[];
+  /** The owner. `unknown`: the author's server does not say. */
+  readonly currentUser: "automatic" | "manual" | "denied" | "unknown";
 }
 
 /** A stored inbox row, AS2 JSON verbatim. */
@@ -306,6 +341,7 @@ export interface BackendEntry {
     readonly replies: number;
     readonly favourites: number;
     readonly reblogs: number;
+    readonly quotes?: number;
   };
   /** Cached actor documents keyed by IRI, never fetched in a request path. */
   readonly actorProfiles?: Readonly<Record<string, BackendActorProfile>>;
@@ -337,6 +373,13 @@ export interface BackendEntry {
    * renders `quote: null`.
    */
   readonly quote?: BackendHeldPost;
+  /**
+   * Absent when the entry quotes nothing, and for an `accepted` {@link quote}. With
+   * any other state the quoted post does not show, and {@link quote} is absent.
+   */
+  readonly quoteState?: QuoteState;
+  /** Who can quote this post; for a boost, the boosted one. Absent: nobody. */
+  readonly quoteApproval?: BackendQuoteApproval;
   /** What the owner did with this post; for a boost, with the boosted one. */
   readonly viewer?: BackendViewer;
 }
@@ -525,7 +568,7 @@ export interface BackendPicture {
  * `Note` carries.
  */
 export interface BackendEditInput {
-  /** Empty only when there are {@link pictures}. */
+  /** Empty only when there are {@link pictures}, or a quote. */
   readonly status: string;
   readonly pictures?: readonly BackendPicture[];
   /** Content warning (Mastodon `spoiler_text` → AS2 `summary`). */
@@ -561,6 +604,13 @@ export interface BackendPublishInput extends BackendEditInput {
   readonly inReplyToId?: string;
   /** Without {@link pictures}, and with a {@link status}. */
   readonly poll?: BackendPollInput;
+  /** The snowflake id of the status this one quotes. */
+  readonly quotedStatusId?: string;
+  /**
+   * Who can quote the new status. Defaults to `"public"`. It counts only for a
+   * public or unlisted one: nobody can quote the others.
+   */
+  readonly quotePolicy?: QuotePolicy;
   /**
    * The app's `Idempotency-Key`: a repeat of it MUST NOT post again. For how
    * long is in {@link repeatSeconds}.
@@ -877,7 +927,7 @@ export interface MastodonBackend {
    * Change one of the owner's own statuses, here and on the servers that got
    * it, and return it with the same id. It MUST reach the same people as before;
    * an open status can also go to accounts that it names now. A poll stays as it
-   * is. `null` for an id
+   * is, and so does a quote. `null` for an id
    * that is not the owner's status, and a refusal for one that did not come from
    * an app. Sends nothing when that changes nothing. Optional and
    * `allowWrites`-gated like {@link publishStatus}.
@@ -932,6 +982,33 @@ export interface MastodonBackend {
   vote?(
     id: string,
     choices: readonly number[],
+  ): Promise<BackendEntry | BackendRefusal | null>;
+  /**
+   * Say who can quote one of the owner's own statuses from now on, and return it;
+   * `null` for any other id. A status that not everyone can read stays as it is.
+   * Optional and `allowWrites`-gated like {@link publishStatus}.
+   */
+  setQuotePolicy?(
+    id: string,
+    policy: QuotePolicy,
+  ): Promise<BackendEntry | null>;
+  /**
+   * The held statuses that quote a held one with permission, the latest first;
+   * `null` when that is not held. Optional: without it the route answers `404`.
+   */
+  quotes?(
+    id: string,
+    query: BackendPageQuery,
+  ): Promise<BackendCursorPage<BackendEntry> | null>;
+  /**
+   * Take back the permission of `quotingId` to quote `id`, a status of the owner,
+   * tell the other servers, and return the status that has the quote. `null` when
+   * it does not quote that status now, and a refusal when its server knows no
+   * permissions. Optional and `allowWrites`-gated like {@link publishStatus}.
+   */
+  revokeQuote?(
+    id: string,
+    quotingId: string,
   ): Promise<BackendEntry | BackendRefusal | null>;
   /**
    * The held statuses that the owner did this with, the latest first. Optional:

@@ -158,6 +158,8 @@ export function credentialAccountEntity(
       note: profile?.source.note ?? htmlToMarkdown(note),
       fields: (profile?.source.fields ?? []).map(fieldEntity),
       follow_requests_count: 0,
+      // Who can quote a new post when the app does not say.
+      quote_policy: "public",
       indexable: false,
     },
   };
@@ -650,6 +652,7 @@ function heldStatusEntity(
       source: post.authorIsOwner ? 1 : 0,
       actorProfiles: entry.actorProfiles,
       interactions: post.interactions,
+      quoteApproval: post.quoteApproval,
       viewer: post.viewer,
     },
     opts,
@@ -657,22 +660,19 @@ function heldStatusEntity(
 }
 
 /**
- * Mastodon 4.5's `Quote` for a post that quotes a locally-held one: the
- * quoted post rendered as a full `Status` (from the hydrated copy, so the
- * nested status carries no quote of its own). `state` is `"accepted"`: the
- * quoted content is our own stored copy, but a FEP-044f `quoteAuthorization`
- * stamp is not verified, so this reflects "shown", not "approved by the
- * quoted author".
+ * Mastodon's `Quote`. The quoted post is a full `Status` when its author permits
+ * the quote (from the hydrated copy, so the nested status carries no quote of its
+ * own), and `null` in any other state: an app must not show it.
  */
 function quoteEntity(
   entry: BackendEntry,
-  quote: NonNullable<BackendEntry["quote"]>,
   opts: Parameters<typeof statusEntity>[1],
-): Record<string, unknown> {
-  return {
-    state: "accepted",
-    quoted_status: heldStatusEntity(entry, quote, opts),
-  };
+): Record<string, unknown> | null {
+  const { quote, quoteState: state = "accepted" } = entry;
+  if (state !== "accepted") return { state, quoted_status: null };
+  return quote
+    ? { state, quoted_status: heldStatusEntity(entry, quote, opts) }
+    : null;
 }
 
 /**
@@ -865,6 +865,7 @@ export function statusEntity(
 
   const media = mediaAttachments(object.attachment, opts.baseUrl);
   const poll = pollEntity(entry);
+  const quote = quoteEntity(entry, opts);
   const inner: Record<string, unknown> = {
     id: entry.id,
     created_at: createdAt(object.published, entry.receivedAt),
@@ -880,6 +881,7 @@ export function statusEntity(
     replies_count: entry.interactions?.replies ?? 0,
     reblogs_count: entry.interactions?.reblogs ?? 0,
     favourites_count: entry.interactions?.favourites ?? 0,
+    quotes_count: entry.interactions?.quotes ?? 0,
     favourited: entry.viewer?.favourited ?? false,
     reblogged: entry.viewer?.reblogged ?? false,
     bookmarked: entry.viewer?.bookmarked ?? false,
@@ -890,7 +892,10 @@ export function statusEntity(
     (shownTo === "public" || shownTo === "unlisted")
       ? { pinned: entry.viewer?.pinned ?? false }
       : {}),
-    content,
+    // An app hides this link and shows the quote. Without one, it has to show it.
+    content: quote
+      ? content
+      : content.replaceAll('<p class="quote-inline">', "<p>"),
     reblog: null,
     account:
       entry.source === 1 && opts.ownerAccount
@@ -904,7 +909,12 @@ export function statusEntity(
     emojis: [],
     card: null,
     poll,
-    quote: entry.quote ? quoteEntity(entry, entry.quote, opts) : null,
+    quote,
+    quote_approval: {
+      automatic: entry.quoteApproval?.automatic ?? [],
+      manual: entry.quoteApproval?.manual ?? [],
+      current_user: entry.quoteApproval?.currentUser ?? "denied",
+    },
     // The same texts as in Mastodon, which also compares the owner's own posts.
     filtered: filterResults(
       opts.filters ?? [],
@@ -998,8 +1008,8 @@ export function statusEditEntity(
 }
 
 /**
- * `Like`/`Announce`/`Follow` row, or a `Create` that replies to the owner or
- * has a `Mention` tag for the owner → `Notification`, or `null`
+ * `Like`/`Announce`/`Follow` row, or a `Create` that replies to the owner, has a
+ * `Mention` tag for the owner or quotes a post of the owner → `Notification`, or `null`
  * if the row fits none of the notification types (design doc: "Rows that
  * fit no type are omitted from this endpoint"). A `Join` is the FEP-1b12
  * membership synonym for `Follow` on a `Group` actor and renders the same
@@ -1076,13 +1086,13 @@ export function notificationEntity(
         ? (object as Record<string, unknown>)
         : {};
     const { inReplyTo, tag } = post;
-    if (
+    const isMention =
       (typeof inReplyTo === "string" && inReplyTo.startsWith(opts.baseUrl)) ||
-      mentions(tag, opts.baseUrl).some(({ id }) => id === OWNER_ACCOUNT_ID)
-    ) {
+      mentions(tag, opts.baseUrl).some(({ id }) => id === OWNER_ACCOUNT_ID);
+    if (isMention || entry.quote?.authorIsOwner) {
       return {
         ...common,
-        type: "mention",
+        type: isMention ? "mention" : "quote",
         status: statusEntity(entry, opts),
       };
     }

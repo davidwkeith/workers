@@ -119,17 +119,27 @@ export async function handleEditStatus(
   const { poll, ...fields } = raw;
   const form = statusForm(fields);
   const { mediaIds, status, spoilerText, sensitive } = form;
-  const error =
-    form.error ??
-    (form.scheduledAt
-      ? "A published post cannot be scheduled"
-      : textError(form));
-  if (error) return invalid(error);
+  if (form.error) return invalid(form.error);
+  if (form.scheduledAt) return invalid("A published post cannot be scheduled");
   const texts = readAttributes(raw["media_attributes"]);
   if (typeof texts === "string") return invalid(texts);
 
   const current = await backend.entry(id);
   if (current?.source !== 1) return recordNotFound();
+  const { quote, quoteState } = current;
+  const isQuote = Boolean(quote ?? quoteState);
+  // Mastodon ignores a quote in an edit.
+  if (
+    form.quotedStatusId &&
+    (!isQuote || (quote && quote.id !== form.quotedStatusId))
+  ) {
+    return invalid("The quote of a published post cannot change");
+  }
+  const error = textError({
+    ...form,
+    quotedStatusId: isQuote ? id : undefined,
+  });
+  if (error) return invalid(error);
   // Mastodon ignores it. The owner would think that other people see the post.
   if (
     form.visibility &&
@@ -174,7 +184,7 @@ export async function handleEditStatus(
   }
 
   // When this throws, the edit can be out all the same, so the pictures stay.
-  const entry = await backend.editStatus(id, {
+  const edited = await backend.editStatus(id, {
     status,
     ...(spoilerText === undefined ? {} : { spoilerText }),
     ...(sensitive === undefined ? {} : { sensitive }),
@@ -186,6 +196,11 @@ export async function handleEditStatus(
         }
       : {}),
   });
+  const changed =
+    edited && !("refused" in edited) && form.quotePolicy
+      ? await backend.setQuotePolicy?.(id, form.quotePolicy)
+      : null;
+  const entry = changed ?? edited;
   const isEdited = entry !== null && !("refused" in entry);
   if (store && (isEdited || !isRepeat)) {
     const used = isEdited ? ownPictureIds(ctx.config, entry) : [];

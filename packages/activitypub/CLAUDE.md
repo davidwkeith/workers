@@ -162,6 +162,12 @@ Also contributes a read-only `@dwk/mcp` tool (`createActivitypubMcpTools` →
   announce, so keep them first. Never write a vote or an `Update` with results to the
   outbox. The alarm sends results with no `#config`, so use `#iris()` there. A post
   from an app is read with `parseAppPost`: `parsePostInput` drops the poll.
+- **Quotes.** The table `quote` decides whether a quote shows (`client-quotes.ts`),
+  never what a post says about itself: anyone can write a `quoteAuthorization`. An
+  `Accept` or `Reject` of a `QuoteRequest` must not reach `#onAccept`, which would
+  confirm a follow. The permission and the policy go into the stored versions with
+  `ClientQuotes.patch`, and out with `#sendAgain`: never as an outbox row. Our own
+  `Delete` of a permission is not an outbox row either.
 - **Reports by the owner.** `#clientReport` sends the `Flag` straight to the
   account's own inbox. Never write one to the outbox, or send it with
   `#deliverAddressed`: followers would get it. `GET <actor>/reports` has only what

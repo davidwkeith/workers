@@ -21,6 +21,7 @@ import {
   type BackendPublishInput,
   type BackendRefusal,
   type MastodonBackend,
+  type QuotePolicy,
   type Visibility,
 } from "./backend.js";
 import type { BackendScheduledStatus } from "./backend-scheduled.js";
@@ -62,6 +63,24 @@ export const VISIBILITIES: readonly Visibility[] = [
   "private",
   "direct",
 ];
+
+const QUOTE_POLICIES: readonly QuotePolicy[] = [
+  "public",
+  "followers",
+  "nobody",
+];
+
+export const BAD_QUOTE_POLICY =
+  "Quote approval policy is not included in the list";
+
+/**
+ * The policy in a `quote_approval_policy`; `undefined` when the request has none,
+ * and `null` for a value that is no policy.
+ */
+export function readQuotePolicy(raw: unknown): QuotePolicy | null | undefined {
+  if (raw === undefined || raw === null || raw === "") return undefined;
+  return QUOTE_POLICIES.find((policy) => policy === raw) ?? null;
+}
 
 interface StatusForm extends Omit<BackendPublishInput, "pictures"> {
   /** The ids of uploaded pictures. */
@@ -169,6 +188,8 @@ export function statusForm(
     ...new Set((Array.isArray(media) ? media : [media]).map(String)),
   ];
   const poll = hasPoll(raw["poll"]) ? pollInput(raw["poll"]) : undefined;
+  const quotedStatusId = string("quoted_status_id");
+  const quotePolicy = readQuotePolicy(raw["quote_approval_policy"]);
   // Leaving one of these out without a word would publish something else than
   // the owner wrote, and an unknown visibility could show it to more people.
   const error =
@@ -178,8 +199,8 @@ export function statusForm(
         ? poll
         : poll && mediaIds.length > 0
           ? "A post cannot have both a poll and media attachments"
-          : string("quoted_status_id")
-            ? "Quote posts are not supported"
+          : quotePolicy === null
+            ? BAD_QUOTE_POLICY
             : raw["visibility"] && !visibility
               ? "Visibility is not included in the list"
               : undefined;
@@ -187,6 +208,8 @@ export function statusForm(
     ...(error ? { error } : {}),
     ...(visibility ? { visibility } : {}),
     ...(typeof poll === "object" ? { poll } : {}),
+    ...(quotedStatusId ? { quotedStatusId } : {}),
+    ...(quotePolicy ? { quotePolicy } : {}),
     ...(inReplyToId ? { inReplyToId } : {}),
     ...(idempotencyKey ? { idempotencyKey } : {}),
     ...(scheduledAt ? { scheduledAt } : {}),
@@ -206,8 +229,11 @@ export function textError({
   status,
   spoilerText = "",
   mediaIds,
+  poll,
+  quotedStatusId,
 }: StatusForm): string | undefined {
-  if (status.length === 0 && mediaIds.length === 0) {
+  const isQuote = quotedStatusId !== undefined && !poll;
+  if (status.length === 0 && mediaIds.length === 0 && !isQuote) {
     return "Text can't be blank";
   }
   return statusLength(status) + [...spoilerText].length > MAX_STATUS_CHARS

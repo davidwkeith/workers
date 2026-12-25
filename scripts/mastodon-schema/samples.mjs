@@ -139,6 +139,19 @@ const timeline = [
       },
     },
   ),
+  // One that waits for its author, with the policy of the post itself.
+  entry(
+    "110",
+    { object: note("110") },
+    {
+      quoteState: "pending",
+      quoteApproval: {
+        automatic: ["followers"],
+        manual: ["public"],
+        currentUser: "manual",
+      },
+    },
+  ),
   // A post that a group relayed.
   entry("106", { object: note("106") }, { relayedBy: GROUP }),
   // A poll that the owner voted in, and one that hides its results.
@@ -522,6 +535,20 @@ const backend = {
   setThreadMuted: async (id, muted) => ({
     ...ownerPost,
     viewer: { favourited: false, reblogged: false, bookmarked: false, muted },
+  }),
+  setQuotePolicy: async () => ({
+    ...ownerPost,
+    quoteApproval: {
+      automatic: ["public"],
+      manual: [],
+      currentUser: "automatic",
+    },
+  }),
+  quotes: page([timeline.find(({ id }) => id === "105")]),
+  revokeQuote: async () => ({
+    ...timeline.find(({ id }) => id === "105"),
+    quote: undefined,
+    quoteState: "revoked",
   }),
   vote: async (id) => timeline.find((item) => item.id === id) ?? null,
   setBlocking: async (actor, blocking) => ({
@@ -951,6 +978,17 @@ export const SAMPLES = [
     init: json({ choices: [0] }),
   },
   get("GET /api/v1/statuses/{id}/context", "/api/v1/statuses/101/context"),
+  get("GET /api/v1/statuses/{id}/quotes", "/api/v1/statuses/100/quotes"),
+  {
+    call: "PUT /api/v1/statuses/{id}/interaction_policy",
+    path: "/api/v1/statuses/100/interaction_policy",
+    init: { ...json({ quote_approval_policy: "public" }), method: "PUT" },
+  },
+  {
+    call: "POST /api/v1/statuses/{id}/quotes/{quoting_status_id}/revoke",
+    path: "/api/v1/statuses/100/quotes/105/revoke",
+    init: { method: "POST" },
+  },
   get("GET /api/v1/statuses/{id}/source", "/api/v1/statuses/100/source"),
   get("GET /api/v1/statuses/{id}/history", "/api/v1/statuses/100/history"),
   { call: "POST /api/v1/media", path: "/api/v1/media", init: upload() },

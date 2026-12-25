@@ -111,6 +111,10 @@ removed from `conformance/mastodon-client-api/calls.json`; else CI fails. Run
   `@dwk/activitypub` uses it too. Every field can be a stranger's. An edit keeps the
   poll when the request has none, because Ice Cubes never sends it: do not follow
   Mastodon there, or an edit of the text deletes the votes.
+- **Quotes (`quotes.ts`).** Only `accepted` has the quoted post in the answer: in any
+  other state its author did not permit it, or the owner hides them. The link in a
+  `quote-inline` paragraph keeps its class only when the status has a `quote`, because
+  apps hide that paragraph.
 - **Filters only mark a post.** `filter-match.ts` fills `Status.filtered`, and the
   app hides the post. Each route that answers with a post gives
   `await statusFilters(ctx)` to `statusEntity`; a route that forgets it shows what

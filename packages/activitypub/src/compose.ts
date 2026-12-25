@@ -111,6 +111,25 @@ export function textToHtml(text: string, mentions: Mentions): string {
     .join("");
 }
 
+/**
+ * The HTML of a post that quotes the one at `url`, if any, with a link for a server or
+ * an app that knows no quotes. The others hide the class, as in Mastodon.
+ */
+export function withQuoteLink(html: string, url: string | undefined): string {
+  if (url === undefined) return html;
+  const address = escapeHtml(url);
+  return html.includes(`href="${address}"`)
+    ? html
+    : `<p class="quote-inline">RE: <a href="${address}" rel="nofollow noopener">${address}</a></p>${html}`;
+}
+
+/** The address in the link that {@link withQuoteLink} made. */
+export function quoteLink(html: unknown): string | undefined {
+  const [, address] =
+    /^<p class="quote-inline">RE: <a href="([^"]*)"/.exec(String(html)) ?? [];
+  return address?.replace(/&amp;/g, "&");
+}
+
 /** The handle that a link to an account stands for, from the `Mention` tags. */
 function handleOf(user: string, href: string, tag: unknown): string {
   const names = (Array.isArray(tag) ? tag : [tag]).flatMap((item: unknown) => {

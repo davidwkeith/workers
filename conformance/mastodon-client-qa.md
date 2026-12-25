@@ -477,6 +477,27 @@ that account follows the owner.
 - [ ] Edit the text of a poll in Ice Cubes: the poll and its votes stay.
 - [ ] No notification says that a poll ended. **Expected, not a bug**.
 
+## Quotes (not run yet)
+
+The site needs `allowWrites`. The owner and an account on a Mastodon server (4.5 or
+later) follow each other. Elk shows its quote functions for each post that says who can
+quote it. Ice Cubes, Phanpy and Mastodon for iOS show theirs only when the server reports
+the API version of Mastodon 4.5, which this package does not. Use Elk, and look at the
+answers in the others.
+
+- [ ] Quote a public post of the other account. It is pending at first. After some
+      seconds the quoted post shows, also on the other server.
+- [ ] Quote it with no text of your own.
+- [ ] From the Mastodon server, quote a public post of the owner: the server shows the
+      quote as approved, and the owner gets one notification.
+- [ ] Look at the list of quotes of the post, and take the quote back. The post is no
+      longer in the quote, in the app and on the Mastodon server.
+- [ ] Set the policy of a post to nobody. The Mastodon server refuses a new quote.
+- [ ] On the Mastodon server, take back the owner's quote of the first step: the app
+      does not show the post any more.
+- [ ] Quote a post of the owner from Misskey: it is in the list, and the app cannot take
+      it back. **Expected, not a bug**.
+
 ## Live updates (not run yet)
 
 Use Ice Cubes, and Phanpy in a browser. An account that the owner follows is on a

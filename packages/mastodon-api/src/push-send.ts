@@ -46,7 +46,7 @@ export interface PushNotification {
   readonly actor: string;
   readonly profile?: BackendActorProfile | null;
   /**
-   * The AS2 object that it is about: the post with the mention, or the owner's
+   * The AS2 object that it is about: the post with the mention or quote, or the owner's
    * own that was liked or boosted. Absent for a follow and a request to follow.
    */
   readonly post?: unknown;
@@ -85,7 +85,15 @@ function truncate(text: string, max: number): string {
 /** The start of a post or a bio, as text. */
 function excerpt(html: unknown): string {
   return typeof html === "string"
-    ? truncate(htmlToText(html.slice(0, MAX_HTML_CHARS)), MAX_BODY_CHARS)
+    ? truncate(
+        htmlToText(
+          html
+            .slice(0, MAX_HTML_CHARS)
+            // The address of the quoted post would fill the alert.
+            .replace(/^<p class="quote-inline">[^]*?<\/p>/, ""),
+        ),
+        MAX_BODY_CHARS,
+      )
     : "";
 }
 
@@ -93,6 +101,7 @@ const TITLES: Readonly<
   Record<PushNotification["type"], (name: string) => string>
 > = {
   mention: (name) => `You were mentioned by ${name}`,
+  quote: (name) => `${name} quoted your post`,
   favourite: (name) => `${name} favorited your post`,
   reblog: (name) => `${name} boosted your post`,
   follow: (name) => `${name} is now following you`,

@@ -27,6 +27,7 @@ import {
   mentionsActor,
   objectId,
   objectType,
+  quoteAuthorizationsIri,
   quotedObjectIri,
   sameOrigin,
   wantsActivityJson,
@@ -56,6 +57,9 @@ import {
   type BackendHashtag,
   type BackendList,
   type BackendListSettings,
+  type BackendQuoteApproval,
+  type QuotePolicy,
+  type QuoteState,
 } from "@dwk/mastodon-api";
 import { readBodyCapped, safeFetch } from "@dwk/safe-fetch";
 import type { SignatureProfile } from "@dwk/http-signatures";
@@ -90,6 +94,18 @@ import {
   readVote,
   withResults,
 } from "./client-polls.js";
+import {
+  asksPermission,
+  ClientQuotes,
+  interactionPolicy,
+  permitsQuote,
+  quoteApproval,
+  quoteAuthorization,
+  readQuoteRequest,
+  withQuoteTerms,
+  type QuoteRow,
+  type StoredQuoteState,
+} from "./client-quotes.js";
 import {
   ClientScheduled,
   refusedTime,
@@ -154,6 +170,7 @@ import {
   postAddressing,
   POST_CONTEXT,
   type PostInput,
+  type PostQuote,
 } from "./objects.js";
 import { hasLink, linkText } from "./post-links.js";
 import { INTERNAL_HEADERS, type ForwardedConfig } from "./config.js";
@@ -209,6 +226,7 @@ export const ALARM_QUEUES = [
   "push_queue",
   "poll_update",
   "scheduled_post",
+  "quote",
   "featured_in",
 ] as const;
 
@@ -419,15 +437,19 @@ const NOTIFICATION_ACTIVITIES: Readonly<
   Record<ListedNotification, readonly string[]>
 > = {
   mention: ["Create"],
+  quote: ["Create"],
   favourite: ["Like", "EmojiReact"],
   reblog: ["Announce"],
   follow: ["Follow", "Join"],
 };
 /** The activity types for a `types=mention,follow` parameter; all without one. */
-const activityTypesOf = (types: string | null): readonly string[] =>
-  (types?.split(",") ?? Object.keys(NOTIFICATION_ACTIVITIES)).flatMap(
-    (type) => NOTIFICATION_ACTIVITIES[type as ListedNotification] ?? [],
-  );
+const activityTypesOf = (types: string | null): readonly string[] => [
+  ...new Set(
+    (types?.split(",") ?? Object.keys(NOTIFICATION_ACTIVITIES)).flatMap(
+      (type) => NOTIFICATION_ACTIVITIES[type as ListedNotification] ?? [],
+    ),
+  ),
+];
 /** SQL for the types of an `Announce`d object that is an activity, not a post. */
 const ANNOUNCED_ACTIVITY_TYPES = [
   ...RELAYED_ACTIVITY_TYPES,
@@ -677,6 +699,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
   };
   /** The votes in polls. */
   readonly #polls: ClientPolls;
+  readonly #quotes: ClientQuotes;
   readonly #streams: ClientStreams;
   /** New activities whose live event waits for the profile of an actor. */
   #unnamed: { readonly seq: number; readonly actors: readonly string[] }[] = [];
@@ -1204,6 +1227,8 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     this.#serverBlocks = new ServerBlocks(this.#sql);
     this.#polls = new ClientPolls(this.#sql);
     this.#foldPollUpdates();
+    this.#quotes = new ClientQuotes(this.#sql);
+    this.#indexStoredQuotes();
     this.#streams = new ClientStreams(this.ctx);
     this.#conversations = new ClientConversations(this.#sql);
     this.#scheduled = new ClientScheduled(this.#sql);
@@ -1290,6 +1315,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       this.#processProfileUpdate();
       const due = await this.#processDeliveries();
       const verified = await this.#processVerifications();
+      const quotes = await this.#processQuoteChecks();
       const profiles = await this.#processActorProfiles();
       const pushes = await this.#processPushes();
       return json(200, {
@@ -1298,6 +1324,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
           due +
           resolved +
           verified +
+          quotes +
           profiles +
           pushes +
           collections,
@@ -1666,6 +1693,16 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       }
       return this.#clientHandles(request);
     }
+    for (const [route, answer] of [
+      ["quotes", () => this.#clientQuotes(request)],
+      ["quote_policy", () => this.#clientQuotePolicy(request)],
+      ["quote_revoke", () => this.#clientQuoteRevoke(request)],
+    ] as const) {
+      if (path !== `${pathOf(iris.id)}/__client/${route}`) continue;
+      return request.headers.get(INTERNAL_HEADERS.internal) === "1"
+        ? answer()
+        : text(404, "not found");
+    }
 
     if (path === pathOf(iris.followers)) {
       return this.#serveCollection(request, iris.followers, "followers");
@@ -1674,6 +1711,9 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       return this.#serveCollection(request, iris.following, "following");
     }
     if (path === pathOf(featuredIri(iris))) return this.#serveFeatured();
+    if (path.startsWith(`${pathOf(quoteAuthorizationsIri(iris))}/`)) {
+      return this.#serveQuoteAuthorization(new URL(path, iris.id).href);
+    }
     if (
       path === pathOf(featuredCollectionsIri(iris)) ||
       path.startsWith(`${pathOf(featuredCollectionsIri(iris))}/`) ||
@@ -1907,8 +1947,12 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         if (await this.#onCollectionChange(activity)) break;
         await this.#onModerationRemove(activity, config);
         break;
+      case "QuoteRequest":
+        await this.#onQuoteRequest(activity);
+        break;
       case "Accept":
       case "Reject":
+        if (await this.#onQuoteAnswer(activity)) break;
         // Before a follow, because an `Accept` does not have to name its follow.
         if (this.#exchange.onAnswer(activity)) await this.#armAlarm();
         else if (type === "Accept") this.#onAccept(activity);
@@ -1916,6 +1960,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         break;
       case "Delete":
         this.#onDelete(activity);
+        await this.#onPermissionDeleted(activity);
         await this.#armAlarm();
         break;
       case "Create":
@@ -1938,7 +1983,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         // Neither a post nor for anyone else: a vote is a secret of the voter,
         // and new results are part of the post that is stored already.
         if (await this.#receiveVote(activity)) break;
-        if (this.#receivePollResults(activity)) {
+        if (await this.#receiveSamePost(activity)) {
           this.#streamResults(activity.object, actorIri(activity.actor));
           break;
         }
@@ -2317,6 +2362,621 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     return new Set(targets.filter((target) => target !== undefined));
   }
 
+  // -- quotes ----------------------------------------------------------------
+
+  /** Whether this is the address of a post of the owner, also of a deleted one. */
+  #isOwnPost(iri: string | undefined): boolean {
+    return (
+      iri !== undefined &&
+      this.#sql
+        .exec<{ n: number }>(
+          `SELECT EXISTS (SELECT 1 FROM outbox
+             WHERE json_extract(json, '$.object.id') = ?
+               AND json_extract(json, '$.type') = 'Create') AS n`,
+          iri,
+        )
+        .one().n > 0
+    );
+  }
+
+  /**
+   * Someone asks to quote a post of the owner. The policy in the post answers at
+   * once. A quote that the owner took back stays refused, and a permitted one keeps
+   * its permission also when the policy is another one now.
+   */
+  async #onQuoteRequest(activity: ActivityObject): Promise<void> {
+    const request = readQuoteRequest(activity);
+    if (!request || !this.#isOpenPost(request.quoted)) return;
+    const { id, actor, quoted, post } = request;
+    const { iris } = this.#config!;
+    const known = this.#quotes.of(post, actor);
+    const before = known?.quoted === quoted ? known : undefined;
+    const isRevoked = this.#quotes.isRevoked(post, quoted);
+    const isPermitted =
+      before?.state === "accepted" && before.approval !== null;
+    const { currentUser } = quoteApproval(this.#ownPost(quoted), iris.id, {
+      actor,
+      isFollower: () => this.#relationship(actor).followedBy,
+      isFollowed: () => this.#relationship(actor).following,
+    });
+    const isAccepted =
+      isPermitted || (!isRevoked && currentUser === "automatic");
+    const approval = isPermitted
+      ? before.approval
+      : `${quoteAuthorizationsIri(iris)}/${crypto.randomUUID()}`;
+    if (!isPermitted && !isRevoked) {
+      this.#quotes.put({
+        post,
+        actor,
+        quoted,
+        author: null,
+        state: isAccepted ? "accepted" : "rejected",
+        request: null,
+        approval: isAccepted ? approval : null,
+      });
+    }
+    if (isSafeTarget(actor)) {
+      const name = isAccepted ? "accepts" : "rejects";
+      this.#enqueuePendingDelivery(
+        actor,
+        JSON.stringify(
+          withQuoteTerms({
+            "@context": AS2_NS,
+            id: `${iris.id}#${name}/quote_requests/${crypto.randomUUID()}`,
+            type: isAccepted ? "Accept" : "Reject",
+            actor: iris.id,
+            to: [actor],
+            object: {
+              id,
+              type: "QuoteRequest",
+              actor,
+              object: quoted,
+              instrument: post,
+            },
+            ...(isAccepted ? { result: approval } : {}),
+          }),
+        ),
+      );
+    }
+    if (!isPermitted) this.#showQuote(post, actor);
+    await this.#armAlarm();
+  }
+
+  /**
+   * The state of a quote of the owner's post changed. The post with it can be here
+   * already; when it is not, `#storeInbox` does this.
+   */
+  #showQuote(post: string, actor: string): void {
+    this.#streamResults(post, actor);
+    const row = this.#editedRow({ seq: Number.MAX_SAFE_INTEGER }, {
+      actor,
+      object: post,
+    } as ActivityObject);
+    if (!row) return;
+    const activity = JSON.parse(row.json) as ActivityObject;
+    if (activity.type !== "Create") return;
+    this.#applyNotificationPolicy(row.seq, activity);
+    this.#queuePush(row.seq, activity);
+    this.#tellApps(() => this.#streamNotification(row.seq));
+  }
+
+  /** The permission for a quote of the owner's post, for anyone who asks. */
+  #serveQuoteAuthorization(iri: string): Response {
+    const quote = this.#quotes
+      .withApproval(iri)
+      .find(
+        ({ state, quoted }) => state === "accepted" && this.#isOpenPost(quoted),
+      );
+    return quote
+      ? json(
+          200,
+          withQuoteTerms({
+            "@context": AS2_NS,
+            ...quoteAuthorization(quote, this.#iris().id),
+          }),
+        )
+      : text(404, "Not Found");
+  }
+
+  /** Ask the author of a post for the permission to quote it. */
+  #askToQuote(
+    post: Record<string, JsonValue>,
+    { object: quoted, author }: PostQuote,
+  ): void {
+    const { id: me } = this.#iris();
+    const isOwn = author === me;
+    const request = `${me}#quote_requests/${crypto.randomUUID()}`;
+    this.#quotes.put({
+      post: post.id as string,
+      actor: me,
+      quoted,
+      author,
+      state: isOwn ? "accepted" : "pending",
+      request: isOwn ? null : request,
+      approval: null,
+    });
+    if (isOwn || !isSafeTarget(author)) return;
+    this.#enqueuePendingDelivery(
+      author,
+      JSON.stringify({
+        "@context": POST_CONTEXT,
+        id: request,
+        type: "QuoteRequest",
+        actor: me,
+        object: quoted,
+        // The author can read the post before they decide.
+        instrument: withoutBlindAddressing(post),
+      }),
+    );
+  }
+
+  /**
+   * An `Accept` or `Reject` of a `QuoteRequest` of the owner. `true` when it is
+   * one, also when it changes nothing: it must not count for a follow.
+   */
+  async #onQuoteAnswer({
+    type,
+    actor,
+    object,
+    result,
+  }: ActivityObject): Promise<boolean> {
+    const quote = this.#quotes.requested(objectId(object) ?? "");
+    const author = actorIri(actor);
+    if (!quote || !author || quote.author !== author) {
+      return objectType(object) === "QuoteRequest";
+    }
+    const approval = objectId(result);
+    if (type === "Reject") {
+      this.#settleOwnQuote(
+        quote,
+        quote.state === "accepted" ? "revoked" : "rejected",
+        null,
+      );
+    } else if (
+      quote.state === "pending" &&
+      approval &&
+      isSafeTarget(approval) &&
+      sameOrigin(approval, author)
+    ) {
+      this.#settleOwnQuote(quote, "accepted", approval);
+    }
+    await this.#armAlarm();
+    return true;
+  }
+
+  /**
+   * A quote in a post of the owner has another state. The permission is in the post
+   * itself, so everyone who has the post gets it again.
+   */
+  #settleOwnQuote(
+    quote: QuoteRow,
+    state: StoredQuoteState,
+    approval: string | null,
+  ): void {
+    if (quote.state === state) return;
+    this.#quotes.settle(quote, state, approval);
+    this.#changeOwnPost(quote.post, {
+      quoteAuthorization: approval ?? undefined,
+    });
+  }
+
+  /** Change these fields of a post of the owner, here and everywhere it is. */
+  #changeOwnPost(
+    iri: string,
+    fields: Readonly<Record<string, JsonValue | undefined>>,
+  ): void {
+    const before = this.#ownPost(iri);
+    this.#quotes.patch("outbox", iri, this.#iris().id, fields);
+    const post = this.#ownPost(iri);
+    if (!before || !post) return;
+    if (JSON.stringify(before) === JSON.stringify(post)) {
+      // For the apps alone: only the state is another one.
+      this.#streamPublished({ type: "Update", object: post });
+      return;
+    }
+    this.#renewQueuedPost(iri, post);
+    this.#sendAgain(post);
+  }
+
+  /** The author of a quoted post took the permission back. */
+  async #onPermissionDeleted(activity: ActivityObject): Promise<void> {
+    const deleter = actorIri(activity.actor);
+    const gone = objectId(activity.object);
+    if (!deleter || !gone) return;
+    for (const quote of this.#quotes.withApproval(gone)) {
+      const author =
+        quote.author ?? this.#resolveLocalObject(quote.quoted)?.authorIri;
+      if (author && author !== deleter) continue;
+      if (!sameOrigin(deleter, quote.quoted)) continue;
+      if (quote.actor === this.#iris().id) {
+        this.#settleOwnQuote(quote, "revoked", null);
+      } else {
+        this.#quotes.settle(quote, "revoked", quote.approval);
+        this.#streamResults(quote.post, quote.actor);
+      }
+    }
+    await this.#armAlarm();
+  }
+
+  /**
+   * Keep what a post from the inbox quotes. A post says itself that it has the
+   * permission, so the alarm checks that; for a post of the owner, the
+   * `QuoteRequest` decides, and nothing in the post does.
+   */
+  #keepQuote(activity: ActivityObject, isRelayed: boolean): void {
+    const { type, object } = activity;
+    const actor = actorIri(activity.actor);
+    const post = objectId(object);
+    if (type !== "Create" && type !== "Update") return;
+    if (!actor || !post || !sameOrigin(actor, post)) return;
+    const before = this.#quotes.of(post, actor);
+    // A group can say anything in the name of the author.
+    if (before && isRelayed) return;
+    const quoted = quotedObjectIri(object);
+    if (!quoted) {
+      if (before) this.#quotes.forget(post, actor);
+      return;
+    }
+    const known = before?.quoted === quoted ? before : undefined;
+    const fields = object as Record<string, JsonValue>;
+    const quote = { post, actor, quoted, author: null, request: null };
+    if (this.#isOwnPost(quoted)) {
+      if (known) return;
+      const state = this.#quotes.isRevoked(post, quoted)
+        ? "revoked"
+        : asksPermission(fields)
+          ? "pending"
+          : "accepted";
+      this.#quotes.put({ ...quote, state, approval: null });
+      return;
+    }
+    const author = this.#resolveLocalObject(quoted)?.authorIri ?? null;
+    if (!asksPermission(fields) || author === actor) {
+      this.#quotes.put({ ...quote, author, state: "accepted", approval: null });
+      return;
+    }
+    const approval = objectId(fields.quoteAuthorization) ?? null;
+    if (known && known.approval === approval) return;
+    const isReadable =
+      approval !== null &&
+      isSafeTarget(approval) &&
+      sameOrigin(approval, quoted);
+    this.#quotes.put(
+      { ...quote, author, state: "pending", approval },
+      { check: isReadable },
+    );
+    // The alarm tells the open apps, and can wake without a config.
+    if (isReadable && this.#config) {
+      this.#kvPut("iris", JSON.stringify(this.#config.iris));
+    }
+  }
+
+  /** The quotes in the posts that an older version stored. Once. */
+  #indexStoredQuotes(): void {
+    if (this.#kvGet("quotesIndexed")) return;
+    // One post at a time: all of them can be too much for the memory.
+    const rows = this.#sql
+      .exec<{ seq: number }>(
+        `SELECT seq FROM inbox
+           WHERE instr(json, 'quote') > 0 AND ${READABLE_ROW}
+             AND ${INBOX_TYPE} IN ('Create', 'Update')
+           ORDER BY seq`,
+      )
+      .toArray();
+    for (const { seq } of rows) {
+      const { json, relayed_by: relayedBy } = this.#sql
+        .exec<{ json: string; relayed_by: string | null }>(
+          `SELECT json, relayed_by FROM inbox WHERE seq = ?`,
+          seq,
+        )
+        .one();
+      try {
+        this.#keepQuote(JSON.parse(json) as ActivityObject, relayedBy !== null);
+      } catch {
+        // This runs in the constructor: one strange post must not stop the actor.
+      }
+    }
+    this.#kvPut("quotesIndexed", "1");
+  }
+
+  /**
+   * Take what is new in a post that says the same as before: a permission, a policy
+   * or the results of a poll. `false` when there is more, and it must be stored.
+   */
+  async #receiveSamePost(activity: ActivityObject): Promise<boolean> {
+    const isPermission = await this.#receivePermission(activity);
+    return this.#receivePollResults(activity) || isPermission;
+  }
+
+  /**
+   * An `Update` that changes only who can quote the post, or the permission for its
+   * own quote. Mastodon sends one after each `Accept`. It goes into the stored
+   * versions, because a row of its own would show as a new post. `true` when that is
+   * all of it, apart from the results of a poll.
+   */
+  async #receivePermission(activity: ActivityObject): Promise<boolean> {
+    const { type, object } = activity;
+    const author = actorIri(activity.actor);
+    const iri = objectId(object);
+    if (
+      type !== "Update" ||
+      !author ||
+      !iri ||
+      objectType(object) === undefined
+    )
+      return false;
+    const held = this.#resolveLocalObject(iri, READABLE_ROW, author);
+    const before = held?.source === 0 ? held.object : null;
+    if (!before || typeof before !== "object") return false;
+    const [old, post] = [before, object] as Record<string, JsonValue>[];
+    const fields = {
+      quoteAuthorization: post!.quoteAuthorization,
+      interactionPolicy: post!.interactionPolicy,
+    };
+    const isSame = (Object.keys(fields) as (keyof typeof fields)[]).every(
+      (field) => JSON.stringify(old![field]) === JSON.stringify(fields[field]),
+    );
+    if (
+      isSame ||
+      !sameVersion(old!, post!) ||
+      quotedObjectIri(old) !== quotedObjectIri(post) ||
+      !isSamePoll(readPoll(old), readPoll(post))
+    ) {
+      return false;
+    }
+    this.#quotes.patch("inbox", iri, author, fields);
+    this.#keepQuote(activity, false);
+    await this.#armAlarm();
+    return true;
+  }
+
+  /**
+   * Read the permissions that posts of others name, from the server of the quoted
+   * author. Only an answer decides; without one, the quote stays `pending`.
+   */
+  async #processQuoteChecks(): Promise<number> {
+    const due = this.#quotes.due(DELIVERY_BATCH);
+    if (due.length === 0) return 0;
+    const max = this.#deliveryPolicy("deliveryMaxAttempts", 8);
+    const base = this.#deliveryPolicy("deliveryBaseDelayMs", 60_000);
+    const start = Date.now();
+    for (const quote of due) {
+      if (Date.now() - start >= LOOKUP_BUDGET_MS) break;
+      const approval = quote.approval!;
+      let doc: unknown;
+      let isGone = false;
+      try {
+        const { response, url } = await safeFetch(
+          fetch,
+          approval,
+          { headers: await this.#signedGetHeaders(approval) },
+          { allowedSchemes: ["https:"], timeoutMs: OUTBOUND_TIMEOUT_MS },
+        );
+        const type = response.headers.get("content-type");
+        const isTheirs = sameOrigin(url, approval);
+        isGone =
+          isTheirs && (response.status === 404 || response.status === 410);
+        if (!response.ok) {
+          await response.body?.cancel();
+        } else if (!isTheirs || !isActivityMediaType(type)) {
+          // From another server, or a file that someone uploaded: no permission.
+          await response.body?.cancel();
+          doc = null;
+        } else {
+          const body = await readBodyCapped(
+            response,
+            ACTOR_PROFILE_MAX_BODY_BYTES,
+          );
+          doc = body === null ? undefined : (JSON.parse(body) as unknown);
+        }
+      } catch {
+        doc = undefined;
+      }
+      // The post can have another permission by now, or be deleted.
+      const now = this.#quotes.of(quote.post, quote.actor);
+      if (now?.approval !== approval || now.state !== "pending") continue;
+      if (doc === undefined && !isGone) {
+        const isLast = quote.attempts + 1 >= max;
+        this.#quotes.retry(quote, isLast ? null : base * 2 ** quote.attempts);
+        continue;
+      }
+      const state = isGone
+        ? "revoked"
+        : permitsQuote(doc, quote)
+          ? "accepted"
+          : "pending";
+      this.#quotes.settle(quote, state, approval);
+      this.#streamResults(quote.post, quote.actor);
+    }
+    await this.#armAlarm();
+    return due.length;
+  }
+
+  /**
+   * The state of a quote that `quote` has no row for. A post from the site has none.
+   * For a post of someone else, the row can be about another quote, or gone, because
+   * the post changed: then nothing says that this one is permitted.
+   */
+  #unkeptQuote(
+    object: JsonValue | undefined,
+    quoted: string,
+  ): StoredQuoteState {
+    const post = objectId(object);
+    if (post && this.#quotes.isRevoked(post, quoted)) return "revoked";
+    const asks = asksPermission((object ?? {}) as Record<string, JsonValue>);
+    return asks && !this.#isOwnPost(post) ? "pending" : "accepted";
+  }
+
+  /** What an app shows of the quote in a post (`object`) by `actor`. */
+  #quoteState(
+    object: JsonValue | undefined,
+    actor: string | undefined,
+    quoted: string,
+    author: string | null | undefined,
+  ): QuoteState {
+    const quote = this.#quotes.of(objectId(object) ?? "", actor ?? "");
+    const state =
+      quote?.quoted === quoted
+        ? quote.state
+        : this.#unkeptQuote(object, quoted);
+    if (state !== "accepted") return state;
+    if (!author) return this.#ownPostDeleted(quoted) ? "deleted" : state;
+    if (this.#isAccountBlocked(author)) return "blocked_account";
+    if (this.#serverBlocks.has(author)) return "blocked_domain";
+    return this.#muteOf(author) ? "muted_account" : state;
+  }
+
+  /** Who can quote a post, and whether the owner can. */
+  #quoteApproval(
+    activity: Record<string, JsonValue>,
+    author: string | null | undefined,
+  ): BackendQuoteApproval | undefined {
+    const { id: me } = this.#iris();
+    if (!author) return undefined;
+    const approval = quoteApproval(activity.object, author, {
+      actor: me,
+      isFollower: () => this.#relationship(author).following,
+      isFollowed: () => this.#relationship(author).followedBy,
+    });
+    const isOpen =
+      author === me ? !isDirect(activity) : isForEveryone(activity);
+    return isOpen ? approval : { ...approval, currentUser: "denied" };
+  }
+
+  /**
+   * `__client/quotes?received_at=…&seq_low=…&source=…` — the held posts that quote
+   * a held post with permission, with the cursors of `__client/interacted`.
+   */
+  #clientQuotes(request: Request): Response {
+    const url = new URL(request.url);
+    const post = this.#heldPost(url);
+    if (!post) return json(404, { error: "not found" } as JsonValue);
+    const rows = this.#cursorPage<{ post: string; actor: string }>(
+      `(SELECT seq, post, actor FROM quote
+          WHERE quoted = ?4 AND state = 'accepted')`,
+      url.searchParams,
+      post.iri,
+    );
+    const items = rows.flatMap(({ post: iri, actor }) => {
+      const held = this.#isHidden(actor)
+        ? null
+        : this.#resolveLocalObject(iri, READABLE_ROW, actor);
+      const row = held && this.#clientRowBySeq(held.source, held.seq);
+      return row ? [this.#renderClientRow(row)] : [];
+    });
+    return json(200, {
+      items,
+      // Of the rows, as in `#clientInteracted`.
+      first: rows[0]?.seq ?? null,
+      last: rows.at(-1)?.seq ?? null,
+    });
+  }
+
+  /**
+   * `__client/quote_policy?received_at=…&seq_low=…&source=1&policy=…` — say who can
+   * quote a post of the owner from now on, and answer the post. Nothing changes for
+   * a post that not everyone can read.
+   */
+  async #clientQuotePolicy(request: Request): Promise<Response> {
+    if (request.headers.get(INTERNAL_HEADERS.publish) !== "1") {
+      return text(403, "Publishing is not enabled");
+    }
+    const url = new URL(request.url);
+    const row = this.#findClientRow(url);
+    const { type, object } = JSON.parse(row?.json ?? "{}") as ActivityObject;
+    const iri = objectId(object);
+    if (
+      row?.source !== 1 ||
+      !iri ||
+      (type !== "Create" && type !== "Update") ||
+      !POST_SHAPES.includes(objectType(object))
+    ) {
+      return json(404, { error: "not found" } as JsonValue);
+    }
+    const policy = interactionPolicy(
+      url.searchParams.get("policy") as QuotePolicy,
+      this.#config!.iris,
+    );
+    const before = this.#ownPost(iri)?.interactionPolicy;
+    if (
+      this.#isOpenPost(iri) &&
+      JSON.stringify(before) !== JSON.stringify(policy)
+    ) {
+      this.#changeOwnPost(iri, { interactionPolicy: policy });
+      await this.#armAlarm();
+    }
+    return json(200, this.#renderClientRow(this.#clientRowBySeq(1, row.seq)!));
+  }
+
+  /** An edit from the site that does not say who can quote the post keeps that. */
+  #keepPolicy(activity: Record<string, JsonValue>): Record<string, JsonValue> {
+    const { type, object } = activity;
+    if (type !== "Update" || objectType(object) === undefined) return activity;
+    const post = object as Record<string, JsonValue>;
+    const kept = this.#ownPost(objectId(post))?.interactionPolicy;
+    return kept === undefined || post.interactionPolicy !== undefined
+      ? activity
+      : withQuoteTerms({
+          ...activity,
+          object: { ...post, interactionPolicy: kept },
+        });
+  }
+
+  /**
+   * `__client/quote_revoke?received_at=…&seq_low=…&source=…&quoted=<iri>` — take
+   * back the permission for the quote in this held post, tell everyone, and answer
+   * the post. `404` when it does not quote that post of the owner now.
+   */
+  async #clientQuoteRevoke(request: Request): Promise<Response> {
+    if (request.headers.get(INTERNAL_HEADERS.publish) !== "1") {
+      return text(403, "Publishing is not enabled");
+    }
+    const { iris } = this.#config!;
+    const url = new URL(request.url);
+    const post = this.#heldPost(url);
+    const writer =
+      post && actorIri((JSON.parse(post.row.json) as ActivityObject).actor);
+    const quote = writer && this.#quotes.of(post.iri, writer);
+    const quoted = url.searchParams.get("quoted") ?? "";
+    if (
+      !quote ||
+      quote.quoted !== quoted ||
+      quote.state !== "accepted" ||
+      !this.#ownPost(quoted)
+    ) {
+      return json(404, { error: "not found" } as JsonValue);
+    }
+    const { approval, actor } = quote;
+    if (approval === null) {
+      const reason =
+        actor === iris.id
+          ? "This is your own quote. Delete the post that has it"
+          : "The other server does not know the permission to quote, so nobody can take this quote back";
+      return json(422, { error: `Validation failed: ${reason}` } as JsonValue);
+    }
+    for (const ended of this.#quotes.revoke(quote)) {
+      this.#deliverAddressed(
+        withQuoteTerms({
+          "@context": AS2_NS,
+          id: `${ended.approval}#delete`,
+          type: "Delete",
+          actor: iris.id,
+          to: [PUBLIC_AUDIENCE],
+          cc: [iris.followers, ended.actor],
+          object: quoteAuthorization(ended, iris.id),
+        }),
+      );
+      this.#streamResults(ended.post, ended.actor);
+    }
+    await this.#armAlarm();
+    return json(
+      200,
+      this.#renderClientRow(
+        this.#clientRowBySeq(post.row.source, post.row.seq)!,
+      ),
+    );
+  }
+
   /** Handle `Delete` of an actor: drop it from followers if present. */
   #onDelete(activity: ActivityObject): void {
     const gone = objectId(activity.object);
@@ -2348,15 +3008,15 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     for (const { seq } of dropped) this.#forgetHashtags(seq);
     if (!this.#isHidden(deleter)) this.#streamGone(dropped);
     if (dropped.length > 0 && sameOrigin(gone, deleter)) {
-      this.#forgetInteractions(gone);
+      this.#forgetInteractions(gone, deleter);
     }
   }
 
   /**
-   * Forget what the owner did with a post that is deleted. Nothing is sent:
+   * Forget what the owner did with a post that `actor` deleted. Nothing is sent:
    * every server drops the likes and boosts of a post with the post.
    */
-  #forgetInteractions(object: string): void {
+  #forgetInteractions(object: string, actor: string): void {
     this.#sql.exec(
       `DELETE FROM outbox WHERE id IN (
          SELECT json_extract(activity, '$.id') FROM client_interaction
@@ -2365,6 +3025,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     );
     this.#sql.exec(`DELETE FROM client_interaction WHERE object = ?`, object);
     this.#polls.forget(object);
+    this.#quotes.onDeleted(object, actor);
   }
 
   /** Whether an actor is banned from this `Group` (#376). */
@@ -2681,6 +3342,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     if (stored) {
       this.#indexHashtags(0, stored.seq, receivedAt, activity);
       if (!relay) this.#keepDirectPost(0, stored.seq, receivedAt, activity);
+      this.#keepQuote(activity, !!relay);
       this.#applyNotificationPolicy(stored.seq, activity);
       this.#queuePush(stored.seq, activity);
     }
@@ -2850,13 +3512,14 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       input = needed;
     }
 
-    const activity = this.#asOutboxActivity(input, config.iris);
+    let activity = this.#asOutboxActivity(input, config.iris);
     if (CONTENT_TYPES.has(activity.type)) {
       // Guessing the readers of a post could show it to everyone.
       if (hasUnreadableAddressing(activity)) {
         return text(400, "`to`, `cc`, `bto` and `bcc` must name actors by id");
       }
       this.#keepReaders(activity);
+      activity = this.#keepPolicy(activity);
       // The post itself stays public, with the text before the edit.
       if (
         activity.type === "Update" &&
@@ -4009,6 +4672,12 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     // follower fan-out, no community delivery, no alarm. `#clientPublish`
     // never sets this, so its live-posting behavior is unchanged.
     if (!opts.skipDelivery) this.#deliverAddressed(activity, input.audience);
+    if (input.quote) {
+      this.#askToQuote(
+        activity.object as Record<string, JsonValue>,
+        input.quote,
+      );
+    }
     return { activityId, activity };
   }
 
@@ -4107,33 +4776,42 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         const closed = new Date(poll.endsAt ?? Date.now()).toISOString();
         this.#storeResults(iri, before, false, closed);
       }
-      const { id } = this.#iris();
-      const post = this.#ownPost(iri)!;
-      const activity: Record<string, JsonValue> = {
-        "@context": POST_CONTEXT as JsonValue,
-        id: `${id}#updates/${crypto.randomUUID()}`,
-        type: "Update",
-        actor: id,
-        published: new Date().toISOString(),
-        ...(post.to === undefined ? {} : { to: post.to }),
-        ...(post.cc === undefined ? {} : { cc: post.cc }),
-        object: post,
-      };
-      // This one has the text of an edit that still waits, too.
-      this.#dropQueued(
-        iri,
-        ({ type, object: queued }) =>
-          type === "Update" && objectId(queued) === iri,
-      );
-      this.#deliverAddressed(
-        activity,
-        typeof post.audience === "string" ? post.audience : undefined,
-      );
-      this.#deliverToVoters(iri, activity);
-      this.#streamPublished(activity);
+      this.#sendAgain(this.#ownPost(iri)!);
       if (isEnded) this.#polls.forget(iri);
       else if (poll.endsAt) this.#polls.schedule(iri, poll.endsAt);
     }
+  }
+
+  /**
+   * Send a post of the owner again to everyone who has it, because something in it
+   * changed that is not its text. The `Update` is not in the outbox, where it would
+   * look like a post, and it has no new `updated`.
+   */
+  #sendAgain(post: Record<string, JsonValue>): void {
+    const { id } = this.#iris();
+    const iri = post.id as string;
+    const activity: Record<string, JsonValue> = {
+      "@context": POST_CONTEXT as JsonValue,
+      id: `${id}#updates/${crypto.randomUUID()}`,
+      type: "Update",
+      actor: id,
+      published: new Date().toISOString(),
+      ...(post.to === undefined ? {} : { to: post.to }),
+      ...(post.cc === undefined ? {} : { cc: post.cc }),
+      object: post,
+    };
+    // This one has the text of an edit that still waits, too.
+    this.#dropQueued(
+      iri,
+      ({ type, object: queued }) =>
+        type === "Update" && objectId(queued) === iri,
+    );
+    this.#deliverAddressed(
+      activity,
+      typeof post.audience === "string" ? post.audience : undefined,
+    );
+    this.#deliverToVoters(iri, activity);
+    this.#streamPublished(activity);
   }
 
   /** Deliver news about a poll to the voters whom its addressing does not name. */
@@ -4648,11 +5326,13 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     }
     this.#dropQueued(
       object,
-      ({ type, object: queued }) =>
-        (type === "Create" || type === "Update") && objectId(queued) === object,
+      ({ type, object: queued, instrument }) =>
+        ((type === "Create" || type === "Update") &&
+          objectId(queued) === object) ||
+        (type === "QuoteRequest" && objectId(instrument) === object),
     );
     this.#deliverToVoters(object, activity);
-    this.#forgetInteractions(object);
+    this.#forgetInteractions(object, this.#iris().id);
     // The owner can delete a post and send the same text again.
     this.#sql.exec(`DELETE FROM client_post WHERE outbox_id = ?`, post.id);
     this.#sql.exec(
@@ -4841,7 +5521,8 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
 
   /**
    * `__client/typed?received_at=…&seq_low=…&source=1` — the {@link AppText} of a
-   * post that came from an app, as it is now. Refused as `#appPost` says.
+   * post that came from an app, as it is now, with the web address of the held post
+   * that it quotes. Refused as `#appPost` says.
    */
   #clientTyped(request: Request): Response {
     const found = this.#appPost(new URL(request.url));
@@ -4856,13 +5537,18 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       )
       .toArray();
     const typed = JSON.parse(last?.app_text ?? "{}") as AppText;
-    const { content, summary, tag } = this.#lastOwnVersion(found.object) ?? {};
+    const post = this.#lastOwnVersion(found.object) ?? {};
+    const { content, summary, tag } = post;
+    const quoted = quotedObjectIri(post);
+    const { url: quotedUrl } = (this.#resolveLocalObject(quoted ?? "")
+      ?.object ?? {}) as Record<string, JsonValue>;
     const html = (value: JsonValue | undefined) =>
       typeof value === "string" ? htmlToText(value, tag) : "";
     return json(200, {
       // Nobody kept the text of an older post, so it comes from the HTML.
       text: typed.text ?? html(content),
       spoilerText: typed.spoilerText ?? (typed.text ? "" : html(summary)),
+      ...(quotedUrl === undefined ? {} : { quotedUrl }),
     });
   }
 
@@ -7471,8 +8157,10 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     | "reblog"
     | "mention"
     | "tagged"
+    | "quote"
     | "follow"
     | null {
+    const ownId = this.#iris().id;
     const type = activity.type;
     if (type === "Create" || type === "Update") {
       // A reply/mention targeting this actor is a notification, not a
@@ -7487,19 +8175,16 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         object && typeof object === "object" && !Array.isArray(object)
           ? (object as Record<string, JsonValue>).inReplyTo
           : undefined;
-      if (
-        typeof inReplyTo === "string" &&
-        inReplyTo.startsWith(this.#config!.iris.id)
-      ) {
+      if (typeof inReplyTo === "string" && inReplyTo.startsWith(ownId)) {
         return "mention";
       }
       const objType = objectType(activity.object);
       if (POST_SHAPES.includes(objType)) {
         // A post that names this actor without a reply to it. The caller also
         // keeps it in the timeline when the owner follows its author.
-        return mentionsActor(object, this.#config!.iris.id)
-          ? "tagged"
-          : "timeline";
+        if (mentionsActor(object, ownId)) return "tagged";
+        // The same for one that quotes a post of this actor.
+        return this.#isOwnPost(quotedObjectIri(object)) ? "quote" : "timeline";
       }
       return null;
     }
@@ -7516,7 +8201,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     const classification = this.#classifyClientEntry(activity);
     return (
       classification === "timeline" ||
-      (classification === "tagged" &&
+      ((classification === "tagged" || classification === "quote") &&
         this.#followsAny(actorIri(activity.actor), relayedBy))
     );
   }
@@ -7529,29 +8214,44 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     seq: number,
     activity: ActivityObject,
   ): ListedNotification | null {
-    const classification = this.#classifyClientEntry(activity);
-    if (classification === null || classification === "timeline") return null;
-    const type = classification === "tagged" ? "mention" : classification;
+    const type = this.#notificationName(activity);
+    if (!type) return null;
     const activityTypes = NOTIFICATION_ACTIVITIES[type];
     const { n } = this.#sql
       .exec<{ n: number }>(
         `SELECT COUNT(*) AS n FROM inbox
            WHERE seq = ? AND ${notificationRows(activityTypes)}`,
         seq,
-        ...notificationParams(activityTypes, this.#config!.iris.id),
+        ...notificationParams(activityTypes, this.#iris().id),
       )
       .one();
     return n > 0 ? type : null;
   }
 
+  /** What an activity would be as a notification, whoever's post it is about. */
+  #notificationName(activity: ActivityObject): ListedNotification | null {
+    const classification = this.#classifyClientEntry(activity);
+    if (classification === "timeline") return null;
+    if (classification === "tagged") return "mention";
+    if (classification === "quote") {
+      // Until the owner's policy permits it, the quote does not show.
+      const quote = this.#quotes.of(
+        objectId(activity.object) ?? "",
+        actorIri(activity.actor) ?? "",
+      );
+      return quote?.state === "accepted" ? "quote" : null;
+    }
+    return classification;
+  }
+
   /**
    * Whether an activity in a row that `notificationRows` chose is a
-   * notification. A post there names the owner's address, but perhaps not as a
-   * reply or a mention.
+   * notification, of one of these types (`activityTypesOf`). A post there names the
+   * owner's address, but perhaps not as a reply, a mention or a quote.
    */
-  #isNotification(activity: ActivityObject): boolean {
-    const classification = this.#classifyClientEntry(activity);
-    return classification !== null && classification !== "timeline";
+  #isNotification(activity: ActivityObject, types: string | null): boolean {
+    const name = this.#notificationName(activity);
+    return name !== null && (types?.split(",").includes(name) ?? true);
   }
 
   /**
@@ -7575,7 +8275,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         ${actor === null ? "" : `AND ${INBOX_ACTOR} = ?`}`,
       params: [
         Date.now(),
-        ...notificationParams(activityTypes, this.#config!.iris.id),
+        ...notificationParams(activityTypes, this.#iris().id),
         ...(actor === null ? [] : [actor]),
       ],
     };
@@ -7776,7 +8476,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       .toArray();
     return row &&
       params.get("source") !== "1" &&
-      this.#isNotification(JSON.parse(row.json) as ActivityObject)
+      this.#isNotification(JSON.parse(row.json) as ActivityObject, null)
       ? { ...row, source: 0 }
       : null;
   }
@@ -7828,7 +8528,8 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     // Row by row, so that a long list is not in memory at once.
     for (const row of rows) {
       if (count >= limit) break;
-      if (this.#isNotification(JSON.parse(row.json) as ActivityObject)) {
+      const activity = JSON.parse(row.json) as ActivityObject;
+      if (this.#isNotification(activity, searchParams.get("types"))) {
         count += 1;
       }
     }
@@ -7883,6 +8584,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       isNotification: (seq) =>
         this.#isNotification(
           JSON.parse(this.#clientRowBySeq(0, seq)!.json) as ActivityObject,
+          searchParams.get("types"),
         ),
     };
     const page = {
@@ -8188,7 +8890,10 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
           (list ? this.#lists.has(list.id, row.relayed_by) : true);
         let wanted: boolean;
         if (kind === "notifications") {
-          wanted = this.#isNotification(activity);
+          wanted = this.#isNotification(
+            activity,
+            url.searchParams.get("types"),
+          );
         } else if (author) {
           // On a profile, a reply to the owner and a boost are posts too.
           // A boost of a post that is not held has nothing to show. What a
@@ -8208,6 +8913,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
             (classification === "timeline" ||
               classification === "mention" ||
               classification === "tagged" ||
+              classification === "quote" ||
               (activity.type === "Announce" && showsBoost()));
         } else if (isPublicList) {
           wanted =
@@ -8217,7 +8923,8 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
           wanted =
             (classification === "timeline" ||
               classification === "mention" ||
-              classification === "tagged") &&
+              classification === "tagged" ||
+              classification === "quote") &&
             this.#isListed(list, activity, isRelayed);
         } else {
           wanted = this.#isHomePost(activity, row.relayed_by);
@@ -8403,6 +9110,8 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       authorIri: string | null;
       object: JsonValue;
     };
+    /** Absent when {@link quote} shows, or when nothing is quoted. */
+    quoteState?: QuoteState;
   } {
     const record = activity as Record<string, JsonValue>;
     const type = record.type;
@@ -8426,6 +9135,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
           authorIri: string | null;
           object: JsonValue;
         };
+        quoteState?: QuoteState;
       } = {};
       if (typeof inReplyTo === "string") {
         const target = this.#resolveLocalObject(inReplyTo);
@@ -8444,8 +9154,14 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       const quoted = quotedObjectIri(object);
       if (quoted) {
         const target = this.#resolveLocalObject(quoted);
-        const isHidden = this.#isBlocked(target?.authorIri ?? "");
-        if (target && target.object !== null && !isHidden) {
+        const state = this.#quoteState(
+          object,
+          actorIri(record.actor),
+          quoted,
+          target?.authorIri,
+        );
+        if (state !== "accepted") resolved.quoteState = state;
+        else if (target && target.object !== null) {
           resolved.quote = {
             receivedAt: target.receivedAt,
             seq: target.seq,
@@ -8570,6 +9286,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     replies: number;
     favourites: number;
     reblogs: number;
+    quotes: number;
   } {
     const record = activity as Record<string, JsonValue>;
     const object = record.object;
@@ -8578,7 +9295,9 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     const targets = [objectId_, activityId].filter(
       (value): value is string => !!value,
     );
-    if (targets.length === 0) return { replies: 0, favourites: 0, reblogs: 0 };
+    if (targets.length === 0) {
+      return { replies: 0, favourites: 0, reblogs: 0, quotes: 0 };
+    }
     const placeholders = targets.map(() => "?").join(", ");
     const row = this.#sql
       .exec<{ replies: number; favourites: number; reblogs: number }>(
@@ -8608,6 +9327,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       replies: row.replies + ownReplies,
       favourites: row.favourites + (own.liked ? 1 : 0),
       reblogs: row.reblogs + (own.boosted ? 1 : 0),
+      quotes: objectId_ ? this.#quotes.count(objectId_) : 0,
     };
   }
 
@@ -8883,16 +9603,31 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     readonly relayedBy: string | null;
     readonly source?: 0 | 1;
   }): JsonValue {
-    const { replyTo, boost, quote } = this.#clientResolved(entry.activity);
-    const stateOf = (activity: JsonValue) => {
+    const { replyTo, boost, quote, quoteState } = this.#clientResolved(
+      entry.activity,
+    );
+    const stateOf = (
+      activity: JsonValue,
+      author: string | null | undefined,
+      post = activity,
+    ) => {
       const viewer = this.#clientViewer(activity);
       return {
         interactions: this.#clientInteractions(activity, viewer),
         viewer,
+        quoteApproval: this.#quoteApproval(
+          post as Record<string, JsonValue>,
+          author,
+        ),
       };
     };
     // A boost names the same post, so it has the same state.
-    const state = stateOf(entry.activity);
+    const state = boost
+      ? stateOf(entry.activity, boost.authorIri, { object: boost.object })
+      : stateOf(
+          entry.activity,
+          actorIri((entry.activity as ActivityObject).actor),
+        );
     // An absent (`undefined`) field is dropped by `JSON.stringify`.
     return {
       ...entry,
@@ -8907,7 +9642,11 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       ),
       replyTo,
       boost: boost && { ...boost, ...state },
-      quote: quote && { ...quote, ...stateOf({ object: quote.object }) },
+      quote: quote && {
+        ...quote,
+        ...stateOf({ object: quote.object }, quote.authorIri),
+      },
+      quoteState,
     } as unknown as JsonValue;
   }
 
@@ -10250,6 +10989,8 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     // The activity of a follow stays in the inbox when the follow ends, and when
     // the owner answers the request.
     const { followedBy, requestedBy } = this.#relationship(actor);
+    // The owner took the quote back.
+    if (row.type === "quote" && !this.#notificationName(activity)) return null;
     if (row.type === "follow" && !followedBy) return null;
     if (row.type === "follow_request" && !requestedBy) return null;
     if (
@@ -10264,7 +11005,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       actor,
       profile: this.#cachedActorProfile(actor),
       post:
-        row.type === "mention"
+        row.type === "mention" || row.type === "quote"
           ? activity.object
           : row.type === "follow" || row.type === "follow_request"
             ? undefined
@@ -10741,6 +11482,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     this.#processProfileUpdate();
     await this.#processDeliveries();
     await this.#processVerifications();
+    await this.#processQuoteChecks();
     await this.#processActorProfiles();
     // After the profiles, so that a push can name an account that is new here.
     await this.#processPushes();

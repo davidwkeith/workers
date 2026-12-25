@@ -305,6 +305,103 @@ describe("live updates", () => {
     expect(seen).toEqual(["update", "notification"]);
   });
 
+  it("sends a quote when it is permitted, and when that ends", async () => {
+    const { site, token, app } = await start();
+    const publish = async (body: Record<string, string>) => {
+      const response = await site.api("POST", "/api/v1/statuses", token, body);
+      return (await response.json()) as Json;
+    };
+    const own = await publish({ status: "Quote me" });
+    await app.nextIs("update");
+    const post = note("Look", { quote: own.uri });
+    const request = {
+      id: `${ALICE}#requests/1`,
+      type: "QuoteRequest",
+      object: own.uri,
+      instrument: post,
+    };
+    await site.receive({ type: "Create", object: post });
+    const waiting = await app.nextIs("update");
+    expect(waiting.quote).toEqual({ state: "pending", quoted_status: null });
+    await site.receive(request);
+    const permitted = await app.nextIs("status.update");
+    expect(permitted).toMatchObject({
+      id: waiting.id,
+      quote: { state: "accepted", quoted_status: { id: own.id } },
+    });
+    expect(await app.nextIs("notification")).toMatchObject({
+      type: "quote",
+      status: { id: waiting.id },
+    });
+    const revoke = `/api/v1/statuses/${own.id}/quotes/${waiting.id}/revoke`;
+    expect((await site.api("POST", revoke, token)).status).toBe(200);
+    const ended = await app.nextIs("status.update");
+    expect(ended.quote).toEqual({ state: "revoked", quoted_status: null });
+
+    // The owner quotes Alice, and she answers.
+    await site.receive({ type: "Create", object: note("My post") });
+    const theirs = await app.nextIs("update");
+    const quoting = await publish({
+      status: "",
+      quoted_status_id: theirs.id as string,
+    });
+    expect((await app.nextIs("update")).quote).toMatchObject({
+      state: "pending",
+    });
+    const [asked] = await site.sql(
+      `SELECT request FROM quote ORDER BY seq DESC`,
+    );
+    await site.receive({
+      type: "Accept",
+      object: asked!.request,
+      result: `${ALICE}/approvals/1`,
+    });
+    expect(await app.nextIs("status.update")).toMatchObject({
+      id: quoting.id,
+      quote: { state: "accepted", quoted_status: { id: theirs.id } },
+    });
+  });
+
+  it("sends a quote that the alarm confirms, also after a sleep", async () => {
+    const { site, app } = await start();
+    await site.follow(BOB);
+    const theirs = note("Quote me", { attributedTo: BOB });
+    await site.receive({ type: "Create", actor: BOB, object: theirs });
+    await app.nextIs("update");
+    const approval = `${BOB}/approvals/1`;
+    const post = note("Look", {
+      quote: theirs.id,
+      quoteAuthorization: approval,
+    });
+    await site.receive({ type: "Create", object: post });
+    expect((await app.nextIs("update")).quote).toMatchObject({
+      state: "pending",
+    });
+    await evictDurableObject(site.stub);
+    await site.sql(`UPDATE quote SET next_at = 1`);
+    vi.stubGlobal("fetch", async () =>
+      Response.json(
+        {
+          id: approval,
+          type: "QuoteAuthorization",
+          attributedTo: BOB,
+          interactingObject: post.id,
+          interactionTarget: theirs.id,
+        },
+        { headers: { "content-type": "application/activity+json" } },
+      ),
+    );
+    try {
+      await runDurableObjectAlarm(site.stub);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect((await app.nextIs("status.update")).quote).toMatchObject({
+      state: "accepted",
+      quoted_status: { uri: theirs.id },
+    });
+  });
+
   it("keeps the connection while the object sleeps", async () => {
     const { site, app } = await start(undefined, "");
     await app.ask("subscribe", "user");
