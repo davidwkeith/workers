@@ -11,6 +11,7 @@ import { refuseUnlessOwner } from "./authorize.js";
 import type { BackendInteraction } from "./backend.js";
 import { entryNeedsOwnerAccount, statusEntity } from "./entities.js";
 import { mastodonError, recordNotFound, unprocessable } from "./errors.js";
+import { statusFilters } from "./filters.js";
 import { accountPage } from "./follows.js";
 import type { RouteContext } from "./handler.js";
 import { pageQuery } from "./pagination.js";
@@ -41,8 +42,11 @@ export async function handleStatuses(ctx: RouteContext): Promise<Response> {
   const ownerAccount = entries.some(entryNeedsOwnerAccount)
     ? await ownerCredentialAccount(ctx)
     : undefined;
+  const filters = await statusFilters(ctx);
   return Response.json(
-    entries.map((entry) => statusEntity(entry, { baseUrl, ownerAccount })),
+    entries.map((entry) =>
+      statusEntity(entry, { baseUrl, ownerAccount, filters }),
+    ),
   );
 }
 

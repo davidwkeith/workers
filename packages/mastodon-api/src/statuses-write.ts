@@ -33,6 +33,7 @@ import {
   recordNotFound,
   unprocessable,
 } from "./errors.js";
+import { statusFilters } from "./filters.js";
 import type { RouteContext } from "./handler.js";
 import {
   backendPicture,
@@ -305,15 +306,22 @@ async function releasePictures(
 }
 
 export async function ownStatus(
-  { config }: RouteContext,
+  ctx: RouteContext,
   backend: MastodonBackend,
   entry: BackendEntry,
 ): Promise<Response> {
+  const { config } = ctx;
   const account = await backend.account();
   return Response.json(
     statusEntity(entry, {
       baseUrl: config.baseUrl,
       ownerAccount: credentialAccountEntity(config, account),
+      // The write is done. An error here would tell the app that it is not, and
+      // the owner could post again.
+      filters: await statusFilters(ctx).catch((error: unknown) => {
+        console.error("@dwk/mastodon-api: filters were not read", error);
+        return [];
+      }),
     }),
   );
 }
