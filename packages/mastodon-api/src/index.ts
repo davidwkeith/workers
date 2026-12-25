@@ -63,6 +63,7 @@ export type {
   BackendPicture,
   BackendPublishInput,
   BackendRefusal,
+  BackendReportInput,
   Visibility,
 } from "./backend.js";
 export { MAX_PINNED_STATUSES, repeatSeconds } from "./backend.js";

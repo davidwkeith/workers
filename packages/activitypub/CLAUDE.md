@@ -141,6 +141,10 @@ Also contributes a read-only `@dwk/mcp` tool (`createActivitypubMcpTools` →
   announce, so keep them first. Never write a vote or an `Update` with results to the
   outbox. The alarm sends results with no `#config`, so use `#iris()` there. A post
   from an app is read with `parseAppPost`: `parsePostInput` drops the poll.
+- **Reports by the owner.** `#clientReport` sends the `Flag` straight to the
+  account's own inbox. Never write one to the outbox, or send it with
+  `#deliverAddressed`: followers would get it. `GET <actor>/reports` has only what
+  others report.
 - **Muted threads.** `#storeInbox` dismisses what arrives in one, so nothing else
   has to know about the mute. Do not add a check to `notificationRows`.
 - **Remote interactions.** `createRemoteInteraction` (`remote-interaction.ts`) is

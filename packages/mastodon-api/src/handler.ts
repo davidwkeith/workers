@@ -70,6 +70,7 @@ import {
   handleGetPush,
   handleUpdatePush,
 } from "./push.js";
+import { handleCreateReport } from "./reports.js";
 import {
   handleCancelScheduled,
   handleGetScheduledStatus,
@@ -156,6 +157,7 @@ const ROUTES: ReadonlyMap<string, RouteHandler> = new Map<string, RouteHandler>(
     ["GET /api/v1/bookmarks", (ctx) => handleInteractedWith(ctx, "bookmark")],
     ["GET /api/v1/blocks", (ctx) => handleHiddenAccounts(ctx, "blocked")],
     ["GET /api/v1/mutes", (ctx) => handleHiddenAccounts(ctx, "muted")],
+    ["POST /api/v1/reports", handleCreateReport],
     ["GET /api/v1/lists", handleLists],
     ["POST /api/v1/lists", handleCreateList],
     ["POST /api/v1/push/subscription", handleCreatePush],
