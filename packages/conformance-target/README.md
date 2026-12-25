@@ -285,6 +285,25 @@ topics and check what this hub sends on. So `/websub` takes the topics
 `https://websub.rocks/hub/<number>/pub/<token>` and the home page, and refuses
 all others. Give the suite the hub URL `https://conformance.dwk.io/websub`.
 
+For each test, open its page, enter the hub URL and press **Start**. When the
+page shows "Subscription Confirmed!", press **Create Post**. The page then
+gives its verdict. Tests 103 and 104 have a second part on the same page, and
+the last part of 104 passes when no notification arrives.
+
+The site keeps no public report, so write the verdicts here and the date in
+`conformance/status.json` (`@dwk/websub` → suites → `websub.rocks/hub`).
+Results of the run on 2026-12-25 (UTC):
+
+| Test | Subject                                            | Result |
+| ---- | -------------------------------------------------- | ------ |
+| 100  | Typical subscriber request                         | pass   |
+| 101  | Subscription with a secret (`sha256` signature)    | pass   |
+| 102  | Additional parameters in the request               | pass   |
+| 103  | Re-subscription before the subscription expires    | pass   |
+| 104  | Unsubscription                                     | pass   |
+| 105  | Plaintext topic                                    | pass   |
+| 106  | JSON topic                                         | pass   |
+
 ## Running the remoteStorage API suite
 
 The [suite](https://github.com/remotestorage/api-test-suite) needs three access
