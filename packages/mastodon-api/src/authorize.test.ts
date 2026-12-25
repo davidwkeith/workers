@@ -26,6 +26,8 @@ const SCOPED: readonly (readonly [string, string])[] = [
   ["/api/v1/statuses/1/context", "read:statuses"],
   ["/api/v1/statuses/1/source", "read:statuses"],
   ["/api/v1/statuses/1/history", "read:statuses"],
+  ["/api/v1/scheduled_statuses", "read:statuses"],
+  ["/api/v1/scheduled_statuses/1", "read:statuses"],
   ["/api/v1/notifications", "read:notifications"],
   ["/api/v2/notifications", "read:notifications"],
   ["/api/v1/notifications/1", "read:notifications"],
@@ -93,6 +95,13 @@ const backend: MastodonBackend = {
     delete: async () => {},
     add: async () => null,
     remove: async () => {},
+  },
+  scheduled: {
+    create: async () => ({ refused: 422, message: "" }),
+    page: async () => ({ entries: [] }),
+    get: async (id) => ({ id, scheduledAt: 0, input: { status: "later" } }),
+    reschedule: async () => null,
+    cancel: async () => null,
   },
 };
 

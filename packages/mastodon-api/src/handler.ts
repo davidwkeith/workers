@@ -64,6 +64,12 @@ import {
   handleGetPush,
   handleUpdatePush,
 } from "./push.js";
+import {
+  handleCancelScheduled,
+  handleGetScheduledStatus,
+  handleReschedule,
+  handleScheduledStatuses,
+} from "./scheduled-statuses.js";
 import { handleAccountSearch, handleSearch } from "./search.js";
 import { handleGetStatus, handleGetStatusContext } from "./statuses.js";
 import {
@@ -128,6 +134,7 @@ const ROUTES: ReadonlyMap<string, RouteHandler> = new Map<string, RouteHandler>(
     ["GET /api/v1/statuses", handleStatuses],
     ...FILTER_ROUTES,
     ["POST /api/v1/statuses", handleCreateStatus],
+    ["GET /api/v1/scheduled_statuses", handleScheduledStatuses],
     ["POST /api/v1/media", handleUploadMedia],
     ["POST /api/v2/media", handleUploadMedia],
     ["GET /api/v1/notifications", handleNotifications],
@@ -169,6 +176,9 @@ const DYNAMIC_ROUTES: readonly [string, RegExp, DynamicRouteHandler][] = [
   ["PUT", /^\/api\/v1\/statuses\/([^/]+)$/, handleEditStatus],
   ["GET", /^\/api\/v1\/statuses\/([^/]+)\/source$/, handleStatusSource],
   ["GET", /^\/api\/v1\/statuses\/([^/]+)\/history$/, handleStatusHistory],
+  ["GET", /^\/api\/v1\/scheduled_statuses\/([^/]+)$/, handleGetScheduledStatus],
+  ["PUT", /^\/api\/v1\/scheduled_statuses\/([^/]+)$/, handleReschedule],
+  ["DELETE", /^\/api\/v1\/scheduled_statuses\/([^/]+)$/, handleCancelScheduled],
   ...(["favourite", "reblog", "bookmark"] as const).flatMap((kind) =>
     [true, false].map((active): (typeof DYNAMIC_ROUTES)[number] => [
       "POST",
