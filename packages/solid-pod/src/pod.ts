@@ -1279,6 +1279,7 @@ export class SolidPodObject extends DurableObject<SolidPodEnv> {
         // child keys concatenate correctly. The router normalizes this, but the
         // backend is a public seam, so guard here too.
         const dest = collectionDest(from, to);
+        refuseOwnCollection(from, dest);
         // RFC 4918 §9.8.5: COPY onto a destination whose immediate parent
         // doesn't exist must 409, not auto-vivify it (same bug class as
         // MKCOL/PUT — litmus copymove `copy_nodestcoll`).
@@ -1313,6 +1314,7 @@ export class SolidPodObject extends DurableObject<SolidPodEnv> {
         // MOVE is always Depth: infinity (RFC 4918 §9.9.3): copy the whole
         // subtree, then drop the source.
         const dest = collectionDest(from, to);
+        refuseOwnCollection(from, dest);
         // Same missing-destination-parent guard as COPY (RFC 4918 §9.9.4).
         if (!this.#hasExistingParent(store, dest)) {
           throw new WebdavResourceConflict("missing destination parent");
@@ -1874,6 +1876,16 @@ function jsonResponse(status: number, body: unknown): Response {
 /** A collection's COPY/MOVE destination must itself be a collection path. */
 function collectionDest(from: string, to: string): string {
   return isContainer(from) && !to.endsWith("/") ? `${to}/` : to;
+}
+
+/**
+ * To overwrite a collection is to delete it first. When the source is in it, the
+ * source would go too. The router refuses this; the backend is a public seam.
+ */
+function refuseOwnCollection(from: string, to: string): void {
+  if (isContainer(to) && from.startsWith(to)) {
+    throw new WebdavResourceConflict("destination contains the source");
+  }
 }
 
 /** Narrow WebDAV write preconditions to the store's write options. */
