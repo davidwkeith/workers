@@ -3,8 +3,9 @@
  * forwarding, ActivityPub §7.1.2).
  *
  * Some receivers read an activity as plain JSON, and others as JSON-LD. An
- * activity goes on only when both read the same `actor`, `id` and object in it:
- * its names are the usual ones, and its `@context` leaves them as they are.
+ * activity goes on only when both read the same at its top level: its names are
+ * the usual ones, and its `@context` leaves these and the types as they are. The
+ * inside of an embedded object is its author's own and isn't examined.
  *
  * Pure data, no Workers runtime.
  */
@@ -49,9 +50,24 @@ const ENVELOPE: ReadonlySet<string> = new Set([
   "proof",
 ]);
 
-/** Whether an inline context leaves the meaning of {@link ENVELOPE} as it is. */
-function isHarmlessContext(context: Record<string, JsonValue>): boolean {
+/** The values of `type` of an activity or an embedded object. */
+function typesOf(value: JsonValue | undefined): JsonValue[] {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    return [];
+  }
+  const { type } = value as Record<string, JsonValue>;
+  return Array.isArray(type) ? type : type === undefined ? [] : [type];
+}
+
+/** Whether an inline context leaves {@link ENVELOPE} and `types` as they are. */
+function isHarmlessContext(
+  context: Record<string, JsonValue>,
+  types: readonly JsonValue[],
+): boolean {
   return Object.entries(context).every(([term, definition]) => {
+    // The language of the texts changes no name.
+    if (term === "@language") return typeof definition === "string";
+    if (types.includes(term)) return false;
     // A keyword (`@vocab`, `@base`, `@import`) or the `as` prefix changes many
     // names at once.
     if (term.startsWith("@") || term === "as" || ENVELOPE.has(term)) {
@@ -75,13 +91,14 @@ function hasPlainEnvelope(activity: ActivityObject): boolean {
   >;
   if (!Object.keys(rest).every((name) => ENVELOPE.has(name))) return false;
   if (context === undefined) return true;
+  const types = [...typesOf(rest), ...typesOf(rest.object)];
   return (Array.isArray(context) ? context : [context]).every((entry) => {
     if (typeof entry === "string") return KNOWN_CONTEXTS.has(entry);
     return (
       entry !== null &&
       typeof entry === "object" &&
       !Array.isArray(entry) &&
-      isHarmlessContext(entry)
+      isHarmlessContext(entry, types)
     );
   });
 }

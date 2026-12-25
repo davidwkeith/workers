@@ -133,10 +133,10 @@
 
 ### Patch Changes
 
-- 872f4ae: The inbox is stricter about the sender of an activity, and forwards fewer unusual activities. Update to this version.
+- 52ee5c9: The inbox is stricter about the sender of an activity, and forwards fewer unusual activities. Update to this version.
 
   - An activity must name the account that signed it as its `actor`. Others get `403`.
-  - The inbox forwards an activity to the followers only when it has the usual names and a known `@context`. It still stores one that it does not forward.
+  - The inbox forwards an activity to the followers only when it has the usual names and a known `@context`. It still stores one that it does not forward. Activities with the `@context` documents of Pleroma, Akkoma, Lemmy or GoToSocial are not forwarded.
 
 - Updated dependencies [feac5e2]
 - Updated dependencies [68a7b66]

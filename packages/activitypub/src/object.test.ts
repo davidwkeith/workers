@@ -189,7 +189,6 @@ describe("routing", () => {
 // Inbox activity handling
 // ---------------------------------------------------------------------------
 
-/** A POST to the actor inbox carrying a raw body, for a direct DO call. */
 /** The actor that `body` names, or {@link REMOTE} when it names none. */
 function signerOf(body: string): string {
   try {

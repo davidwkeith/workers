@@ -41,6 +41,9 @@ describe("isForwardable", () => {
         SELF,
       ),
     ).toBe(true);
+    expect(
+      isForwardable(reply({}, [AS2_NS, { "@language": "und" }]), SELF),
+    ).toBe(true);
     const { "@context": _context, ...bare } = reply();
     expect(isForwardable(bare as ActivityObject, SELF)).toBe(true);
   });
@@ -81,6 +84,9 @@ describe("isForwardable", () => {
         AS2_NS,
         { Create: { "@id": "as:Create", "@context": { actor: null } } },
       ],
+      "another term for the type": [AS2_NS, { Create: "as:Delete" }],
+      "another term for the type of the object": [AS2_NS, { Note: "as:Page" }],
+      "an unusual language": [AS2_NS, { "@language": { actor: null } }],
       "an unknown document": [AS2_NS, "https://x.example/c"],
       "a reset": [AS2_NS, null],
       "a nested list": [[AS2_NS]],
