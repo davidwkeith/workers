@@ -19,16 +19,21 @@ describe("stub roster", () => {
     }
   });
 
-  it.each(["custom_emojis", "trends/tags", "trends/statuses", "trends/links"])(
-    "serves %s without a token, as Mastodon does",
-    async (path) => {
-      const res = await api()(
-        new Request(`https://owner.example/api/v1/${path}`),
-      );
-      expect(res.status).toBe(200);
-      expect(await res.json()).toEqual([]);
-    },
-  );
+  it.each([
+    ["custom_emojis", []],
+    ["trends/tags", []],
+    ["trends/statuses", []],
+    ["trends/links", []],
+    ["instance/peers", []],
+    ["instance/domain_blocks", []],
+    ["instance/translation_languages", {}],
+  ])("serves %s without a token, as Mastodon does", async (path, body) => {
+    const res = await api()(
+      new Request(`https://owner.example/api/v1/${path}`),
+    );
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual(body);
+  });
 
   it.each(["v1/suggestions", "v2/suggestions"])(
     "401s %s without a token",
@@ -67,6 +72,9 @@ describe("stub roster", () => {
         "/api/v1/trends/links",
         "/api/v1/suggestions",
         "/api/v2/suggestions",
+        "/api/v1/instance/peers",
+        "/api/v1/instance/domain_blocks",
+        "/api/v1/instance/translation_languages",
       ].sort(),
     );
   });

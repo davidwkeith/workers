@@ -207,7 +207,7 @@ describe("the scope of a read route", () => {
     expect((await send(path, await ownerToken("follow"))).status).toBe(200);
   });
 
-  it("opens only the two calls for the own profile to the profile scope", async () => {
+  it("opens only who the owner is to the profile scope", async () => {
     const token = await ownerToken("profile");
     for (const [path] of SCOPED) {
       expect((await send(path, token)).status, path).toBe(
@@ -218,6 +218,10 @@ describe("the scope of a read route", () => {
           : 403,
       );
     }
+    // Not in `SCOPED`, because `read` does not cover `profile`.
+    expect((await send("/oauth/userinfo", token)).status).toBe(200);
+    const others = await ownerToken("read write follow push");
+    expect((await send("/oauth/userinfo", others)).status).toBe(403);
   });
 
   it.each([

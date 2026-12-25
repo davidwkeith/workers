@@ -35,6 +35,21 @@ export interface MastodonMediaEnv {
 /** What the handler reads. */
 export type MastodonHandlerEnv = MastodonApiEnv & Partial<MastodonMediaEnv>;
 
+/** One rule of the site, as an app shows it. */
+export interface InstanceRule {
+  readonly text: string;
+  /** A longer explanation. */
+  readonly hint?: string;
+}
+
+/** A longer text about the site, with the date of its last change. */
+export interface InstanceDocument {
+  /** The text, as HTML. It goes to the apps as it is. */
+  readonly content: string;
+  /** When the text last changed (ISO 8601). */
+  readonly updatedAt: string;
+}
+
 /** Instance-level metadata served by the `instance` endpoints. */
 export interface InstanceMetadata {
   /** Instance title. */
@@ -47,6 +62,12 @@ export interface InstanceMetadata {
   readonly languages?: readonly string[];
   /** Thumbnail image URL. */
   readonly thumbnail?: string;
+  /** The rules, in order. The id of a rule is its place in this list, from 1. */
+  readonly rules?: readonly InstanceRule[];
+  /** The privacy policy. Without it, its call answers `404`. */
+  readonly privacyPolicy?: InstanceDocument;
+  /** The text of an "About" page. */
+  readonly extendedDescription?: InstanceDocument;
 }
 
 /** The single owner account this deployment serves. */

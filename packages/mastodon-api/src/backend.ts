@@ -11,8 +11,13 @@ import type { BackendStreams } from "./streaming.js";
 import type { BackendScheduled } from "./backend-scheduled.js";
 import type { BackendServerBlocks } from "./backend-server-blocks.js";
 
-/** Why the owner reports an account. This server has no rules to break. */
-export const REPORT_CATEGORIES = ["other", "spam", "legal"] as const;
+/** Why the owner reports an account; `violation` is of a rule of this site. */
+export const REPORT_CATEGORIES = [
+  "other",
+  "spam",
+  "legal",
+  "violation",
+] as const;
 
 export interface BackendReportInput {
   /** The actor IRI of the reported account. */
@@ -575,6 +580,14 @@ export interface BackendContext {
 export interface MastodonBackend {
   /** Actor profile + live counts (followers/following/statuses). */
   account(): Promise<BackendAccount>;
+  /**
+   * How many public and unlisted posts the owner published in each week (7 days)
+   * from `since`, in milliseconds. The first number is the week that starts at
+   * `since`; weeks after the last number have none. The answer is public, so it
+   * MUST NOT count a post that is not. Optional: without it
+   * `GET /api/v1/instance/activity` answers `404`.
+   */
+  weeklyPosts?(since: number): Promise<readonly number[]>;
   /**
    * Store the owner's changes to the profile that {@link account} returns, and
    * publish it. Optional, and its presence is the opt-in: a backend provides it

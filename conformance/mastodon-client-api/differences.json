@@ -16,6 +16,7 @@
     "CredentialAccount.role (required)": "Mastodon 4.0.0 added it. The owner has no role in the answer."
   },
   "accepted": {
+    "ExtendedDescription.updated_at (type)": "A site with no extended description sends null, as Mastodon does.",
     "Instance.contact.email (format)": "A site with no contact address sends an empty string.",
     "ScheduledStatus.params.in_reply_to_id (type)": "Mastodon sends a number. An id here is larger than JavaScript can hold in one, so it is text, like every other id. Tusky reads it as text.",
     "V1Instance.email (format)": "A site with no contact address sends an empty string.",

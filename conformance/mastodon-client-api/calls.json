@@ -36,9 +36,6 @@
     "custom_emojis": {
       "GET /api/v1/custom_emojis": "stub"
     },
-    "directory": {
-      "GET /api/v1/directory": "planned"
-    },
     "emails": {
       "POST /api/v1/emails/confirmations": "left out: a one-person server has no sign-up"
     },
@@ -46,18 +43,13 @@
       "GET /health": "left out: no app that we examined uses it"
     },
     "instance": {
-      "GET /api/v1/instance/activity": "planned",
-      "GET /api/v1/instance/domain_blocks": "planned",
-      "GET /api/v1/instance/extended_description": "planned",
-      "GET /api/v1/instance/peers": "planned",
-      "GET /api/v1/instance/privacy_policy": "planned",
-      "GET /api/v1/instance/rules": "planned",
+      "GET /api/v1/instance/domain_blocks": "stub",
+      "GET /api/v1/instance/peers": "stub",
       "GET /api/v1/instance/terms_of_service": "left out: Mastodon also answers 404 when a server has no terms",
       "GET /api/v1/instance/terms_of_service/{date}": "left out: Mastodon also answers 404 when a server has no terms",
-      "GET /api/v1/instance/translation_languages": "planned"
+      "GET /api/v1/instance/translation_languages": "stub"
     },
     "oauth": {
-      "GET /oauth/userinfo": "planned (new in 4.4.0)",
       "GET /.well-known/oauth-authorization-server": "left out: @dwk/indieauth owns this address"
     },
     "oembed": {

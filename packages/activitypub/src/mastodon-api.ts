@@ -1159,6 +1159,18 @@ export function buildMastodonBackend(options: {
       };
     },
 
+    async weeklyPosts(since: number): Promise<readonly number[]> {
+      const response = await stub().fetch(
+        new Request(`${config.iris.id}/__client/weekly_posts?since=${since}`, {
+          headers: internalHeaders(),
+        }),
+      );
+      if (!response.ok) {
+        throw new Error(`__client/weekly_posts failed (${response.status})`);
+      }
+      return (await response.json()) as number[];
+    },
+
     ...(config.editableProfile
       ? {
           async updateProfile(update: BackendProfileUpdate): Promise<void> {

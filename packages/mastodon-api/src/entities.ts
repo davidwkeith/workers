@@ -226,6 +226,18 @@ function instanceConfiguration(
   };
 }
 
+/** The rules of the site as `Rule` entities; without rules, none. */
+export function ruleEntities({
+  instance,
+}: MastodonApiConfig): Record<string, unknown>[] {
+  return (instance.rules ?? []).map(({ text, hint }, index) => ({
+    id: String(index + 1),
+    text,
+    hint: hint ?? "",
+    translations: {},
+  }));
+}
+
 /**
  * The v1 `Instance` document. An app with no `urls.streaming_api` asks again at
  * intervals.
@@ -254,7 +266,7 @@ export function instanceV1Entity(
     invites_enabled: false,
     configuration: instanceConfiguration(config, uploads),
     contact_account: null,
-    rules: [],
+    rules: ruleEntities(config),
   };
 }
 
@@ -286,7 +298,7 @@ export function instanceV2Entity(
     },
     registrations: { enabled: false, approval_required: true, message: null },
     contact: { email: config.instance.contactEmail ?? "", account: null },
-    rules: [],
+    rules: ruleEntities(config),
   };
 }
 

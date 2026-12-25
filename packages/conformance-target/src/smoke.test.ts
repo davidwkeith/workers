@@ -477,6 +477,12 @@ describe("@dwk/mastodon-api", () => {
     expect(body.title).toBe("Conformance Target");
   });
 
+  it("answers /oauth/userinfo, which is not below /api/", async () => {
+    const res = await call("/oauth/userinfo");
+    expect(res.status).toBe(401);
+    expect(await res.json()).toEqual({ error: "The access token is invalid" });
+  });
+
   it("shows the scopes on the login page and approves only those", async () => {
     const redirectUri = "https://app.example/callback";
     const app = (await (
