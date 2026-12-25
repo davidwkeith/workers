@@ -1272,6 +1272,12 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       }
       return this.#clientNotification(request);
     }
+    if (path === `${pathOf(iris.id)}/__client/weekly_posts`) {
+      if (request.headers.get(INTERNAL_HEADERS.internal) !== "1") {
+        return text(404, "not found");
+      }
+      return this.#clientWeeklyPosts(Number(url.searchParams.get("since")));
+    }
     if (path === `${pathOf(iris.id)}/__client/unread`) {
       if (request.headers.get(INTERNAL_HEADERS.internal) !== "1") {
         return text(404, "not found");
@@ -6509,6 +6515,25 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
            WHERE json_extract(o.json, '$.type') = 'Create' AND ${PUBLIC_OUTBOX}`,
       )
       .one().n;
+  }
+
+  /** {@link #countPosts} for each week (7 days) from `since`, oldest first. */
+  #clientWeeklyPosts(since: number): Response {
+    const weeks: number[] = [];
+    for (const { week, n } of this.#sql.exec<{ week: number; n: number }>(
+      `SELECT CAST((o.published_at - ?1) / 604800000 AS INTEGER) AS week,
+              COUNT(*) AS n
+         FROM outbox o
+        WHERE o.published_at >= ?1 AND o.published_at <= ?2
+          AND json_extract(o.json, '$.type') = 'Create' AND ${PUBLIC_OUTBOX}
+        GROUP BY week ORDER BY week`,
+      since,
+      Date.now(),
+    )) {
+      while (weeks.length < week) weeks.push(0);
+      weeks.push(n);
+    }
+    return json(200, weeks);
   }
 
   #pageItems(
