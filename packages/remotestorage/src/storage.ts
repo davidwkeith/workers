@@ -65,8 +65,8 @@ class ConflictError extends Error {
   }
 }
 
-/** Set in the Durable Object once every stored key is canonical. */
-const CANONICAL_KEYS_FLAG = "canonical-keys";
+/** Recorded in the Durable Object once every stored key is canonical. */
+const CANONICAL_KEYS = "canonical-keys";
 
 export class RemoteStorageObject extends DurableObject<RemoteStorageEnv> {
   #store: Store | null = null;
@@ -100,7 +100,18 @@ export class RemoteStorageObject extends DurableObject<RemoteStorageEnv> {
    * It is safe to stop and run again: the old key goes only after the copy.
    */
   async #canonicalizeKeys(store: Store): Promise<void> {
-    if ((await this.ctx.storage.get(CANONICAL_KEYS_FLAG)) === true) return;
+    // A table and not `storage.get`, which is not in the host contract.
+    const { sql } = this.ctx.storage;
+    sql.exec(
+      "CREATE TABLE IF NOT EXISTS remotestorage_migrations (name TEXT PRIMARY KEY)",
+    );
+    const done = sql
+      .exec(
+        "SELECT name FROM remotestorage_migrations WHERE name = ?",
+        CANONICAL_KEYS,
+      )
+      .toArray();
+    if (done.length > 0) return;
     for (const { key, modifiedAt } of store.list("/")) {
       const canonical = canonicalKey(key);
       if (canonical === key) continue;
@@ -115,7 +126,10 @@ export class RemoteStorageObject extends DurableObject<RemoteStorageEnv> {
       store.delete(key);
     }
     await this.#drainOrphans(store);
-    await this.ctx.storage.put(CANONICAL_KEYS_FLAG, true);
+    sql.exec(
+      "INSERT OR IGNORE INTO remotestorage_migrations (name) VALUES (?)",
+      CANONICAL_KEYS,
+    );
   }
 
   override async fetch(request: Request): Promise<Response> {
