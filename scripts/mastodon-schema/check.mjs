@@ -181,14 +181,20 @@ async function run(document, files) {
     });
 
     const answers = {};
-    for (const { call, path: from, init, fixed } of SAMPLES) {
+    for (const { call, path: from, init, fixed, needsConfig } of SAMPLES) {
       const path = typeof from === "function" ? from(answers) : from;
       const { response, body } = await send(
         call,
         path,
         withToken(init, tokens.owner),
       );
-      if (!response.ok) {
+      if (needsConfig && name === "minimal") {
+        if (response.status !== 404) {
+          failures.push(
+            `${call}: the sample gets ${response.status}, not 404, in the minimal configuration.`,
+          );
+        }
+      } else if (!response.ok) {
         failures.push(`${call}: the sample gets ${response.status}, not 2xx.`);
       }
       answers[call] = body;

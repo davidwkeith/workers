@@ -17,6 +17,10 @@ profile: see `editableProfile` in `@dwk/activitypub`).
   ships no login UI and stores no password.
 - `GET /api/v1/instance`, `GET /api/v2/instance` — instance metadata with a
   GoToSocial-style compatibility `version` string.
+- `GET /api/v1/instance/rules`, `/privacy_policy`, `/extended_description` and
+  `/activity`, and `GET /api/v1/directory` — [what your site says about
+  itself](#server-information).
+- `GET /oauth/userinfo` — your name and picture, for an app that only signs you in.
 - `GET /api/v1/accounts/verify_credentials` — the owner account (live counts
   arrive with the phase-2 backend; zeros until then).
 - `GET`/`POST /api/v1/markers` — saved read positions, persisted in D1.
@@ -54,6 +58,27 @@ tables are `mastodon_`-prefixed and coexist with other packages'). For pictures,
 also one R2 bucket, `MEDIA`. It is optional, and can be the one that
 `@dwk/micropub` has: the keys here start with `mastodon/`. `MastodonApiEnv` is
 the type of the first binding, and `MastodonMediaEnv` of the second.
+
+## Server information
+
+Three optional texts in the `instance` config go to the apps:
+
+```ts
+instance: {
+  title: "My site",
+  rules: [{ text: "Be kind", hint: "To everyone." }],
+  privacyPolicy: { content: "<p>…</p>", updatedAt: "2026-12-24" },
+  extendedDescription: { content: "<p>…</p>", updatedAt: "2026-12-24" },
+}
+```
+
+`content` is HTML. Without a privacy policy, its call answers `404`.
+
+Everyone can ask for these, for the number of public posts in each of the last 12
+weeks, and for the directory, which has only you. The lists of servers that yours
+knows or blocks are always empty, so that nobody can see whom you know.
+
+`/oauth/userinfo` is not below `/api/`: send that path to the handler too.
 
 ## Token model
 

@@ -96,4 +96,8 @@ removed from `conformance/mastodon-client-api/calls.json`; else CI fails. Run
   tables) — never KV. Codes are single-use via conditional UPDATE.
 - **No login UI.** Owner authentication/consent is the config-injected
   `approveAuthorization` hook (the IndieAuth pattern).
+- **Server information is public.** `instance.ts`, `stubs.ts` and the directory
+  answer everyone. Never fill `instance/peers` or `instance/domain_blocks`, and
+  never count a post in `instance/activity` that is not public: they would show whom
+  the owner knows or avoids.
 - **Mastodon error shape** (`{"error": "..."}`) everywhere under `/api/`.

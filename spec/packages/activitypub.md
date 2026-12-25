@@ -892,6 +892,10 @@ separate package (`@dwk/mastodon-api`); this package's additive part is a
 `createSolidPodWebdav` composes `@dwk/webdav`. Federation behavior is
 unchanged.
 
+`__client/weekly_posts` counts the posts that `__stats` counts (each `Create` that
+anyone may read and that is not deleted), for each week from a given time until now.
+Its answer is public, so a followers-only or direct post MUST NOT change it.
+
 For the profiles that API shows, the actor's alarm also reads the `totalItems`
 of a remote actor's `followers`, `following` and `outbox` collections (same
 origin as the actor only, never their pages), at most every 6 hours per actor

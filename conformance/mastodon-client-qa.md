@@ -341,6 +341,21 @@ In Ice Cubes, and then in Tusky:
       the list of followed hashtags. The home timeline does not change.
 - [ ] Open the local and the federated timeline.
 
+## Server information (not run yet)
+
+The site needs `rules` in its `instance` config.
+
+- [ ] In Ice Cubes, open Settings, then the information about the server: the rules
+      are there.
+- [ ] In Phanpy, open the form to report a post: it offers the rules.
+
+No app that we examined (Ice Cubes, Phanpy and Elk) shows the privacy policy, the
+extended description, the activity or the directory. Test those with a request.
+
+- [ ] In Ice Cubes, tap a link to a post on another server: it opens in the browser
+      and not in the app. **Expected, not a bug**: Ice Cubes opens such a link itself
+      only when the server is in `instance/peers`, which is always empty here.
+
 ## Likes, boosts, pins and muted threads (not run yet)
 
 The site needs `allowWrites`, a follower on a Mastodon server, and a public post

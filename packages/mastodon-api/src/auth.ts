@@ -60,7 +60,7 @@ export async function authenticateBearer(
   return record && !record.revoked ? record : null;
 }
 
-/** A scope that a route can require. `profile` opens only `verify_credentials`. */
+/** A scope that a route can require. `profile` opens only who the owner is. */
 export type Scope =
   "profile" | "push" | `${"read" | "write"}${"" | `:${string}`}`;
 

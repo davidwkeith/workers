@@ -21,7 +21,7 @@ const PREFERENCES_DEFAULTS = {
 /** One valid-but-empty stub: `GET path` → `200` with `body`. */
 export interface StubRoute {
   readonly path: string;
-  /** Whether a valid bearer is required (`custom_emojis` and trends are public). */
+  /** Whether a valid bearer is required. */
   readonly auth: boolean;
   /** The scope the bearer needs; absent when Mastodon asks for none. */
   readonly scope?: Scope;
@@ -47,6 +47,12 @@ export const STUB_ROUTES: readonly StubRoute[] = [
   { path: "/api/v1/trends/links", auth: false, body: [] },
   { path: "/api/v1/suggestions", auth: true, scope: "read:accounts", body: [] },
   { path: "/api/v2/suggestions", auth: true, scope: "read:accounts", body: [] },
+  // The servers that this one knows, and those that it blocks. Always empty,
+  // because everyone can ask: a list would show whom the owner knows or avoids.
+  { path: "/api/v1/instance/peers", auth: false, body: [] },
+  { path: "/api/v1/instance/domain_blocks", auth: false, body: [] },
+  // Nothing is translated here (`configuration.translation.enabled`).
+  { path: "/api/v1/instance/translation_languages", auth: false, body: {} },
 ];
 
 /** Build the `"GET <path>" → handler` entries the router registers. */

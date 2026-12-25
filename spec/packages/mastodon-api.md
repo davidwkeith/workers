@@ -48,6 +48,10 @@ calls stay out and when the reported version goes up.
 | `POST /oauth/token` | client secret (post or Basic) | D1 `mastodon_tokens` |
 | `POST /oauth/revoke` | client secret | `@dwk/oauth` RFC 7009 handler |
 | `GET /api/v1/instance`, `GET /api/v2/instance` | none | config |
+| `GET /api/v1/instance/rules`, `/privacy_policy`, `/extended_description` | none | config (see [Server information](#server-information)) |
+| `GET /api/v1/instance/activity` | none | `MastodonBackend.weeklyPosts()`; `404` without it |
+| `GET /api/v1/directory` | none | the owner |
+| `GET`, `POST /oauth/userinfo` | account token | the owner |
 | `GET /api/v1/accounts/verify_credentials` | account token | config + backend counts (zeros without a backend) |
 | `GET`/`POST /api/v1/markers` | account token | D1 `mastodon_markers` |
 | stub roster (below) | per-route | static bodies |
@@ -57,7 +61,9 @@ calls stay out and when the reported version goes up.
 `/api/v1/announcements`, `/api/v1/follow_requests`,
 `/api/v1/preferences` (defaults
 object), `/api/v1/trends/{tags,statuses,links}` (public, as in Mastodon), and
-`/api/v1/suggestions` and `/api/v2/suggestions`. The last five are what the
+`/api/v1/suggestions` and `/api/v2/suggestions`, and (public)
+`/api/v1/instance/{peers,domain_blocks,translation_languages}` (see
+[Server information](#server-information)). The trends and suggestions are what the
 Trending and Explore views ask for: Ice Cubes shows an error in place of the
 Trending timeline on a `404`, and loads nothing in Explore when one of its four
 requests fails. Trends rank what many accounts on one server share, so for a
@@ -110,6 +116,7 @@ routes are in the next section.
 | Route (`GET` when no method is given) | Scope |
 | --- | --- |
 | `accounts/verify_credentials` | `read:accounts` or `profile` |
+| `/oauth/userinfo` | `profile` (`read` does not cover it, as in Mastodon) |
 | `accounts/:id`, `accounts/:id/followers`, `accounts/:id/following`, `accounts/search`, `accounts/lookup`, `preferences`, `suggestions` (v1 and v2) | `read:accounts` |
 | `timelines/home`, `timelines/public`, `timelines/tag/:hashtag`, `timelines/direct`, `statuses` (several by id), `statuses/:id`, `statuses/:id/context`, `statuses/:id/source`, `statuses/:id/history`, `statuses/:id/favourited_by`, `statuses/:id/reblogged_by`, `accounts/:id/statuses`, `scheduled_statuses`, `scheduled_statuses/:id`, `conversations`, `markers` | `read:statuses` |
 | `POST markers` | `write:statuses` |
@@ -125,7 +132,7 @@ routes are in the next section.
 | `push/subscription` (all methods) | `push` |
 | `apps/verify_credentials`, `accounts/:id/featured_tags`, `announcements` | any valid token |
 | `accounts` (several by id) | no token, or a token with `read:accounts` |
-| `instance` (v1 and v2), `custom_emojis`, `trends/*`, `tags/:name` | no token |
+| `instance` (v1 and v2) and all calls below it, `directory`, `custom_emojis`, `trends/*`, `tags/:name` | no token |
 
 - Without the scope the answer is `403` with Mastodon's text:
   `{"error": "This action is outside the authorized scopes"}`.
@@ -137,6 +144,44 @@ routes are in the next section.
 - `follow` is Mastodon's older scope for relationships. It covers the `follows`,
   `blocks` and `mutes` scopes, read and write.
 - A new read route MUST get its row here and in `authorize.test.ts`.
+
+## Server information
+
+What an app can ask about the site itself
+([instance](https://docs.joinmastodon.org/methods/instance/),
+[directory](https://docs.joinmastodon.org/methods/directory/),
+[userinfo](https://docs.joinmastodon.org/methods/oauth/#userinfo)). All but
+`/oauth/userinfo` are public, so an answer MUST NOT show whom the owner knows.
+
+- **`instance/rules`** gives `instance.rules` of the config as `Rule` entities, in
+  that order, and both instance documents have the same list. The `id` is the place
+  in the list, from `"1"`. Without rules it is `[]`. `translations` is always `{}`.
+  Phanpy and Elk offer the rules when the owner reports a post.
+- **`instance/privacy_policy`** and **`instance/extended_description`** give the
+  `content` (HTML, as the config has it) and the `updatedAt` of the config. A wrong
+  date MUST fail at startup. Without a privacy policy the answer is `404`: Mastodon
+  gives a standard text there, which says how Mastodon works and is not true here.
+  Without an extended description, `content` is empty and `updated_at` is `null`, as
+  in Mastodon.
+- **`instance/activity`** has 12 weeks, this one first. A week starts on Monday at
+  00:00 UTC. `statuses` is the number of public and unlisted posts that were not
+  deleted. Boosts do not count here; in Mastodon they do. The site does not record
+  when the owner uses it, so `logins` is `"1"` from the week of `account.createdAt`,
+  and `registrations` is `"1"` in that week.
+- **`instance/peers`** and **`instance/domain_blocks`** are always `[]`. The
+  servers that this one knows are those of the accounts that the owner follows and
+  is followed by, and the servers that the owner blocks are private. Ice Cubes reads
+  `peers` to decide if a link to a post on another server opens in the app. With the
+  empty list such a link opens in the browser, as it did without the call.
+- **`instance/translation_languages`** is `{}`: nothing is translated here.
+- **`directory`** has the owner, and nobody with an `offset`. Mastodon also lists
+  accounts of other servers, with and without `local`. `limit`, `order` and `local`
+  change nothing for one account.
+- **`/oauth/userinfo`** gives the OpenID Connect claims `iss` (the root address),
+  `sub` (the actor), `name`, `preferred_username`, `profile` and `picture`, which is
+  absent without an avatar. It MUST have the owner's token with `profile`. This is
+  not a full OpenID Connect provider: there is no `id_token`. A composer MUST send
+  this path to the handler, because it is not below `/api/`.
 
 ## Write surface (opt-in; `config.allowWrites`)
 
@@ -599,14 +644,14 @@ because other servers show it.
   (**no streaming URL**), `stats`, `thumbnail`, `languages`,
   `registrations:false`, `approval_required:true`, `invites_enabled:false`,
   `configuration` (as in v2, without `translation`), `contact_account:null`,
-  `rules:[]`.
+  `rules` (see [Server information](#server-information)).
 - **`Instance` v2**: `domain`, `title`, `version`, `source_url`,
   `description`, `usage.users.active_month`, `thumbnail.url`
   (transparent-pixel data URI fallback), `languages`,
   `configuration{accounts,statuses,media_attachments,polls,translation}` (and
   `vapid{public_key}` with `webPush`),
   `registrations{enabled:false,approval_required,message}`,
-  `contact{email,account}`, `rules:[]`. `media_attachments` has the limits for
+  `contact{email,account}`, `rules`. `media_attachments` has the limits for
   pictures, `0` for each video limit, and no types where nothing can be uploaded.
 - **`Marker`**: `last_read_id`, `version` (incremented per save),
   `updated_at` (ISO 8601).

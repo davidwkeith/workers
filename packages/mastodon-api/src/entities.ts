@@ -184,6 +184,18 @@ function instanceConfiguration(uploads: boolean): Record<string, unknown> {
   };
 }
 
+/** The rules of the site as `Rule` entities; without rules, none. */
+export function ruleEntities({
+  instance,
+}: MastodonApiConfig): Record<string, unknown>[] {
+  return (instance.rules ?? []).map(({ text, hint }, index) => ({
+    id: String(index + 1),
+    text,
+    hint: hint ?? "",
+    translations: {},
+  }));
+}
+
 /**
  * The v1 `Instance` document. No `urls.streaming_api` is advertised —
  * clients fall back to polling (design non-goal).
@@ -210,7 +222,7 @@ export function instanceV1Entity(
     invites_enabled: false,
     configuration: instanceConfiguration(uploads),
     contact_account: null,
-    rules: [],
+    rules: ruleEntities(config),
   };
 }
 
@@ -239,7 +251,7 @@ export function instanceV2Entity(
     },
     registrations: { enabled: false, approval_required: true, message: null },
     contact: { email: config.instance.contactEmail ?? "", account: null },
-    rules: [],
+    rules: ruleEntities(config),
   };
 }
 
