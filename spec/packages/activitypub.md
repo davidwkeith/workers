@@ -288,13 +288,14 @@ calls under `/api/v1/profile`, `spec/packages/mastodon-api.md`).
   handle `Follow` / `Undo` / `Create` / `Update` / `Like` / `EmojiReact` /
   `Announce` / `Delete` / `Move`. A `Delete` removes a follower only when its
   `object` is its own (signer-bound) `actor`, so a signed peer cannot unfollow
-  someone else by naming that follower. An `Undo` of a `Follow` also removes the
-  id of that follower's `Follow` (`followers.follow_id`, never the id that the
-  `Undo` names) from the dedup window, because Friendica uses the same id for
-  each follow of the same person: the next one must not be a duplicate. A **temporary** signature-verification failure — the signer's key
-  could not be resolved (e.g. their server was briefly unreachable, or an
-  anti-scraper challenge layer the signer's host runs blocks an unidentified
-  client — see `userAgent` below) — answers **`503` + `Retry-After`** so the
+  someone else by naming that follower. When a follower goes, by their own
+  `Undo` or by the owner's `Reject` or `Block`, the id of their `Follow`
+  (`followers.follow_id`, never the id that the activity names) also leaves the
+  dedup window. Friendica uses the same id for each follow of the same person,
+  so the next one must not be a duplicate. A **temporary**
+  signature-verification failure — the signer's key could not be resolved (e.g.
+  their server was briefly unreachable, or an anti-scraper challenge layer the
+  signer's host runs blocks an unidentified client — see `userAgent` below) — answers **`503` + `Retry-After`** so the
   peer redelivers, rather than `401` which permanently drops the activity
   (Mastodon 4.6). Cryptographic/format failures stay `401`. A **permanent**
   key miss — the key document answers `410 Gone`, as a deleted Mastodon

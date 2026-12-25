@@ -2660,6 +2660,49 @@ describe("owner follower control (#447)", () => {
     });
   });
 
+  it.each([
+    ["a Reject", [{ type: "Reject", object: REMOTE }]],
+    [
+      "a Block and its Undo",
+      [
+        { type: "Block", object: REMOTE },
+        { type: "Undo", object: { type: "Block", object: REMOTE } },
+      ],
+    ],
+  ])(
+    "takes the next follow after %s, also with the id of the first",
+    async (_name, removal) => {
+      const { username, stub } = freshUser();
+      const iris = deriveIris(BASE, username);
+      await runInDurableObject(stub, async (instance, state) => {
+        // Friendica uses one id for each follow of the same person.
+        const follow = () =>
+          instance.fetch(
+            signedInboxRequest(
+              username,
+              {
+                id: `${REMOTE}/activities/contact-7`,
+                type: "Follow",
+                actor: REMOTE,
+                object: iris.id,
+              },
+              REMOTE,
+            ),
+          );
+        await follow();
+        expect(counts(state, "followers")).toBe(1);
+        for (const body of removal) {
+          await instance.fetch(
+            outboxRequest(username, JSON.stringify(body), true),
+          );
+        }
+        expect(counts(state, "followers")).toBe(0);
+        await follow();
+        expect(counts(state, "followers")).toBe(1);
+      });
+    },
+  );
+
   it("applies a block locally but sends nothing under ?skipDelivery=1", async () => {
     const { username, stub } = freshUser();
     await runInDurableObject(stub, async (instance, state) => {

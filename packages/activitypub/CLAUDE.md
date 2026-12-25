@@ -25,8 +25,9 @@ Also contributes a read-only `@dwk/mcp` tool (`createActivitypubMcpTools` →
   key (typically from their actor document). Signature verification covers
   method, target URI, host, date, and content digest.
 - **Activity deduplication.** Inbound activities are deduped by their `id` in
-  the DO's SQLite store to prevent replay. An `Undo(Follow)` frees the id of the
-  follow that it ends: Friendica uses that id again for the next follow.
+  the DO's SQLite store to prevent replay. Remove a follower with
+  `#endFollower`, which frees the id of their follow: Friendica uses that id
+  again for the next follow.
 - **draft-cavage before RFC 9421 (outbound).** Never change the order of the
   double-knock (`delivery.ts`): Friendica answers `202` to a signature that it
   cannot read, so nothing starts the second knock, and edits and likes are lost.

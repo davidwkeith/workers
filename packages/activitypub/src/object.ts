@@ -1826,9 +1826,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
           participationTarget(activity) === config.iris.id
         ) {
           const member = actorIri(activity.actor);
-          if (member) {
-            this.#sql.exec(`DELETE FROM followers WHERE actor = ?`, member);
-          }
+          if (member) this.#endFollower(member);
         } else {
           this.#onLeave(activity, config);
         }
@@ -2030,17 +2028,23 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     }
     if (undone !== "Follow") return;
     const follower = actorIri(activity.actor);
-    if (!follower) return;
+    if (follower) this.#endFollower(follower);
+  }
+
+  /**
+   * Remove a follower who can follow again, and free the id of their `Follow`.
+   * Friendica makes that id from the contact, so the next follow of the same
+   * person has the same id: without this it is a duplicate, and is lost. Only
+   * the id that their own `Follow` had is freed: the one that an activity names
+   * can be anything.
+   */
+  #endFollower(follower: string): void {
     const [ended] = this.#sql
       .exec<{ follow_id: string | null }>(
         `DELETE FROM followers WHERE actor = ? RETURNING follow_id`,
         follower,
       )
       .toArray();
-    // Friendica makes the `Follow` id from the contact, so the next follow of
-    // the same person has the same id: without this it is a duplicate, and is
-    // lost. Only the id that this follower's own `Follow` had: the one in the
-    // `Undo` can name anything.
     if (ended?.follow_id)
       this.#sql.exec(`DELETE FROM seen WHERE id = ?`, ended.follow_id);
   }
@@ -2365,7 +2369,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     const target = objectId(activity.target);
 
     if (target === config.iris.followers) {
-      this.#sql.exec(`DELETE FROM followers WHERE actor = ?`, object);
+      this.#endFollower(object);
       this.#sql.exec(
         `INSERT INTO banned (actor, banned_at) VALUES (?, ?)
            ON CONFLICT(actor) DO UPDATE SET banned_at = excluded.banned_at`,
@@ -3393,7 +3397,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         (typeof embedded?.id === "string" ? embedded.id : undefined) ??
         row?.follow_id ??
         undefined;
-      this.#sql.exec(`DELETE FROM followers WHERE actor = ?`, follower);
+      this.#endFollower(follower);
       // Normalize to the canonical `Reject(Follow)` shape whatever the caller
       // sent (an actor-IRI shorthand, a bare `Follow` id, or a full activity):
       // the peer needs `object.actor` = them and `object.object` = us to match
@@ -3417,7 +3421,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       // does the same on receipt — so our own `following` row goes too, and no
       // separate `Undo(Follow)` is sent for it. A queued auto-`Accept` for this
       // actor dies with the `followers` row (see `#pendingAcceptStillActive`).
-      this.#sql.exec(`DELETE FROM followers WHERE actor = ?`, target);
+      this.#endFollower(target);
       // When the account moved, we follow its new address, which does not get
       // the block: tell it.
       const moved = this.#followedAddress(target);
