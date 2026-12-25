@@ -56,6 +56,11 @@ const backend: MastodonBackend = {
   }),
   timeline: page,
   publicTimeline: page,
+  // The rest of the lists is in `lists.test.ts`.
+  lists: {
+    get: async (id: string) => ({ id }),
+    timeline: page,
+  } as unknown as MastodonBackend["lists"],
   ownStatuses: page,
   accountStatuses: page,
   interactedWith: page,
@@ -445,6 +450,7 @@ describe("Status.filtered", () => {
   it.each([
     "GET v1/timelines/public",
     "GET v1/timelines/tag/sport",
+    "GET v1/timelines/list/1",
     "GET v1/accounts/1/statuses",
     "GET v1/favourites",
     "GET v1/bookmarks",

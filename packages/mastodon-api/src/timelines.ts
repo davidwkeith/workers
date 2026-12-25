@@ -1,8 +1,9 @@
 /**
- * `GET /api/v1/timelines/home`, `/public` and `/tag/:hashtag` — what the actor
- * holds. Nothing is fetched here.
+ * `GET /api/v1/timelines/home`, `/public`, `/tag/:hashtag` and `/list/:id` — what
+ * the actor holds. Nothing is fetched here.
  */
 
+import type { Scope } from "./auth.js";
 import { refuseUnlessOwner } from "./authorize.js";
 import type {
   BackendEntry,
@@ -25,15 +26,19 @@ const MAX_TAGS_PER_PARAM = 4;
 
 type Backend = NonNullable<RouteContext["config"]["backend"]>;
 
-/** One timeline page for the owner, from what `read` gets for the page query. */
+/**
+ * One timeline page for the owner, from what `read` gets for the page query:
+ * `null` when there is no such timeline.
+ */
 async function timeline(
   ctx: RouteContext,
   read: (
     backend: Backend,
     query: BackendPageQuery,
-  ) => Promise<BackendPage<BackendEntry>> | undefined,
+  ) => Promise<BackendPage<BackendEntry> | null> | undefined,
+  scope: Scope = "read:statuses",
 ): Promise<Response> {
-  const refusal = await refuseUnlessOwner(ctx, "read:statuses");
+  const refusal = await refuseUnlessOwner(ctx, scope);
   if (refusal) return refusal;
   const { backend, baseUrl, pageSize } = ctx.config;
   const page =
@@ -46,6 +51,7 @@ async function timeline(
         pageSize?.max,
       ),
     ));
+  if (page === null) return recordNotFound();
   if (!page) return Response.json([]);
 
   // Fetch the owner account when any entry on the page is, replies to, or
@@ -131,5 +137,18 @@ export async function handleTagTimeline(
         none: names("none"),
       },
     }),
+  );
+}
+
+/** `GET /api/v1/timelines/list/:id` — the posts of the members of a list. */
+export function handleListTimeline(
+  ctx: RouteContext,
+  id: string,
+): Promise<Response> {
+  return timeline(
+    ctx,
+    async ({ lists }, query) =>
+      lists && (await lists.get(id)) ? lists.timeline(id, query) : null,
+    "read:lists",
   );
 }

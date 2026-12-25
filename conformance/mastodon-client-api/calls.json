@@ -7,7 +7,6 @@
       "GET /api/v1/accounts/{id}/endorsements": "planned (new in 4.4.0)",
       "GET /api/v1/accounts/{id}/featured_tags": "stub",
       "GET /api/v1/accounts/{id}/identity_proofs": "left out: since 3.5, Mastodon always gives an empty list",
-      "GET /api/v1/accounts/{id}/lists": "planned",
       "POST /api/v1/accounts/{id}/pin": "planned",
       "POST /api/v1/accounts/{id}/unendorse": "planned (new in 4.4.0)",
       "POST /api/v1/accounts/{id}/unpin": "planned",
@@ -95,16 +94,6 @@
       "GET /api/v1/instance/terms_of_service/{date}": "left out: Mastodon also answers 404 when a server has no terms",
       "GET /api/v1/instance/translation_languages": "planned"
     },
-    "lists": {
-      "GET /api/v1/lists": "stub",
-      "POST /api/v1/lists": "planned",
-      "GET /api/v1/lists/{id}": "planned",
-      "PUT /api/v1/lists/{id}": "planned",
-      "DELETE /api/v1/lists/{id}": "planned",
-      "GET /api/v1/lists/{id}/accounts": "planned",
-      "POST /api/v1/lists/{id}/accounts": "planned",
-      "DELETE /api/v1/lists/{id}/accounts": "planned"
-    },
     "oauth": {
       "GET /oauth/userinfo": "planned (new in 4.4.0)",
       "GET /.well-known/oauth-authorization-server": "left out: @dwk/indieauth owns this address"
@@ -169,8 +158,7 @@
       "POST /api/v1/tags/{id}/unfeature": "planned (new in 4.4.0)"
     },
     "timelines": {
-      "GET /api/v1/timelines/direct": "planned",
-      "GET /api/v1/timelines/list/{list_id}": "planned"
+      "GET /api/v1/timelines/direct": "planned"
     },
     "trends": {
       "GET /api/v1/trends/links": "stub",

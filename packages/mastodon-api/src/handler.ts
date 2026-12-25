@@ -35,6 +35,17 @@ import {
 import { handleHiddenAccounts, handleSetHidden } from "./hidden-accounts.js";
 import { handleInstanceV1, handleInstanceV2 } from "./instance.js";
 import { handleInteractedWith, handleSetInteraction } from "./interactions.js";
+import {
+  handleAccountLists,
+  handleAddToList,
+  handleCreateList,
+  handleDeleteList,
+  handleGetList,
+  handleListAccounts,
+  handleLists,
+  handleRemoveFromList,
+  handleUpdateList,
+} from "./lists.js";
 import { handleGetMarkers, handleSaveMarkers } from "./markers.js";
 import { handleMedia, handleMediaFile, handleUploadMedia } from "./media.js";
 import {
@@ -77,6 +88,7 @@ import {
 import {
   handleHomeTimeline,
   handleLinkTimeline,
+  handleListTimeline,
   handlePublicTimeline,
   handleTagTimeline,
 } from "./timelines.js";
@@ -139,6 +151,8 @@ const ROUTES: ReadonlyMap<string, RouteHandler> = new Map<string, RouteHandler>(
     ["GET /api/v1/bookmarks", (ctx) => handleInteractedWith(ctx, "bookmark")],
     ["GET /api/v1/blocks", (ctx) => handleHiddenAccounts(ctx, "blocked")],
     ["GET /api/v1/mutes", (ctx) => handleHiddenAccounts(ctx, "muted")],
+    ["GET /api/v1/lists", handleLists],
+    ["POST /api/v1/lists", handleCreateList],
     ["POST /api/v1/push/subscription", handleCreatePush],
     ["GET /api/v1/push/subscription", handleGetPush],
     ["PUT /api/v1/push/subscription", handleUpdatePush],
@@ -228,6 +242,14 @@ const DYNAMIC_ROUTES: readonly [string, RegExp, DynamicRouteHandler][] = [
     ]),
   ),
   ["GET", /^\/api\/v1\/timelines\/tag\/([^/]+)$/, handleTagTimeline],
+  ["GET", /^\/api\/v1\/timelines\/list\/([^/]+)$/, handleListTimeline],
+  ["GET", /^\/api\/v1\/lists\/([^/]+)$/, handleGetList],
+  ["PUT", /^\/api\/v1\/lists\/([^/]+)$/, handleUpdateList],
+  ["DELETE", /^\/api\/v1\/lists\/([^/]+)$/, handleDeleteList],
+  ["GET", /^\/api\/v1\/lists\/([^/]+)\/accounts$/, handleListAccounts],
+  ["POST", /^\/api\/v1\/lists\/([^/]+)\/accounts$/, handleAddToList],
+  ["DELETE", /^\/api\/v1\/lists\/([^/]+)\/accounts$/, handleRemoveFromList],
+  ["GET", /^\/api\/v1\/accounts\/([^/]+)\/lists$/, handleAccountLists],
   // Ice Cubes asks for `/api/v1/tags/<name>/`.
   ["GET", /^\/api\/v1\/tags\/([^/]+)\/?$/, handleGetTag],
   ...[true, false].map((following): (typeof DYNAMIC_ROUTES)[number] => [
