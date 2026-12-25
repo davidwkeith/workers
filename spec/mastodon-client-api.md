@@ -352,6 +352,8 @@ the binding acceptance test is real clients (see Conformance).
 | `GET /api/v1/accounts/:id/followers`, `/following` | `__client/follows` (the owner's own lists); for a remote account, the public collection on its own server, read in the front door for the owner's token only. Stubs until the 2026-12-24 client-QA run: the app showed 24 followers and an empty list. |
 | `GET /api/v1/timelines/home` | `__client/timeline` |
 | `GET /api/v1/timelines/public`, `GET /api/v1/timelines/tag/:hashtag`, `GET /api/v1/timelines/link` | `__client/timeline?public=1` via the `publicTimeline` seam: the public posts that the DO holds, and not all of the network |
+| `/api/v1/endorsements`, `/api/v1/accounts/:id/endorsements` (also `/endorse`, `/unendorse`, `/pin`, `/unpin`) | `__client/featured_accounts` |
+| `/api/v1/featured_tags` (also `/:id`, `/suggestions`), `GET /api/v1/accounts/:id/featured_tags`, `POST /api/v1/tags/:name/feature` and `/unfeature` | `__client/featured_tags`. `accounts/:id/featured_tags` was a stub. |
 | `/api/v1/lists`, `/api/v1/lists/:id`, `/api/v1/lists/:id/accounts`, `GET /api/v1/accounts/:id/lists`, `GET /api/v1/timelines/list/:id` | `__client/lists`, `__client/list_members`, and `__client/timeline?list=<id>`. `GET /api/v1/lists` was a stub. |
 | `/api/v1/conversations`, `/api/v1/conversations/:id`, `GET /api/v1/timelines/direct` | `__client/conversations`, `__client/direct`. `GET /api/v1/conversations` was a stub. |
 | `/api/v1/domain_blocks` | `__client/server_blocks` |
@@ -382,9 +384,7 @@ so that apps ask again at intervals.
 hard-error on `404`/`500`, so each returns `200` with an empty-but-valid
 body:
 `/api/v1/custom_emojis`, `/api/v1/announcements`, `/api/v1/follow_requests`,
-`/api/v1/preferences` (defaults object), and — added by the 2026-07-23
-client-QA run — the dynamic profile companion `accounts/:id/featured_tags`,
-and — added by the 2026-12-24 run — `/api/v1/trends/{tags,statuses,links}`,
+`/api/v1/preferences` (defaults object), and — added by the 2026-12-24 run — `/api/v1/trends/{tags,statuses,links}`,
 `/api/v1/suggestions` and `/api/v2/suggestions` (the Trending and Explore views). The
 stub roster is data-driven
 in the router so conformance

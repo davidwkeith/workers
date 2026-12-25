@@ -50,6 +50,8 @@ import {
   type BackendCollectionSettings,
   type BackendEntry,
   type BackendFeatureApproval,
+  type BackendFeaturedHashtag,
+  type BackendHashtag,
   type BackendList,
   type BackendListSettings,
 } from "@dwk/mastodon-api";
@@ -73,6 +75,7 @@ import {
   type DirectQuery,
   type DirectRow,
 } from "./client-conversations.js";
+import { ClientFeatured, type FeaturedTagRow } from "./client-featured.js";
 import {
   ClientLists,
   listedRows,
@@ -118,7 +121,7 @@ import {
   type NotificationSource,
   type RowSource,
 } from "./notification-groups.js";
-import { hashtagKey, postHashtags } from "./hashtag.js";
+import { hashtagKey, hashtagNames, postHashtags } from "./hashtag.js";
 import {
   acceptRequest,
   createPolicyTables,
@@ -485,6 +488,9 @@ const MAX_SHOWN_PARTICIPANTS = 20;
 const HASHTAG_HISTORY_DAYS = 7;
 const MAX_COUNTED_POSTS = 500;
 const DAY_MS = 24 * 60 * 60 * 1000;
+/** Most hashtags to suggest for the profile, and for how long a post counts. */
+const MAX_SUGGESTED_TAGS = 10;
+const SUGGESTED_TAG_AGE_MS = 365 * DAY_MS;
 /** Most profile fields shown for a remote actor. */
 const MAX_PROFILE_FIELDS = 16;
 /**
@@ -636,6 +642,18 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
   readonly #sql: SqlStorage;
   /** The lists of accounts that the owner made in an app. */
   readonly #lists: ClientLists;
+  /** The accounts and hashtags on the owner's profile. */
+  readonly #featured: ClientFeatured;
+  /**
+   * The use of the featured hashtags in the owner's public posts, while the last
+   * outbox row is `version`: a new, edited or deleted post is always a new row.
+   * Any app can ask for these numbers, and to count them reads many posts.
+   */
+  #featuredUse = {
+    version: -1,
+    isPublic: new Map<number, boolean>(),
+    byTag: new Map<string, { posts: number; lastPostAt?: number }>(),
+  };
   /** The votes in polls. */
   readonly #polls: ClientPolls;
   readonly #streams: ClientStreams;
@@ -1143,6 +1161,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       );
     }
     this.#lists = new ClientLists(this.#sql);
+    this.#featured = new ClientFeatured(this.#sql);
     this.#serverBlocks = new ServerBlocks(this.#sql);
     this.#polls = new ClientPolls(this.#sql);
     this.#foldPollUpdates();
@@ -1553,6 +1572,18 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         return text(404, "not found");
       }
       return this.#clientFollowedTags(request);
+    }
+    if (path === `${pathOf(iris.id)}/__client/featured_accounts`) {
+      if (request.headers.get(INTERNAL_HEADERS.internal) !== "1") {
+        return text(404, "not found");
+      }
+      return this.#clientFeaturedAccounts(request);
+    }
+    if (path === `${pathOf(iris.id)}/__client/featured_tags`) {
+      if (request.headers.get(INTERNAL_HEADERS.internal) !== "1") {
+        return text(404, "not found");
+      }
+      return this.#clientFeaturedTags(request);
     }
     if (path === `${pathOf(iris.id)}/__client/lists`) {
       if (request.headers.get(INTERNAL_HEADERS.internal) !== "1") {
@@ -6242,6 +6273,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     return json(200, {
       name: followed?.name ?? name,
       following: followed !== undefined,
+      featuring: this.#featured.tag(tag) !== undefined,
       history: this.#hashtagHistory(tag),
     });
   }
@@ -6259,11 +6291,180 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       items: rows.map(({ tag, name }) => ({
         name,
         following: true,
+        featuring: this.#featured.tag(tag) !== undefined,
         history: this.#hashtagHistory(tag),
       })),
       first: rows[0]?.seq ?? null,
       last: rows.at(-1)?.seq ?? null,
     });
+  }
+
+  /**
+   * `__client/featured_accounts?limit=…` — the accounts on the owner's profile, the
+   * latest first, with the cursors of `__client/interacted`. With `actor`, `POST`
+   * features one that the owner follows (`422` for another) and `DELETE` ends that;
+   * both answer the relationship. Nothing is sent to anyone.
+   */
+  async #clientFeaturedAccounts(request: Request): Promise<Response> {
+    const { searchParams } = new URL(request.url);
+    if (request.method === "GET") {
+      const rows = this.#cursorPage<{ actor: string }>(
+        `(SELECT seq, actor FROM client_featured_account WHERE actor IN
+            (SELECT actor FROM following WHERE state = 'accepted'))`,
+        searchParams,
+      );
+      // Anyone can ask for this list, so it queues no request for a profile.
+      return json(200, {
+        items: rows.map(({ actor }) => this.#actorProfile(actor)),
+        first: rows[0]?.seq ?? null,
+        last: rows.at(-1)?.seq ?? null,
+      } as unknown as JsonValue);
+    }
+    if (request.headers.get(INTERNAL_HEADERS.publish) !== "1") {
+      return text(403, "Publishing is not enabled");
+    }
+    const actor = searchParams.get("actor") ?? "";
+    const address = this.#addressOf(actor);
+    if (request.method === "DELETE") {
+      this.#featured.removeAccount(address);
+    } else {
+      if (!this.#relationship(actor).following) {
+        return text(422, "The account is not followed");
+      }
+      this.#featured.addAccount(address);
+      if (!this.#cachedActorProfile(address)) {
+        this.#queueActorProfile(address);
+        await this.#armAlarm();
+      }
+    }
+    return json(200, this.#relationship(actor));
+  }
+
+  /**
+   * `__client/featured_tags` — the hashtags on the owner's profile, the most used
+   * first, or with `suggested=1` those that the owner could feature. `POST` with
+   * `name` features one (`422` when there are too many), and `DELETE` with `name`
+   * or `id` ends that (`404` when it is not there). Nothing is sent to anyone.
+   */
+  #clientFeaturedTags(request: Request): Response {
+    const { searchParams } = new URL(request.url);
+    if (request.method === "GET") {
+      const items =
+        searchParams.get("suggested") === "1"
+          ? this.#suggestedHashtags()
+          : this.#featured
+              .tags()
+              .map((row) => this.#featuredTag(row))
+              .sort((a, b) => b.posts - a.posts);
+      return json(200, { items } as unknown as JsonValue);
+    }
+    if (request.headers.get(INTERNAL_HEADERS.publish) !== "1") {
+      return text(403, "Publishing is not enabled");
+    }
+    const name = searchParams.get("name") ?? "";
+    if (request.method === "POST") {
+      const row = hashtagKey(name) ? this.#featured.addTag(name) : null;
+      return row
+        ? json(200, this.#featuredTag(row) as unknown as JsonValue)
+        : text(422, "Too many featured hashtags");
+    }
+    const id = searchParams.get("id");
+    const row =
+      id === null
+        ? this.#featured.tag(name)
+        : this.#featured.tags().find((each) => String(each.id) === id);
+    if (!row) return text(404, "Record not found");
+    this.#featured.removeTag(row);
+    return json(200, {});
+  }
+
+  /** A featured hashtag, with its use in the owner's public posts. */
+  #featuredTag({ id, tag, name }: FeaturedTagRow): BackendFeaturedHashtag {
+    const { version } = this.#sql
+      .exec<{ version: number }>(
+        `SELECT COALESCE(MAX(seq), 0) AS version FROM outbox`,
+      )
+      .one();
+    if (version !== this.#featuredUse.version) {
+      this.#featuredUse = { version, isPublic: new Map(), byTag: new Map() };
+    }
+    const { isPublic, byTag } = this.#featuredUse;
+    let use = byTag.get(tag);
+    if (!use) {
+      // One post can have more than one of the hashtags.
+      const rows = this.#sql
+        .exec<{ seq: number; at: number }>(
+          `SELECT seq, at FROM post_tag WHERE tag = ? AND source = 1
+             ORDER BY at DESC, seq DESC LIMIT ?`,
+          tag,
+          MAX_COUNTED_POSTS,
+        )
+        .toArray()
+        .filter(({ seq }) => {
+          const known = isPublic.get(seq) ?? this.#isPublicOwnRow(seq);
+          isPublic.set(seq, known);
+          return known;
+        });
+      use = { posts: rows.length, lastPostAt: rows[0]?.at };
+      byTag.set(tag, use);
+    }
+    return { id: String(id), name, ...use };
+  }
+
+  /** Whether an outbox row published a post that is public now. */
+  #isPublicOwnRow(seq: number): boolean {
+    const [row] = this.#sql
+      .exec<{ json: string }>(`SELECT json FROM outbox WHERE seq = ?`, seq)
+      .toArray();
+    return (
+      !!row &&
+      this.#publicPost(
+        { source: 1, seq },
+        JSON.parse(row.json) as ActivityObject,
+      ) !== null
+    );
+  }
+
+  /**
+   * As in Mastodon, the hashtags that more than one post of the owner has, from the
+   * last year. Those that nobody would find in a public post are left out.
+   */
+  #suggestedHashtags(): BackendHashtag[] {
+    const uses = new Map<string, { name: string; posts: number }>();
+    const rows = this.#sql
+      .exec<{ seq: number; json: string }>(
+        `SELECT seq, json FROM outbox
+           WHERE seq IN (SELECT seq FROM post_tag WHERE source = 1 AND at >= ?)
+           ORDER BY published_at DESC, seq DESC LIMIT ?`,
+        Date.now() - SUGGESTED_TAG_AGE_MS,
+        MAX_COUNTED_POSTS,
+      )
+      .toArray();
+    for (const { seq, json } of rows) {
+      const activity = JSON.parse(json) as ActivityObject;
+      const post = this.#publicPost({ source: 1, seq }, activity);
+      for (const [tag, name] of hashtagNames(post?.object)) {
+        const use = uses.get(tag);
+        // The latest spelling.
+        uses.set(tag, {
+          name: use?.name ?? name,
+          posts: (use?.posts ?? 0) + 1,
+        });
+      }
+    }
+    return [...uses]
+      .filter(([tag, { posts }]) => posts > 1 && !this.#featured.tag(tag))
+      .sort(([, a], [, b]) => b.posts - a.posts)
+      .slice(0, MAX_SUGGESTED_TAGS)
+      .map(([tag, { name }]) => ({
+        name,
+        following:
+          this.#sql
+            .exec(`SELECT 1 FROM followed_tag WHERE tag = ?`, tag)
+            .toArray().length > 0,
+        featuring: false,
+        history: this.#hashtagHistory(tag),
+      }));
   }
 
   /**
@@ -6341,9 +6542,17 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       return post && isListedPublicly(current) ? post : null;
     }
     if (!isListedPublicly(activity as Record<string, JsonValue>)) return null;
+    return this.#isLastVersion(seq, activity) ? activity : null;
+  }
+
+  /** Whether no later inbox row has an edit of the post that this one has. */
+  #isLastVersion(seq: number, { object }: ActivityObject): boolean {
     // An edit that a group relayed must not hide the post while it is in doubt.
-    const held = this.#resolveLocalObject(id, this.#trustedRow());
-    return held?.source === 0 && held.seq === seq ? activity : null;
+    const held = this.#resolveLocalObject(
+      objectId(object) ?? "",
+      this.#trustedRow(),
+    );
+    return held?.source === 0 && held.seq === seq;
   }
 
   /**
@@ -7820,7 +8029,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       inboxBatches++;
       const listed = isPublicList
         ? publicListRows(url.searchParams, 0, this.#trustedRow())
-        : { sql: "", params: [] };
+        : taggedRows(url.searchParams, 0);
       let batchWhere = where + listed.sql;
       const batchParams = [...params, ...listed.params];
       if (cursorReceivedAt !== null && !isFirstBatch) {
@@ -7876,6 +8085,8 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
           };
           wanted =
             passesFilter(activity, isRelayer) &&
+            (!url.searchParams.has("tagged") ||
+              this.#isLastVersion(row.seq, activity)) &&
             !(isRelayer && this.#isBlocked(actorIri(activity.actor) ?? "")) &&
             (classification === "timeline" ||
               classification === "mention" ||
@@ -7946,7 +8157,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         outboxBatches++;
         const listed = isPublicList
           ? publicListRows(url.searchParams, 1)
-          : { sql: "", params: [] };
+          : taggedRows(url.searchParams, 1);
         let outboxWhere = initialOutbox.where + listed.sql;
         const outboxParams: (string | number)[] = [
           ...initialOutbox.params,
@@ -8945,6 +9156,8 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       blockingServer: this.#serverBlocks.has(actor),
       muting: !!mute,
       mutingNotifications: mute?.notifications === 1,
+      endorsed:
+        row.follow_state === "accepted" && this.#featured.hasAccount(followed),
       note: row.note ?? "",
     };
   }
@@ -11020,9 +11233,10 @@ function profileFields(
 
 /**
  * The `accounts/:id/statuses` filters (`exclude_replies`, `exclude_reblogs`,
- * `only_media`), and `link` of the link timeline, as a predicate over a stored activity; `isBoost` marks a row
- * that a group relayed. As in Mastodon, a reply to the author's own post is not
- * a reply here, so threads stay whole. It is recognized by an `inReplyTo` under
+ * `only_media`), and `link` of the link timeline, as a predicate over a stored
+ * activity; `isBoost` marks a row that a group relayed. {@link taggedRows} selects
+ * by the hashtag in `tagged`; as in Mastodon, no boost has it, and a reply to the
+ * author's own post is not a reply here, so threads stay whole. It is recognized by an `inReplyTo` under
  * the actor's own IRI (Mastodon), or by the author of the held parent, since
  * other servers keep posts under another path (`/notes/...`, `/objects/...`).
  */
@@ -11034,9 +11248,10 @@ function clientStatusFilter(
   const excludeReblogs = params.get("exclude_reblogs") === "1";
   const onlyMedia = params.get("only_media") === "1";
   const link = params.get("link");
+  const isTagged = params.has("tagged");
   return (activity, isBoost = false) => {
     if (isBoost || activity.type === "Announce") {
-      return !excludeReblogs && !onlyMedia;
+      return !excludeReblogs && !onlyMedia && !isTagged;
     }
     const object = (activity.object ?? {}) as Record<string, JsonValue>;
     if (link !== null && !hasLink(object, link)) return false;
@@ -11266,6 +11481,25 @@ function isListedPublicly(activity: Record<string, JsonValue>): boolean {
   );
 }
 
+/** SQL for the rows of a post with one of `count` hashtags, which it takes. */
+const hasTag = (source: 0 | 1, count: number): string =>
+  `seq IN (SELECT seq FROM post_tag WHERE source = ${source}
+     AND tag IN (${Array.from({ length: count }, () => "?").join(", ")}))`;
+
+/**
+ * SQL to add to the `WHERE` of `inbox` or `outbox` for `tagged`, the hashtag of
+ * `accounts/:id/statuses`. Nothing without one.
+ */
+function taggedRows(
+  query: URLSearchParams,
+  source: 0 | 1,
+): { sql: string; params: string[] } {
+  const name = query.get("tagged");
+  return name === null
+    ? { sql: "", params: [] }
+    : { sql: ` AND ${hasTag(source, 1)}`, params: [hashtagKey(name)] };
+}
+
 /**
  * SQL to add to the `WHERE` of `inbox` (source 0) or `outbox` (source 1), for
  * the rows that can be in a public or hashtag timeline, so that the others do
@@ -11280,9 +11514,7 @@ function publicListRows(
   trustedRow = "",
 ): { sql: string; params: string[] } {
   const keys = (name: string) => query.getAll(name).map(hashtagKey);
-  const tagged = (tags: readonly string[]) =>
-    `seq IN (SELECT seq FROM post_tag WHERE source = ${source}
-       AND tag IN (${tags.map(() => "?").join(", ")}))`;
+  const tagged = (tags: readonly string[]) => hasTag(source, tags.length);
   const [any, all, none] = [keys("tag"), keys("all"), keys("none")];
   const link = query.get("link");
   return {

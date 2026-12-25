@@ -26,6 +26,7 @@ import {
 } from "@dwk/store";
 
 import { INTERNAL_HEADERS, type RemoteStorageEnv } from "./config.js";
+import { canonicalKey } from "./encoding.js";
 import {
   buildFolderModel,
   FOLDER_DESCRIPTION_TYPE,
@@ -64,8 +65,12 @@ class ConflictError extends Error {
   }
 }
 
+/** Recorded in the Durable Object once every stored key is canonical. */
+const CANONICAL_KEYS = "canonical-keys";
+
 export class RemoteStorageObject extends DurableObject<RemoteStorageEnv> {
   #store: Store | null = null;
+  #canonicalKeys: Promise<void> | null = null;
 
   /**
    * Lazily build the store with the front-door's offload threshold. Built
@@ -87,6 +92,46 @@ export class RemoteStorageObject extends DurableObject<RemoteStorageEnv> {
     return this.#store;
   }
 
+  /**
+   * Rename the keys of an earlier version, which stored a path as it came. Runs
+   * once for each account, before it serves a request. When two keys were
+   * spellings of one name, the document that was written last stays.
+   *
+   * It is safe to stop and run again: the old key goes only after the copy.
+   */
+  async #canonicalizeKeys(store: Store): Promise<void> {
+    // A table and not `storage.get`, which is not in the host contract.
+    const { sql } = this.ctx.storage;
+    sql.exec(
+      "CREATE TABLE IF NOT EXISTS remotestorage_migrations (name TEXT PRIMARY KEY)",
+    );
+    const done = sql
+      .exec(
+        "SELECT name FROM remotestorage_migrations WHERE name = ?",
+        CANONICAL_KEYS,
+      )
+      .toArray();
+    if (done.length > 0) return;
+    for (const { key, modifiedAt } of store.list("/")) {
+      const canonical = canonicalKey(key);
+      if (canonical === key) continue;
+      const current = store.head(canonical);
+      if (current === null || current.modifiedAt < modifiedAt) {
+        const blob = await store.readBlob(key);
+        if (!blob) continue;
+        await store.putBlob(canonical, blob.stream, {
+          contentType: blob.contentType,
+        });
+      }
+      store.delete(key);
+    }
+    await this.#drainOrphans(store);
+    sql.exec(
+      "INSERT OR IGNORE INTO remotestorage_migrations (name) VALUES (?)",
+      CANONICAL_KEYS,
+    );
+  }
+
   override async fetch(request: Request): Promise<Response> {
     const config: ForwardedConfig = (() => {
       const raw = request.headers.get(INTERNAL_HEADERS.config);
@@ -99,6 +144,13 @@ export class RemoteStorageObject extends DurableObject<RemoteStorageEnv> {
     })();
 
     const store = this.#getStore(config);
+    // Every request waits for the same run. A run that failed starts again with
+    // the next request.
+    this.#canonicalKeys ??= this.#canonicalizeKeys(store).catch((error) => {
+      this.#canonicalKeys = null;
+      throw error;
+    });
+    await this.#canonicalKeys;
     const url = new URL(request.url);
     // Keep the path percent-encoded: decoding `%2F` would conflate it with a
     // real separator and corrupt store keys.
@@ -158,7 +210,7 @@ export class RemoteStorageObject extends DurableObject<RemoteStorageEnv> {
     if (ifNoneMatch && ifNoneMatchSatisfied(ifNoneMatch, meta.etag)) {
       return new Response(null, {
         status: 304,
-        headers: { etag: meta.etag, "cache-control": "no-cache" },
+        headers: { etag: meta.etag, "cache-control": CACHE_CONTROL },
       });
     }
 
@@ -194,14 +246,14 @@ export class RemoteStorageObject extends DurableObject<RemoteStorageEnv> {
     if (ifNoneMatch && ifNoneMatchSatisfied(ifNoneMatch, etag)) {
       return new Response(null, {
         status: 304,
-        headers: { etag, "cache-control": "no-cache" },
+        headers: { etag, "cache-control": CACHE_CONTROL },
       });
     }
 
     const headers = new Headers({
       etag,
       "content-type": FOLDER_DESCRIPTION_TYPE,
-      "cache-control": "no-cache",
+      "cache-control": CACHE_CONTROL,
       allow: ALLOW,
     });
     if (headOnly) return new Response(null, { status: 200, headers });
@@ -266,7 +318,12 @@ export class RemoteStorageObject extends DurableObject<RemoteStorageEnv> {
       return text(400, "Cannot DELETE a folder", { allow: ALLOW });
     }
     const meta = store.head(path);
-    if (!meta) return text(404, "Not Found");
+    if (!meta) {
+      // No document has any ETag, so an `If-Match` fails (RFC 9110 §13.1.1).
+      return ifMatchOf(request) === undefined
+        ? text(404, "Not Found")
+        : text(412, "Precondition Failed");
+    }
 
     const oldEtag = meta.etag;
     store.delete(path, { ifMatch: ifMatchOf(request) });
@@ -327,8 +384,7 @@ export class RemoteStorageObject extends DurableObject<RemoteStorageEnv> {
     preconditions: Pick<WriteOptions, "ifMatch" | "ifNoneMatch">,
   ): Promise<void> {
     const contentType =
-      request.headers.get("content-type")?.split(";")[0]?.trim() ||
-      "application/octet-stream";
+      request.headers.get("content-type")?.trim() || "application/octet-stream";
     const declared = parseContentLength(request.headers.get("content-length"));
 
     // Re-run the document↔folder collision check inside the write transaction:
@@ -366,12 +422,19 @@ export class RemoteStorageObject extends DurableObject<RemoteStorageEnv> {
 
 const ALLOW = "GET, HEAD, PUT, DELETE, OPTIONS";
 
+/**
+ * The draft (§6) wants `no-cache`. `no-transform` keeps Cloudflare from
+ * compressing the body: that turns the strong ETag into a weak one and takes
+ * `Content-Length` away, and with a weak ETag an app's `If-Match` never holds.
+ */
+const CACHE_CONTROL = "no-cache, no-transform";
+
 /** Headers common to document responses. */
 function documentHeaders(etag: string, contentType: string): Headers {
   return new Headers({
     etag,
     "content-type": contentType || "application/octet-stream",
-    "cache-control": "no-cache",
+    "cache-control": CACHE_CONTROL,
     allow: ALLOW,
     // User-supplied bytes served back with a user-supplied content type are a
     // stored-XSS vector on public/shared-origin deployments; nosniff stops the

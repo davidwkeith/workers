@@ -37,7 +37,7 @@ import {
 } from "./params.js";
 import { sanitizeStatusHtml } from "./sanitize.js";
 import { refuseWrite } from "./statuses-write.js";
-import { hashtagName } from "./tags.js";
+import { hashtagName, hashtagUrl } from "./tags.js";
 
 const DEFAULT_LIMIT = 40;
 const MAX_LIMIT = 80;
@@ -86,12 +86,7 @@ function collectionEntity(
     local: !curator,
     sensitive: collection.sensitive,
     discoverable: collection.discoverable,
-    tag: tag
-      ? {
-          name: tag,
-          url: new URL(`/tags/${encodeURIComponent(tag)}`, baseUrl).href,
-        }
-      : null,
+    tag: tag ? { name: tag, url: hashtagUrl(tag, baseUrl) } : null,
     item_count: collection.itemCount ?? items.length,
     items: items.map(itemEntity),
     created_at: new Date(collection.createdAt).toISOString(),

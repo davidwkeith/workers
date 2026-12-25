@@ -309,22 +309,47 @@ Results of the run on 2026-12-25 (UTC):
 
 ## Running the remoteStorage API suite
 
-The [suite](https://github.com/remotestorage/api-test-suite) needs three access
-tokens for one account. The answer of this command is its `config.yml` (JSON is
-YAML). The tokens stop working after one hour:
+The `Conformance` workflow runs the
+[suite](https://github.com/remotestorage/api-test-suite) every week, and when you
+start it with `standard=remotestorage`. Clear `deploy` to test what is on the
+site now. To run it on your computer, with Docker and a checkout of the suite:
 
 ```bash
-curl -sS -X POST https://conformance.dwk.io/storage-tokens \
-  -H "Authorization: Bearer $CONFORMANCE_ADMIN_TOKEN" > config.yml
+CONFORMANCE_ADMIN_TOKEN=… node scripts/conformance/run-suite.mjs remotestorage \
+  --target https://conformance.dwk.io --suite-dir api-test-suite
 ```
 
-Do not commit that file: until the tokens expire, they give access to the test
-storage.
+The script gets three access tokens from `POST /storage-tokens`, which stop
+working after one hour, and deletes what an earlier run left.
+
+Three of the 53 tests cannot pass on Cloudflare. The script accepts them only
+when they fail in exactly this way, and names them in its output:
+
+- "GET a JSON object", with and without compressed content: the suite wants
+  `Cache-Control` to be `no-cache` and nothing more. `@dwk/remotestorage` sends
+  `no-cache, no-transform`, because
+  [Cloudflare makes an `ETag` weak](https://developers.cloudflare.com/cache/reference/etag-headers/)
+  when it compresses the body, and the remoteStorage draft requires strong ones.
+- "GET directory listing without a token doesn't expose if folder is empty": the
+  suite wants two answers with the same headers. Cloudflare adds a `CF-Ray` and a
+  `Report-To` that are never the same. All other headers must be equal.
+
+A test stops at the check that fails, so the script itself does the checks that
+come after it: the body of the JSON object, and that the two answers have the
+same body.
 
 ## Running the LDN receiver tests
 
-Give the [suite](https://github.com/csarven/ldn-tests) the inbox
-`https://conformance.dwk.io/ldn/inbox/`. It has no sign-in: everybody can add a
+The `Conformance` workflow runs the receiver tests of the
+[suite](https://github.com/csarven/ldn-tests) every week, and when you start it
+with `standard=ldn`. To run them on your computer, with a checkout of the suite:
+
+```bash
+node scripts/conformance/run-suite.mjs ldn \
+  --target https://conformance.dwk.io/ldn/inbox/ --suite-dir ldn-tests
+```
+
+The inbox has no sign-in: everybody can add a
 notification and read them all, because the suite cannot send a DPoP proof.
 Never put anything private in it.
 

@@ -888,6 +888,7 @@ describe("buildMastodonBackend", () => {
         blockingServer: false,
         muting: false,
         mutingNotifications: false,
+        endorsed: false,
         note: "",
       };
       expect(

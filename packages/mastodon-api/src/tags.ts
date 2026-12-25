@@ -28,12 +28,18 @@ export function hashtagName(value: string): string | null {
   return name && name.length <= MAX_NAME_LENGTH ? name : null;
 }
 
-/** The Mastodon `Tag`. This site has no page at `url`, but apps need one. */
-function tagEntity(
+/** The address of a hashtag. This site has no page there, but apps need one. */
+export function hashtagUrl(name: string, baseUrl: string): string {
+  return new URL(`/tags/${encodeURIComponent(name)}`, baseUrl).href;
+}
+
+/** The Mastodon `Tag`. */
+export function tagEntity(
   {
     name,
     history,
     following,
+    featuring = false,
   }: Omit<BackendHashtag, "following"> & {
     /** Absent for a client that may not know it, as in Mastodon. */
     readonly following?: boolean;
@@ -44,19 +50,20 @@ function tagEntity(
     // Mastodon has a number here. A client can use the name in the same calls.
     id: name.toLowerCase(),
     name,
-    url: new URL(`/tags/${encodeURIComponent(name)}`, baseUrl).href,
+    url: hashtagUrl(name, baseUrl),
     history: history.map(({ day, uses, accounts }) => ({
       day: String(day),
       uses: String(uses),
       accounts: String(accounts),
     })),
-    ...(following === undefined ? {} : { following }),
+    ...(following === undefined ? {} : { following, featuring }),
   };
 }
 
 /**
  * `GET /api/v1/tags/:name` — public, as in Mastodon. Only the owner's token with
  * `read:follows` gets `following` and the usage: both say what the owner reads.
+ * `featuring` comes with them, as in Mastodon.
  */
 export async function handleGetTag(
   ctx: RouteContext,

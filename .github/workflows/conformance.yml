@@ -23,7 +23,13 @@ on:
         type: choice
         # Only the suites that this workflow really runs. The others are
         # manual: conformance/README.md, "Running a hosted suite".
-        options: [webdav, activitypub]
+        options: [webdav, activitypub, remotestorage, ldn]
+      deploy:
+        description: >-
+          First deploy this branch to conformance.dwk.io. Clear it to test what
+          is there now.
+        type: boolean
+        default: true
       target_url:
         description: "Base URL of a deployed target to test"
         required: false
@@ -146,7 +152,7 @@ jobs:
   # main directly, in addition to the manual/scheduled paths.
   deploy-target:
     if: >-
-      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'workflow_dispatch' && inputs.deploy) ||
       github.event_name == 'schedule' ||
       github.event_name == 'push'
     runs-on: ubuntu-latest
@@ -186,7 +192,10 @@ jobs:
   # no target URL is supplied.
   hosted-suite:
     needs: deploy-target
-    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
+    # `!cancelled()`: also run when deploy-target was skipped (`deploy` cleared).
+    if: >-
+      !cancelled() && needs.deploy-target.result != 'failure' &&
+      (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule')
     runs-on: ubuntu-latest
     strategy:
       # Micropub, Webmention and Solid are not here: nothing in this job can
@@ -194,7 +203,7 @@ jobs:
       # test. One suite's failure must not cancel the other (#446).
       fail-fast: false
       matrix:
-        standard: ${{ github.event_name == 'workflow_dispatch' && fromJSON(format('["{0}"]', inputs.standard)) || fromJSON('["webdav","activitypub"]') }}
+        standard: ${{ github.event_name == 'workflow_dispatch' && fromJSON(format('["{0}"]', inputs.standard)) || fromJSON('["webdav","activitypub","remotestorage","ldn"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
@@ -210,6 +219,24 @@ jobs:
       - name: Install litmus (WebDAV)
         if: matrix.standard == 'webdav'
         run: sudo apt-get update && sudo apt-get install -y litmus
+      # These two suites have no package. The commit of each one is the one that
+      # its script in scripts/conformance names.
+      - name: Get the remoteStorage API test suite
+        if: matrix.standard == 'remotestorage'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: remotestorage/api-test-suite
+          ref: 55cc9a2bebefef5816663005ad7ef2107b8b89df
+          path: hosted-suite
+          persist-credentials: false
+      - name: Get the LDN test suite
+        if: matrix.standard == 'ldn'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: csarven/ldn-tests
+          ref: e2a150dc18298c4252781965bcba53682c56535c
+          path: hosted-suite
+          persist-credentials: false
       # ActivityPub: the ephemeral Fedify peer needs a publicly reachable
       # callback URL. Unless the operator supplied peer_url themselves,
       # auto-provision a Cloudflare Quick Tunnel (no account needed —
@@ -339,12 +366,16 @@ jobs:
           # (acct:conformance@conformance.dwk.io), which the origin is not.
           # WebDAV targets its `/dav/` mount: run-suite.mjs hands the URL to
           # litmus verbatim, and the origin 404s litmus's first `MKCOL`.
-          TARGET_URL: ${{ inputs.target_url || (matrix.standard == 'activitypub' && 'https://conformance.dwk.io/users/conformance' || matrix.standard == 'webdav' && 'https://conformance.dwk.io/dav/' || 'https://conformance.dwk.io') }}
+          TARGET_URL: ${{ inputs.target_url || (matrix.standard == 'activitypub' && 'https://conformance.dwk.io/users/conformance' || matrix.standard == 'webdav' && 'https://conformance.dwk.io/dav/' || matrix.standard == 'ldn' && 'https://conformance.dwk.io/ldn/inbox/' || 'https://conformance.dwk.io') }}
+          SUITE_DIR: hosted-suite
+          # Only the remoteStorage suite reads it, to get its access tokens. Its
+          # script sends it to conformance.dwk.io and to no other place.
+          CONFORMANCE_ADMIN_TOKEN: ${{ matrix.standard == 'remotestorage' && secrets.CONFORMANCE_ADMIN_TOKEN || '' }}
           # Basic credentials for the WebDAV mount: the app password minted
-          # for this run above, else the stored secrets; unset for the other
-          # suites.
-          WEBDAV_USERNAME: ${{ steps.davcred.outputs.username || secrets.WEBDAV_USERNAME }}
-          WEBDAV_PASSWORD: ${{ steps.davcred.outputs.password || secrets.WEBDAV_PASSWORD }}
+          # for this run above, else the stored secrets. Each secret here goes
+          # only to its own suite, because `ldn` runs third-party packages.
+          WEBDAV_USERNAME: ${{ matrix.standard == 'webdav' && (steps.davcred.outputs.username || secrets.WEBDAV_USERNAME) || '' }}
+          WEBDAV_PASSWORD: ${{ matrix.standard == 'webdav' && (steps.davcred.outputs.password || secrets.WEBDAV_PASSWORD) || '' }}
           # Publicly reachable callback URL for the ephemeral Fedify peer
           # (issue #246): the operator's peer_url override when given, else
           # the Quick Tunnel provisioned above (empty when neither — the
@@ -357,7 +388,7 @@ jobs:
           # Resolved by the step above (empty for every other suite, and when
           # the token is unset) ⇒ those cases report `skipped`.
           FEDIFY_PUBLISH_URL: ${{ steps.publish.outputs.url }}
-          FEDIFY_PUBLISH_TOKEN: ${{ secrets.FEDIFY_PUBLISH_TOKEN }}
+          FEDIFY_PUBLISH_TOKEN: ${{ matrix.standard == 'activitypub' && secrets.FEDIFY_PUBLISH_TOKEN || '' }}
           # The event for the rsvp case: a constant of the deployed target
           # (packages/conformance-target/src/event.ts). Set for each run
           # against conformance.dwk.io, so the case always has an event

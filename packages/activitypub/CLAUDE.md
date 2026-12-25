@@ -133,6 +133,10 @@ Also contributes a read-only `@dwk/mcp` tool (`createActivitypubMcpTools` →
   followed: the trigger `client_list_unfollow` removes it with its `following` row,
   so never replace that `DELETE` with an update of the row. Code that follows a new
   address in place of an old one calls `#lists.move` first.
+- **Featured accounts and hashtags.** `client-featured.ts` has what the owner shows on
+  the profile in an app. Anyone can read both lists: count only what `#publicPost` lets
+  through, and queue no profile request in a read. The trigger `client_featured_unfollow`
+  removes an account with its `following` row, as for the lists.
 - **Conversations.** `client_direct` is an index of the direct posts, and
   `#keepDirectPost` alone decides what gets there: call it wherever a `Create` is
   stored. Triggers delete its rows with the post.

@@ -21,6 +21,7 @@ import {
   type ResolvedConfig,
 } from "./config.js";
 import { ALLOWED_METHODS, preflightResponse, withCors } from "./cors.js";
+import { canonicalPath } from "./encoding.js";
 import { RemoteStorageLogEvent } from "./log.js";
 import { authorizeScopes, isPublicDocument } from "./scope.js";
 
@@ -106,6 +107,14 @@ function unauthorized(reason: string): Response {
       "content-type": "text/plain; charset=utf-8",
       "www-authenticate": `Bearer realm="remotestorage", error="invalid_token", error_description="${reason}"`,
     },
+  });
+}
+
+/** A `400` that says what is wrong. */
+function badRequest(message: string): Response {
+  return new Response(message, {
+    status: 400,
+    headers: { "content-type": "text/plain; charset=utf-8" },
   });
 }
 
@@ -197,6 +206,8 @@ export function createRemoteStorage(
         }),
       );
     }
+    const path = canonicalPath(parsed.path);
+    if (path === null) return respond(badRequest("Invalid name in the path"));
 
     const result = await authenticate(request, resolved);
     if (result.kind === "rejected") {
@@ -214,10 +225,16 @@ export function createRemoteStorage(
     }
 
     const needWrite = method === "PUT" || method === "DELETE";
-    const denied = authorize(resolved, result, parsed.path, needWrite, method);
+    const denied = authorize(resolved, result, path, needWrite, method);
     if (denied) return respond(denied);
 
-    const forwarded = internalRequest(request, parsed.path, resolved);
+    // A partial PUT would replace the whole document with the part (RFC 9110
+    // §14.5), so refuse it.
+    if (method === "PUT" && request.headers.has("content-range")) {
+      return respond(badRequest("Content-Range is not supported"));
+    }
+
+    const forwarded = internalRequest(request, path, resolved);
     const id = env.STORAGE.idFromName(parsed.account);
     const response = await env.STORAGE.get(id).fetch(forwarded);
     return respond(response);

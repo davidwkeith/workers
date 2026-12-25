@@ -313,6 +313,30 @@ describe("GET /api/v1/accounts/:id/statuses", () => {
       ]);
     });
 
+    it("asks for the posts with one hashtag", async () => {
+      const token = await obtainAccessToken();
+      const hashtags: unknown[] = [];
+      const backend: MastodonBackend = {
+        ...backendWithOwnStatuses([ownEntry]),
+        accountStatuses: async (_actor, _query, filter) => {
+          hashtags.push(filter?.hashtag);
+          return { entries: [aliceEntry] };
+        },
+      };
+      for (const [query, count] of [
+        ["tagged=%23Web", 1],
+        ["tagged=", 1],
+        // Not all posts for what is no hashtag.
+        ["tagged=two%20words", 0],
+      ] as const) {
+        const res = await api({ ...testConfig, backend })(
+          get(`${path}?${query}`, token),
+        );
+        expect(await res.json(), query).toHaveLength(count);
+      }
+      expect(hashtags).toEqual(["Web", undefined]);
+    });
+
     it("returns [] when the backend holds none or lacks accountStatuses", async () => {
       const token = await obtainAccessToken();
       const res = await api({
