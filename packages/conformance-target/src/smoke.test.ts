@@ -706,6 +706,27 @@ describe("storage and identity endpoints", () => {
     expect(res.status).toBeLessThan(500);
   });
 
+  it("atproto sign-in shows its form and sends an error back to it", async () => {
+    const client = await call("/oauth-client-metadata.json");
+    expect(await client.json()).toMatchObject({
+      client_id: `${BASE}/oauth-client-metadata.json`,
+      redirect_uris: [`${BASE}/atproto/callback`],
+    });
+    const page = await call("/atproto-sign-in");
+    expect(await page.text()).toContain('action="/atproto/login"');
+
+    const login = await call("/atproto/login", {
+      method: "POST",
+      headers: { origin: BASE },
+      body: new URLSearchParams({ handle: "?", return_to: "/atproto-sign-in" }),
+    });
+    expect(login.status).toBe(303);
+    const back = await call(redirectPath(login));
+    expect(await back.text()).toContain("<code>invalid_handle</code>");
+    const forged = await call("/atproto-sign-in?atproto_error=<b>x</b>");
+    expect(await forged.text()).not.toContain("<b>");
+  });
+
   it("vc verify endpoint is mounted", async () => {
     const res = await call("/credentials/verify", {
       method: "POST",

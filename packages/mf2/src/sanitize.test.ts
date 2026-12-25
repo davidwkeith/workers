@@ -198,6 +198,40 @@ describe("sanitizeHtml", () => {
     );
   });
 
+  it("never makes markup from raw text", async () => {
+    const inner = `<img src=x onerror=alert(1)><a href="/x" rel="me">x</a>`;
+    for (const tag of ["xmp", "noembed", "noframes", "plaintext"]) {
+      expect(await sanitizeHtml(`<p>a</p><${tag}>${inner}</${tag}>`)).toBe(
+        "<p>a</p>",
+      );
+    }
+    expect(await sanitizeHtml("<p>1 < 2 > 0 &lt;b&gt; & c</p>")).toBe(
+      "<p>1 &lt; 2 &gt; 0 &lt;b&gt; & c</p>",
+    );
+  });
+
+  it("reads past self-closed SVG and MathML elements", async () => {
+    expect(await sanitizeHtml("a <svg/> b")).toBe("a  b");
+    expect(
+      await sanitizeHtml(
+        `<p>a <svg><path d="M0"/><g><circle/></g></svg><math><mi/></math>b</p>`,
+      ),
+    ).toBe("<p>a b</p>");
+  });
+
+  it("limits the markup, not only the text", async () => {
+    const out = await sanitizeHtml("<b><i></i></b>".repeat(10_000) + "end", {
+      maxTextLength: 100,
+    });
+    expect(out.length).toBeLessThan(5000);
+    expect(out.endsWith("…</b>") || out.endsWith("…")).toBe(true);
+    expect(await sanitizeHtml("x" + "<b>".repeat(100_000))).toMatch(/^x<b>/);
+    const long = `https://x.example/${"a".repeat(3000)}`;
+    expect(
+      await sanitizeHtml(`<a href="${long}">x</a><img src="${long}">`),
+    ).toBe("x");
+  });
+
   it("returns '' when nothing survives", async () => {
     expect(await sanitizeHtml("")).toBe("");
     expect(await sanitizeHtml("<script>x()</script>")).toBe("");

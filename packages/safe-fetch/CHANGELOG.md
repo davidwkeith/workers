@@ -1,5 +1,14 @@
 # @dwk/safe-fetch
 
+## 1.0.1
+
+### Patch Changes
+
+- 78a5c2b: An answer of another server that does not end no longer holds the work after it.
+
+  - `readBodyCapped` and `readBytesCapped` have a time limit for the complete body: 10 seconds, or the new option `timeoutMs`. They return `null` after it.
+  - In `@dwk/activitypub`, each queue that reads from other servers takes at most about one minute of an alarm. The rest stays due, and the deliveries go out in between.
+
 ## 1.0.0
 
 ### Minor Changes

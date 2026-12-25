@@ -1,5 +1,17 @@
 # @dwk/mf2
 
+## 1.0.1
+
+### Patch Changes
+
+- 2fb1404: `sanitizeHtml` always escapes `<` and `>` in text, and drops the content of the old raw text elements (`xmp`, `noembed`, `noframes`, `plaintext`). Update to this version, and run stored content through `sanitizeHtml` again.
+- 88810b3: The work and the output for one page are bounded.
+
+  - `parseHEntries` reads only the properties that it returns, and stops where a page nests too deep or has too much text.
+  - `sanitizeHtml` with `maxTextLength` also limits the markup, and drops a link with more than 2048 characters.
+
+- dce8ea5: `sanitizeHtml` and `parseHEntries` read pages with a self-closed SVG or MathML element, such as `<svg/>`. Before, they threw an error.
+
 ## 1.0.0
 
 ### Minor Changes

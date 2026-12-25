@@ -15,7 +15,8 @@ at the bottom.
 6. Verify on npm and confirm the git tags landed on origin.
 
 You never run `pnpm release` / `changeset publish` from a laptop — publishing
-happens only through the gated **Release** GitHub Actions workflow.
+happens only through the gated **Release** GitHub Actions workflow. The one
+exception is the [first release of a new package](#first-release-of-a-new-package).
 
 ## Pre-release conformance QA
 
@@ -33,6 +34,7 @@ the full suite list and:
 - [`conformance/webdav-qa.md`](./conformance/webdav-qa.md) — litmus
 - [`conformance/pixelfed-qa.md`](./conformance/pixelfed-qa.md) / [`conformance/lemmy-qa.md`](./conformance/lemmy-qa.md) — ActivityPub fediverse interop
 - [`conformance/mastodon-client-qa.md`](./conformance/mastodon-client-qa.md) — Mastodon-compatible client API
+- [`conformance/atproto-oauth-qa.md`](./conformance/atproto-oauth-qa.md) — sign-in with a real Bluesky account
 - [`conformance/scale-out-qa.md`](./conformance/scale-out-qa.md) — central
   mode (`@dwk/server`) live verification, if a release touches central
   mode's mechanism; not gated by `status.json` since `@dwk/server` is
@@ -164,6 +166,35 @@ section before proceeding to the version bump below.
 
 5. **Verify** (see below).
 
+## First release of a new package
+
+The Release workflow cannot make a new package on npm: it has no token, and a
+Trusted Publisher is a setting of a package that exists. So the first version, and
+only that one, goes out by hand:
+
+1. Merge the version bump (steps 1 and 2 above). Check that `package.json` has
+   the new version, `1.0.0-beta.0`. **Never publish the `0.0.0` of a new package.**
+   That gave `@dwk/mcp` a `latest` that stayed on a broken version (see
+   [Gotchas](#gotchas-learned-the-hard-way)).
+2. Do this **before** you start the Release workflow, on a clean `main`. The
+   `@dwk/*` dependencies of the package must be on npm already. Use `pnpm`, not
+   `npm`, because `pnpm` writes real versions in place of `workspace:*`:
+
+   ```bash
+   npm login                       # interactive, with 2FA
+   pnpm install --frozen-lockfile && pnpm build
+   pnpm --filter @dwk/<pkg> publish --access public --tag latest
+   ```
+
+   `latest` is the tag that the workflow uses for a package with no stable release.
+
+3. Add the Trusted Publisher (see [Prerequisites](#prerequisites-one-time)) when the
+   next release is near. npm
+   [removes one](https://docs.npmjs.com/trusted-publishers) that has no publish in
+   its first two days.
+4. Run the Release workflow for the other packages. It skips the version that is on
+   npm, and adds its git tag.
+
 ## Cutting a stable release (exiting beta)
 
 Packages go stable in **groups**, so that a slow package does not hold back the
@@ -236,7 +267,7 @@ When no package is left on the beta line, do not enter pre mode again. A plain
 # Each package on the expected dist-tag (registry is authoritative):
 for p in dpop rdf log store wac solid-pod solid-oidc activitypub micropub \
          microsub indieauth webmention websub webfinger host-meta webauthn \
-         vc ldn oauth http-signatures remotestorage atproto-pds calendar \
+         vc ldn oauth http-signatures remotestorage atproto-pds atproto-oauth calendar \
          webdav esi safe-fetch mcp mastodon-api mf2 cf-shims deno-host; do
   printf '%-22s beta=%s latest=%s\n' "@dwk/$p" \
     "$(npm view @dwk/$p dist-tags.beta 2>/dev/null)" \

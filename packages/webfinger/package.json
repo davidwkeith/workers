@@ -1,6 +1,6 @@
 {
   "name": "@dwk/webfinger",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "WebFinger (RFC 7033) account/resource discovery endpoint at /.well-known/webfinger.",
   "keywords": [
     "webfinger",

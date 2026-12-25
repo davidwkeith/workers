@@ -1,5 +1,12 @@
 # @dwk/webfinger
 
+## 1.0.1
+
+### Patch Changes
+
+- Updated dependencies [78a5c2b]
+  - @dwk/safe-fetch@1.0.1
+
 ## 1.0.0
 
 ### Minor Changes

@@ -56,7 +56,8 @@ This job has a read-only `GITHUB_TOKEN` and no GitHub access for the agent.
 2. **Duplicate check.** For event-driven runs, an issue that already has
    `agent:triaged` is skipped, so the `opened` and `labeled` events from one
    issue cause a single run.
-3. **Hand-off.** The issue is written to `.agent/issue.json` for the agent.
+3. **Hand-off.** The issue is written to `.agent/issue.json` for the agent, with
+   only the comments of the relay and of people with write access to this repo.
 4. **Agent run.**
    [`anthropics/claude-code-action`](https://github.com/anthropics/claude-code-action)
    runs with an exact tool allowlist. It can use file tools, specific `pnpm`
@@ -67,14 +68,18 @@ This job has a read-only `GITHUB_TOKEN` and no GitHub access for the agent.
 5. **Staging.** Only `packages/*/src/` files, `.changeset/*.md` files and the
    result are copied out, with `rsync --no-links` and no `git`. Symlinks, and
    anything the agent wrote into `.git/` such as hooks or config, never leave
-   the job. `publish` then narrows this further to a single package.
+   the job. The agent ran code in this job, so `publish` checks all of it again.
+
+The job stores nothing in the Actions cache, because other workflows on `main`
+restore from it.
 
 ### `publish`
 
 This job has a write token and no agent. It starts from a clean checkout of
-`main`, overlays the staged files, and lists what changed. Then
-[`scripts/anglesite-triage.mjs`](../scripts/anglesite-triage.mjs) decides what
-may be published; it is unit-tested by `pnpm test:triage` in CI.
+`main` and lists the staged files that differ from it, without a copy into the
+checkout. Then [`scripts/anglesite-triage.mjs`](../scripts/anglesite-triage.mjs)
+decides what may be published; it is unit-tested by `pnpm test:triage` in CI.
+The job copies the listed files only after that decision, and runs none of them.
 
 - **A fix** is published only if every changed path is under
   `packages/<the package>/src/` or is a new `.changeset/*.md`. It must also

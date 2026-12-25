@@ -57,6 +57,23 @@ describe("PropertyStore", () => {
     });
   });
 
+  it("moves and removes only the subtree with the same letter case", async () => {
+    await withSql((sql) => {
+      const props = new PropertyStore(sql);
+      const long = `/${"long-name-".repeat(8)}/`;
+      for (const path of ["/A/x", "/a/x", `${long}x`]) {
+        props.set(path, { ns: NS, local: "p", valueXml: path });
+      }
+      props.copyTree("/A/", "/b/", true);
+      expect(props.list("/b/x").map((p) => p.valueXml)).toEqual(["/A/x"]);
+      props.removeTree("/A/");
+      props.removeTree(long);
+      expect(props.list("/A/x")).toEqual([]);
+      expect(props.list(`${long}x`)).toEqual([]);
+      expect(props.list("/a/x")).toHaveLength(1);
+    });
+  });
+
   it("removing an absent property is a no-op", async () => {
     await withSql((sql) => {
       const props = new PropertyStore(sql);

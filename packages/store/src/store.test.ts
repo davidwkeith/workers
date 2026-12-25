@@ -228,6 +228,12 @@ describe("@dwk/store quad store", () => {
       // A key whose name embeds a `%` (a LIKE wildcard) sits outside the
       // `/documents/` prefix and must not be pulled in by a naive pattern.
       await store.putBlob("/d%cuments", bytes("x"));
+      // Letter case counts, and the end of the range is not in it.
+      await store.putBlob("/Documents/a.txt", bytes("x"));
+      await store.putBlob("/documents0", bytes("x"));
+      const long = `/${"long-name-".repeat(8)}/`;
+      await store.putBlob(`${long}a.txt`, bytes("a"));
+      expect(store.list(long).map((m) => m.key)).toEqual([`${long}a.txt`]);
 
       return {
         all: store.list("/documents/").map((m) => m.key),

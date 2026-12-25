@@ -41,8 +41,12 @@ export interface SubscriptionUpsert {
 
 /** Persistence surface for subscriptions. */
 export interface SubscriptionStore {
-  /** Upsert (create or renew) a verified subscription, keyed on `(callback, topic)`. */
-  upsert(subscription: SubscriptionUpsert): Promise<void>;
+  /**
+   * Upsert (create or renew) a verified subscription, keyed on `(callback,
+   * topic)`. Gives `false` when the topic has too many subscriptions for a new
+   * one.
+   */
+  upsert(subscription: SubscriptionUpsert): Promise<void | boolean>;
   /** Remove a subscription; no-op when absent. */
   remove(callback: string, topic: string): Promise<void>;
   /** List subscriptions for `topic` that are still within their lease at `now`. */
@@ -51,12 +55,26 @@ export interface SubscriptionStore {
   get(callback: string, topic: string): Promise<Subscription | null>;
   /** Delete every subscription whose lease expired at or before `now`; returns the count removed. */
   pruneExpired(now: number): Promise<number>;
+  /**
+   * The digest of what the hub last distributed for `topic`, or `null`. A store
+   * without this and `setDigest` distributes the same content again each time.
+   */
+  getDigest?(topic: string): Promise<string | null>;
+  /** Remember `digest` for {@link SubscriptionStore.getDigest}. */
+  setDigest?(topic: string, digest: string): Promise<void>;
 }
 
 /** Options for {@link createD1SubscriptionStore}. */
 export interface D1StoreOptions {
   /** Table name to use; created if absent. Defaults to `websub_subscriptions`. */
   readonly table?: string;
+  /** How many subscriptions a topic can have. Defaults to 1000. */
+  readonly maxPerTopic?: number;
+  /**
+   * How many of them can have a callback on the same origin. Defaults to 100: a
+   * hosted reader has one callback for each of its users.
+   */
+  readonly maxPerOrigin?: number;
 }
 
 interface SubscriptionRow {
@@ -88,6 +106,8 @@ export function createD1SubscriptionStore(
   options?: D1StoreOptions,
 ): SubscriptionStore {
   const table = options?.table ?? "websub_subscriptions";
+  const maxPerTopic = options?.maxPerTopic ?? 1000;
+  const maxPerOrigin = options?.maxPerOrigin ?? 100;
   // Guard the identifier: it is interpolated into DDL, so only allow a safe
   // set of characters rather than trusting the caller blindly.
   if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(table)) {
@@ -108,9 +128,29 @@ export function createD1SubscriptionStore(
           `lease_seconds INTEGER NOT NULL, ` +
           `expires_at INTEGER NOT NULL, ` +
           `created_at INTEGER NOT NULL, ` +
+          // Not from the callback column: the same origin has many spellings.
+          `origin TEXT, ` +
           `PRIMARY KEY (callback, topic))`,
       )
       .run()
+      // A table from before the column. A row there gets its origin when the
+      // subscriber renews it.
+      .then(async () => {
+        const { results } = await db
+          .prepare(`PRAGMA table_info(${table})`)
+          .all<{ name: string }>();
+        if (!results.some(({ name }) => name === "origin")) {
+          await db.prepare(`ALTER TABLE ${table} ADD COLUMN origin TEXT`).run();
+        }
+      })
+      .then(() =>
+        db
+          .prepare(
+            `CREATE TABLE IF NOT EXISTS ${table}_topics ` +
+              `(topic TEXT PRIMARY KEY, digest TEXT NOT NULL)`,
+          )
+          .run(),
+      )
       .then(() => undefined)
       .catch((err: unknown) => {
         ready = null;
@@ -123,16 +163,23 @@ export function createD1SubscriptionStore(
     async upsert(subscription) {
       await ensureSchema();
       const expiresAt = subscription.now + subscription.leaseSeconds * 1000;
-      await db
+      const { origin } = new URL(subscription.callback);
+      const { meta } = await db
         .prepare(
           `INSERT INTO ${table} ` +
-            `(callback, topic, secret, lease_seconds, expires_at, created_at) ` +
-            `VALUES (?1, ?2, ?3, ?4, ?5, ?6) ` +
+            `(callback, topic, secret, lease_seconds, expires_at, created_at, origin) ` +
+            `SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?8 WHERE EXISTS ` +
+            `(SELECT 1 FROM ${table} WHERE callback = ?1 AND topic = ?2) OR (` +
+            `(SELECT COUNT(*) FROM ${table} ` +
+            `WHERE topic = ?2 AND expires_at > ?6) < ?7 AND ` +
+            `(SELECT COUNT(*) FROM ${table} WHERE topic = ?2 AND expires_at > ?6 ` +
+            `AND origin = ?8) < ?9) ` +
             `ON CONFLICT (callback, topic) DO UPDATE SET ` +
             `secret = excluded.secret, ` +
             `lease_seconds = excluded.lease_seconds, ` +
             `expires_at = excluded.expires_at, ` +
-            `created_at = excluded.created_at`,
+            `created_at = excluded.created_at, ` +
+            `origin = excluded.origin`,
         )
         .bind(
           subscription.callback,
@@ -141,8 +188,12 @@ export function createD1SubscriptionStore(
           subscription.leaseSeconds,
           expiresAt,
           subscription.now,
+          maxPerTopic,
+          origin,
+          maxPerOrigin,
         )
         .run();
+      return meta.changes !== 0;
     },
 
     async remove(callback, topic) {
@@ -185,6 +236,26 @@ export function createD1SubscriptionStore(
         .bind(now)
         .run();
       return result.meta.changes ?? 0;
+    },
+
+    async getDigest(topic) {
+      await ensureSchema();
+      const row = await db
+        .prepare(`SELECT digest FROM ${table}_topics WHERE topic = ?1`)
+        .bind(topic)
+        .first<{ digest: string }>();
+      return row?.digest ?? null;
+    },
+
+    async setDigest(topic, digest) {
+      await ensureSchema();
+      await db
+        .prepare(
+          `INSERT INTO ${table}_topics (topic, digest) VALUES (?1, ?2) ` +
+            `ON CONFLICT (topic) DO UPDATE SET digest = excluded.digest`,
+        )
+        .bind(topic, digest)
+        .run();
     },
   };
 }

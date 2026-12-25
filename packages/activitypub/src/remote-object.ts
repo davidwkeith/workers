@@ -11,7 +11,7 @@
 
 import { readBodyCapped, safeFetch } from "@dwk/safe-fetch";
 
-import { sameOrigin } from "./as2.js";
+import { isTooDeep, sameOrigin } from "./as2.js";
 import type { ResolvedConfig } from "./config.js";
 import { isHandleShaped, lookupHandle } from "./discovery.js";
 import { signGetRequest } from "./signature.js";
@@ -137,7 +137,10 @@ export async function fetchDocument(
     }
     const body = await readBodyCapped(response, maxBytes);
     const doc: unknown = body === null ? null : JSON.parse(body);
-    return doc && typeof doc === "object" && !Array.isArray(doc)
+    return doc &&
+      typeof doc === "object" &&
+      !Array.isArray(doc) &&
+      !isTooDeep(doc)
       ? { doc: doc as Record<string, unknown>, url: finalUrl }
       : null;
   } catch {

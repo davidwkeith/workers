@@ -96,8 +96,8 @@ describe("createActivitypubMcpTools", () => {
 
   it("lists received activities, newest first", async () => {
     const config = freshConfig();
-    await seedInbox(config, `${config.iris.id}/activities/1`);
-    await seedInbox(config, `${config.iris.id}/activities/2`);
+    await seedInbox(config, "https://remote.example/activities/1");
+    await seedInbox(config, "https://remote.example/activities/2");
     const tool = toolNamed(
       createActivitypubMcpTools({ config, actor: testEnv.ACTOR }),
       "activitypub_list_inbox",
@@ -111,16 +111,16 @@ describe("createActivitypubMcpTools", () => {
     };
     expect(body.total).toBe(2);
     expect(body.items.map((i) => i.id)).toEqual([
-      `${config.iris.id}/activities/2`,
-      `${config.iris.id}/activities/1`,
+      "https://remote.example/activities/2",
+      "https://remote.example/activities/1",
     ]);
   });
 
   it("paginates with page/pageSize", async () => {
     const config = freshConfig();
-    await seedInbox(config, `${config.iris.id}/activities/1`);
-    await seedInbox(config, `${config.iris.id}/activities/2`);
-    await seedInbox(config, `${config.iris.id}/activities/3`);
+    await seedInbox(config, "https://remote.example/activities/1");
+    await seedInbox(config, "https://remote.example/activities/2");
+    await seedInbox(config, "https://remote.example/activities/3");
     const tool = toolNamed(
       createActivitypubMcpTools({ config, actor: testEnv.ACTOR }),
       "activitypub_list_inbox",
@@ -130,21 +130,21 @@ describe("createActivitypubMcpTools", () => {
       items: { id: string }[];
     };
     expect(page1.items.map((i) => i.id)).toEqual([
-      `${config.iris.id}/activities/3`,
-      `${config.iris.id}/activities/2`,
+      "https://remote.example/activities/3",
+      "https://remote.example/activities/2",
     ]);
 
     const page2 = firstJson(
       await tool.handler({ page: 2, pageSize: 2 }, AUTH),
     ) as { items: { id: string }[] };
     expect(page2.items.map((i) => i.id)).toEqual([
-      `${config.iris.id}/activities/1`,
+      "https://remote.example/activities/1",
     ]);
   });
 
   it("clamps a requested pageSize to maxPageSize", async () => {
     const config = freshConfig(50);
-    await seedInbox(config, `${config.iris.id}/activities/1`);
+    await seedInbox(config, "https://remote.example/activities/1");
     const tool = toolNamed(
       createActivitypubMcpTools({
         config,

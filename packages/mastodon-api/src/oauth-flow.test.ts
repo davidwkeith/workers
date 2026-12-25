@@ -52,7 +52,7 @@ describe("GET /oauth/authorize", () => {
     expect(res.status).toBe(400);
   });
 
-  it("redirects errors the client can handle (bad response_type)", async () => {
+  it("does not redirect a request with a fault (bad response_type)", async () => {
     const app = await registerApp();
     const res = await api()(
       new Request(
@@ -64,12 +64,11 @@ describe("GET /oauth/authorize", () => {
         }),
       ),
     );
-    expect(res.status).toBe(302);
-    const location = new URL(res.headers.get("location") ?? "");
-    expect(location.searchParams.get("error")).toBe(
-      "unsupported_response_type",
-    );
-    expect(location.searchParams.get("state")).toBe("xyz");
+    expect(res.status).toBe(400);
+    expect(res.headers.has("location")).toBe(false);
+    expect(await res.json()).toEqual({
+      error: "Only the response type `code` is supported",
+    });
   });
 
   it("returns the approval hook's Response unchanged", async () => {
@@ -179,9 +178,8 @@ describe("GET /oauth/authorize", () => {
         }),
       ),
     );
-    expect(plain.status).toBe(302);
-    const location = new URL(plain.headers.get("location") ?? "");
-    expect(location.searchParams.get("error")).toBe("invalid_request");
+    expect(plain.status).toBe(400);
+    expect(plain.headers.has("location")).toBe(false);
   });
 
   it("renders the code on an oob redirect_uri", async () => {

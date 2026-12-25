@@ -7,9 +7,10 @@ name: Anglesite issue triage
 # Two jobs, so the agent never holds a write token:
 #   triage  - read-only token. Checks the issue's provenance, then the agent reproduces and
 #             (maybe) fixes the error in its own workspace. It never pushes or calls GitHub.
-#   publish - write token, no agent. Copies only allowlisted paths out of the agent's workspace
-#             into a clean checkout. scripts/anglesite-triage.mjs decides what may be published.
-#             Fixed commands then commit, open the PR, comment and label.
+#   publish - write token, no agent. In a clean checkout, scripts/anglesite-triage.mjs reads the
+#             list of the files that the agent changed and decides what may be published. Only
+#             then does the job copy those files, and fixed commands commit, open the PR, comment
+#             and label.
 
 on:
   issues:
@@ -61,7 +62,8 @@ jobs:
           persist-credentials: false
 
       # Only issues the relay App opened with its label are triaged, whatever triggered the run.
-      # The issue is handed to the agent as a file, so the agent needs no GitHub access.
+      # The issue is handed to the agent as a file, so the agent needs no GitHub access. The file has
+      # only the comments of the relay and of people with write access to this repo.
       - name: Check provenance
         id: provenance
         env:
@@ -86,19 +88,27 @@ jobs:
             exit 0
           fi
           mkdir -p .agent
-          gh issue view "$ISSUE_NUMBER" --json number,title,body,labels,comments > .agent/issue.json
+          gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$ISSUE_NUMBER/comments?per_page=100" \
+            > "$RUNNER_TEMP/comments.json"
+          jq --arg bot "${RELAY_BOT}[bot]" --slurpfile pages "$RUNNER_TEMP/comments.json" '{
+              number, title, body, labels: [.labels[].name],
+              comments: [$pages[][]
+                | select(.user.login == $bot or
+                    (.author_association | IN("OWNER", "MEMBER", "COLLABORATOR")))
+                | {author: .user.login, createdAt: .created_at, body}]
+            }' <<<"$issue" > .agent/issue.json
           echo "proceed=true" >> "$GITHUB_OUTPUT"
 
       - name: Install pnpm
         if: steps.provenance.outputs.proceed == 'true'
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
+      # No `cache:` here: other workflows on `main` would restore what this job stores.
       - name: Setup Node
         if: steps.provenance.outputs.proceed == 'true'
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 24
-          cache: pnpm
 
       - name: Install dependencies
         if: steps.provenance.outputs.proceed == 'true'
@@ -168,7 +178,8 @@ jobs:
 
       # Only allowlisted paths leave this job. rsync copies regular files without following or
       # creating symlinks, and runs no git, so nothing the agent wrote into `.git/` (hooks,
-      # config) can execute. The publish job applies its own path allowlist on top.
+      # config) can execute. This only keeps the artifact small: the agent ran code on this runner,
+      # so the publish job trusts nothing in the artifact and applies its own path allowlist.
       - name: Stage the agent's output
         if: always() && steps.provenance.outputs.proceed == 'true'
         run: |
@@ -204,19 +215,31 @@ jobs:
       # workflows, so CI is dispatched explicitly.
       actions: write
     steps:
-      # A clean checkout of `main`'s tree. No agent-written file is executed in this job.
+      # A clean checkout of `main`'s tree. No agent-written file is executed in this job, and none
+      # is in the checkout before the plan permits it.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: agent-out
           path: ${{ runner.temp }}/agent-out
 
+      # Lists the agent's files that differ from `main`, without a copy into the checkout.
       - name: Plan
         run: |
           set -euo pipefail
-          rsync -r --no-links "$RUNNER_TEMP/agent-out/tree/" ./
-          git status --porcelain=v1 --untracked-files=all | cut -c4- > "$RUNNER_TEMP/changed-paths.txt"
+          tree="$RUNNER_TEMP/agent-out/tree"
+          mkdir -p "$tree"
+          find "$tree" ! -type d -printf '%P\0' > "$RUNNER_TEMP/agent-files"
+          : > "$RUNNER_TEMP/changed-paths.txt"
+          while IFS= read -r -d '' path; do
+            if [[ "$path" == *$'\n'* || ! -f "$tree/$path" || -L "$tree/$path" ]]; then
+              echo "::error::the agent's output has an entry that is not a plain file"; exit 1
+            fi
+            cmp -s -- "$tree/$path" "./$path" || printf '%s\n' "$path" >> "$RUNNER_TEMP/changed-paths.txt"
+          done < "$RUNNER_TEMP/agent-files"
           node scripts/anglesite-triage.mjs "$RUNNER_TEMP/agent-out/result.json" \
             "$RUNNER_TEMP/changed-paths.txt" "$ISSUE_NUMBER" > "$RUNNER_TEMP/plan.json"
           jq . "$RUNNER_TEMP/plan.json"
@@ -227,10 +250,11 @@ jobs:
         run: |
           set -euo pipefail
           plan="$RUNNER_TEMP/plan.json"
-          if [ "$(jq -r .commit "$plan")" != true ]; then
-            git checkout -- . && git clean -fdq
-            exit 0
-          fi
+          if [ "$(jq -r .commit "$plan")" != true ]; then exit 0; fi
+          # The plan permits a commit only when each of these paths is in its allowlist.
+          while IFS= read -r path; do
+            install -D -m 644 -- "$RUNNER_TEMP/agent-out/tree/$path" "./$path"
+          done < "$RUNNER_TEMP/changed-paths.txt"
           branch=$(jq -r .branch "$plan")
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -239,6 +263,7 @@ jobs:
           jq -r .title "$plan" > "$RUNNER_TEMP/commit-message.txt"
           printf '\nProposed by the Anglesite issue triage agent for #%s.\n' "$ISSUE_NUMBER" >> "$RUNNER_TEMP/commit-message.txt"
           git commit -q -F "$RUNNER_TEMP/commit-message.txt"
+          gh auth setup-git
           git push --force origin "HEAD:refs/heads/$branch"
           jq -r .prBody "$plan" > "$RUNNER_TEMP/pr-body.md"
           if [ -z "$(gh pr list --head "$branch" --state open --json number --jq '.[].number')" ]; then

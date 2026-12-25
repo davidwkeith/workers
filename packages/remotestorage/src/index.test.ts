@@ -562,6 +562,33 @@ describe("CORS and routing", () => {
     expect(response.status).toBe(404);
   });
 
+  it("404s a malformed account name", async () => {
+    const response = await handler(
+      new Request("https://storage.example/%zz/public/x"),
+      testEnv,
+      ctx,
+    );
+    expect(response.status).toBe(404);
+  });
+
+  it("makes no tables for a read of an account that stored nothing", async () => {
+    const tables = () =>
+      runInDurableObject(
+        testEnv.STORAGE.get(testEnv.STORAGE.idFromName(account)),
+        async (_instance, state) =>
+          state.storage.sql
+            .exec("SELECT name FROM sqlite_master WHERE name = 'resources'")
+            .toArray().length,
+      );
+    for (const method of ["GET", "HEAD"]) {
+      expect((await call("/public/x", { method })).status).toBe(404);
+    }
+    expect(await tables()).toBe(0);
+    await call("/public/x", { method: "PUT", scope: "*:rw", body: "a" });
+    expect(await tables()).toBe(1);
+    expect(await (await call("/public/x")).text()).toBe("a");
+  });
+
   it("405s an unsupported method", async () => {
     const response = await call("/documents/x", {
       method: "POST",

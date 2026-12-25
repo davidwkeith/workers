@@ -26,7 +26,12 @@ import {
   resolveUrl,
   scanElements,
 } from "./html.js";
-import { readBodyCapped, safeFetch, type FetchLike } from "@dwk/safe-fetch";
+import {
+  readBodyCapped,
+  safeFetch,
+  SsrfError,
+  type FetchLike,
+} from "@dwk/safe-fetch";
 import {
   extractEnrichment,
   type InteractionType,
@@ -246,6 +251,12 @@ function recordVerifyOutcome(
 export interface VerifyResult {
   /** Whether the source links to the target. */
   readonly links: boolean;
+  /**
+   * Set when a `2xx` source could not be read, because its body is too large or
+   * did not end, and when its address is one that is never fetched: `links` is
+   * then `false`, but says nothing about the page.
+   */
+  readonly unread?: true;
   /** The source's HTTP status (`0` when the fetch threw). */
   readonly status: number;
   /**
@@ -276,8 +287,8 @@ export interface VerifyResult {
  * and every redirect hop — is validated against private/loopback/link-local
  * ranges, redirects are capped, and the request is bounded by a timeout.
  * Relative links resolve against the final URL. A failed, blocked, or non-2xx
- * fetch yields `{ links: false }` — a removed/unreachable source no longer
- * endorses the mention.
+ * fetch yields `{ links: false }`: {@link sourceAnswer} tells whether that is a
+ * reason to remove the mention.
  */
 export async function verifySource(
   source: string,
@@ -312,7 +323,10 @@ export async function verifySource(
       sourceHost: hostFromUrl(source),
       error: err instanceof Error ? err.name : "unknown",
     });
-    return { links: false, status: 0 };
+    // An address that is refused, or redirects without end, is refused again.
+    return err instanceof SsrfError
+      ? { links: false, unread: true, status: 0 }
+      : { links: false, status: 0 };
   }
 
   if (!response.ok) {
@@ -325,9 +339,9 @@ export async function verifySource(
   const contentType = response.headers.get("content-type") ?? "";
   const body = await readBodyCapped(response);
   if (body === null) {
-    // Unreadable or oversized body: treat as no longer endorsing the mention.
     return recordVerifyOutcome(logger, metrics, source, target, {
       links: false,
+      unread: true,
       status: response.status,
     });
   }
@@ -350,6 +364,25 @@ export async function verifySource(
     ...(rsvp !== null ? { rsvp } : {}),
     ...(enrichment ?? {}),
   });
+}
+
+/**
+ * What a source without a link says about a mention that is already stored.
+ * `gone`: the page was read and has no link, or it does not exist (`404`,
+ * `410`), so the mention goes (Webmention § 3.2.4). `later`: the site has a
+ * problem now. `unknown`: any other answer, such as `403`, or a page that cannot
+ * be read. Anyone can ask for a check, so only `gone` removes a mention.
+ */
+export function sourceAnswer({
+  status,
+  unread,
+}: VerifyResult): "gone" | "later" | "unknown" {
+  if (status === 404 || status === 410) return "gone";
+  if (unread) return "unknown";
+  if (status >= 200 && status < 300) return "gone";
+  return status === 0 || status === 408 || status === 429 || status >= 500
+    ? "later"
+    : "unknown";
 }
 
 /** Outcome of fetching and checking a Vouch URL. */
