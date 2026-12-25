@@ -79,11 +79,20 @@ export function wantedTypes(
 }
 
 /**
+ * Whether a list has those that wait in a request too. An app reads the
+ * notifications of a request with `account_id` alone.
+ */
+export const wantsFiltered = (params: URLSearchParams): boolean =>
+  params.has("account_id") ||
+  ["true", "1"].includes(params.get("include_filtered") ?? "");
+
+/**
  * The notifications that a list request asks for, newest first, and the `Link`
  * header for the pages around them.
  *
  * `types[]`, `exclude_types[]` and `account_id` are applied here, so this reads
- * on through the backend's pages until the page is full.
+ * on through the backend's pages until the page is full. Those that wait in a
+ * request are left out, but for `wantsFiltered`.
  */
 export async function notificationPage(
   ctx: RouteContext,
@@ -95,6 +104,8 @@ export async function notificationPage(
   const params = ctx.url.searchParams;
   const types = wantedTypes(params);
   const accountId = params.get("account_id");
+  const actor = accountId ? decodeRemoteAccountId(accountId) : null;
+  const includeFiltered = wantsFiltered(params);
   const wanted = (notification: Record<string, unknown>): boolean => {
     const account = notification["account"] as Record<string, unknown>;
     return (
@@ -120,11 +131,13 @@ export async function notificationPage(
   const { backend } = ctx.config;
   const filters = await statusFilters(ctx);
   for (let read = 0; backend && !done && read < MAX_BACKEND_PAGES; read += 1) {
-    const { entries } = await backend.notifications(
-      ascending
-        ? { limit, minId: cursor, types }
-        : { limit, maxId: cursor, types },
-    );
+    const { entries } = await backend.notifications({
+      limit,
+      ...(ascending ? { minId: cursor } : { maxId: cursor }),
+      types,
+      ...(actor === null ? {} : { actor }),
+      ...(includeFiltered ? { includeFiltered } : {}),
+    });
     const rendered = await renderNotifications(ctx, backend, entries, filters);
     // A backend page is newest first, whichever way it was selected.
     for (const { id } of ascending ? [...entries].reverse() : entries) {

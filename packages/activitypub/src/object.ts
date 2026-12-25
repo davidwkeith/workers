@@ -98,6 +98,25 @@ import {
 } from "./notification-groups.js";
 import { hashtagKey, postHashtags } from "./hashtag.js";
 import {
+  acceptRequest,
+  createPolicyTables,
+  dismissRequest,
+  FILTERED,
+  HELD,
+  heldRows,
+  isOpen,
+  isPermitted,
+  judge,
+  readPolicy,
+  requestActor,
+  requestRows,
+  requestTotals,
+  settle,
+  type NotificationPolicy,
+  type NotificationRequest,
+  type RequestSource,
+} from "./notification-policy.js";
+import {
   buildAnnounceActivity,
   buildPostActivity,
   buildPostObject,
@@ -108,6 +127,7 @@ import {
   POST_CONTEXT,
   type PostInput,
 } from "./objects.js";
+import { hasLink, linkText } from "./post-links.js";
 import { INTERNAL_HEADERS, type ForwardedConfig } from "./config.js";
 import {
   assertPublicHttpsTarget,
@@ -286,6 +306,8 @@ const INBOX_TYPE = "COALESCE(type, json_extract(json, '$.type'))";
 type ListedNotification = Exclude<PushNotification["type"], "follow_request">;
 /** SQL for the inbox rows that any client read can show. */
 const READABLE_ROW = "verify_state IS NOT 'failed' AND removed_at IS NULL";
+/** The `kv` key of the owner's notification policy, as JSON. */
+const NOTIFICATION_POLICY = "notificationPolicy";
 /** The `kv` key of the last inbox `seq` that `notifications/clear` dismissed. */
 const CLEARED_SEQ = "notificationsClearedSeq";
 /**
@@ -858,6 +880,9 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     // Mastodon app, or had muted its thread when it came. `clear` moves
     // `CLEARED_SEQ` up instead of writing each row.
     this.#ensureColumn("inbox", "dismissed_at", "INTEGER");
+    // What the owner's notification policy said when the notification arrived.
+    this.#ensureColumn("inbox", "filtered", "INTEGER");
+    createPolicyTables(this.#sql);
     // Backs both `#listReports` queries (the `COUNT` and the ordered
     // `LIMIT/OFFSET` read) so the table most exposed to a hostile peer's own
     // storage growth — inbound `Flag`s — never falls back to a full scan
@@ -1240,6 +1265,18 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         return text(404, "not found");
       }
       return this.#clientDismiss(request);
+    }
+    if (path === `${pathOf(iris.id)}/__client/notification_policy`) {
+      if (request.headers.get(INTERNAL_HEADERS.internal) !== "1") {
+        return text(404, "not found");
+      }
+      return this.#clientNotificationPolicy(request);
+    }
+    if (path === `${pathOf(iris.id)}/__client/notification_requests`) {
+      if (request.headers.get(INTERNAL_HEADERS.internal) !== "1") {
+        return text(404, "not found");
+      }
+      return this.#clientNotificationRequests(request);
     }
     if (path === `${pathOf(iris.id)}/__client/notification_groups`) {
       if (request.headers.get(INTERNAL_HEADERS.internal) !== "1") {
@@ -2386,6 +2423,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     if (stored) {
       this.#indexHashtags(0, stored.seq, receivedAt, activity);
       if (!relay) this.#keepDirectPost(0, stored.seq, receivedAt, activity);
+      this.#applyNotificationPolicy(stored.seq, activity);
       this.#queuePush(stored.seq, activity);
     }
     const actor = actorIri(activity.actor);
@@ -6487,11 +6525,13 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
   /**
    * The notifications of these types (`activityTypesOf`) that the owner's apps
    * show, as SQL for a query on `inbox`; with `actor`, only those that it caused.
-   * Check each row with `#isNotification`.
+   * Check each row with `#isNotification`. Those in a request of an account are
+   * left out, but for `withFiltered`.
    */
   #shownNotifications(
     types: string | null,
     actor: string | null = null,
+    withFiltered = false,
   ): {
     where: string;
     params: (string | number)[];
@@ -6499,6 +6539,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     const activityTypes = activityTypesOf(types);
     return {
       where: `${notHidden("notifications")} AND ${notificationRows(activityTypes)}
+        AND inbox.filtered IS ${withFiltered ? `NOT ${HELD}` : "NULL"}
         ${actor === null ? "" : `AND ${INBOX_ACTOR} = ?`}`,
       params: [
         Date.now(),
@@ -6508,9 +6549,187 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     };
   }
 
+  /** Decide what the owner's policy does with an inbox row that just arrived. */
+  #applyNotificationPolicy(seq: number, activity: ActivityObject): void {
+    const policy = this.#notificationPolicy();
+    if (isOpen(policy) || !this.#notificationType(seq, activity)) return;
+    const decision = this.#judgeNotification(policy, activity, false);
+    settle(this.#requestSource(), seq, decision, Date.now());
+  }
+
+  /**
+   * Decide the notifications that waited for the profile of their account. One
+   * that could not be read leaves only the time of the first contact.
+   */
+  #settleHeldNotifications(): void {
+    const policy = this.#notificationPolicy();
+    let rows = heldRows(this.#requestSource());
+    while (rows.length > 0) {
+      for (const { seq, json } of rows) {
+        const activity = JSON.parse(json) as ActivityObject;
+        const decision = this.#judgeNotification(policy, activity, true);
+        settle(this.#requestSource(), seq, decision, Date.now());
+        // `#streamNamed` sends the ones that it has.
+        if (this.#unnamed.every((waiting) => waiting.seq !== seq)) {
+          this.#tellApps(() => this.#streamNotification(seq));
+        }
+      }
+      rows = heldRows(this.#requestSource());
+    }
+  }
+
+  #notificationPolicy(): NotificationPolicy {
+    return readPolicy(JSON.parse(this.#kvGet(NOTIFICATION_POLICY) ?? "null"));
+  }
+
+  #judgeNotification(
+    policy: NotificationPolicy,
+    activity: ActivityObject,
+    isLastCall: boolean,
+  ): ReturnType<typeof judge> {
+    const actor = actorIri(activity.actor);
+    if (!actor || isPermitted(this.#sql, actor)) return "accept";
+    const [follower] = this.#sql
+      .exec<{ added_at: number }>(
+        `SELECT added_at FROM followers
+           WHERE actor = ? AND accepted_at IS NOT NULL`,
+        actor,
+      )
+      .toArray();
+    const now = Date.now();
+    return judge(
+      policy,
+      {
+        isFollowed: this.#relationship(actor).following,
+        followerSince: follower?.added_at ?? null,
+        createdAt: () => {
+          const [profile] = this.#sql
+            .exec<{ published: SqlStorageValue }>(
+              `SELECT json_extract(json, '$.published') AS published
+                 FROM actor_cache WHERE actor = ?`,
+              actor,
+            )
+            .toArray();
+          if (!profile && !isLastCall && isSafeTarget(actor)) return null;
+          const published = Date.parse(String(profile?.published));
+          return Number.isNaN(published)
+            ? (this.#firstSeenAt(actor) ?? now)
+            : published;
+        },
+        // A like or a follow has no readers either.
+        isPrivateMention: () =>
+          activity.type === "Create" &&
+          isDirect(activity as Record<string, JsonValue>) &&
+          !this.#answersDirectPost(activity, actor),
+      },
+      now,
+    );
+  }
+
+  /** Whether a post is in a thread below a direct post of the owner to `actor`. */
+  #answersDirectPost(activity: ActivityObject, actor: string): boolean {
+    let post = activity.object;
+    // Peers choose every `inReplyTo`, so a thread can be a loop.
+    for (let above = 0; above < MAX_CONTEXT_ANCESTORS; above += 1) {
+      if (!post || typeof post !== "object" || Array.isArray(post))
+        return false;
+      const parent = objectId((post as Record<string, JsonValue>).inReplyTo);
+      if (!parent) return false;
+      const own = this.#ownPost(parent);
+      if (own && isDirect(own) && addressees(own).has(actor)) return true;
+      post = own ?? this.#resolveLocalObject(parent)?.object ?? undefined;
+    }
+    return false;
+  }
+
+  #requestSource(): RequestSource {
+    return {
+      sql: this.#sql,
+      actor: INBOX_ACTOR,
+      shown: `${READABLE_ROW} AND ${NOT_DISMISSED}
+        AND ${notHidden("notifications").replace("?", String(Date.now()))}`,
+    };
+  }
+
+  /**
+   * `__client/notification_policy` — which notifications wait in a request or
+   * are not shown, and how many wait. A `PATCH` changes what its body names.
+   */
+  async #clientNotificationPolicy(request: Request): Promise<Response> {
+    if (request.method === "PATCH") {
+      if (request.headers.get(INTERNAL_HEADERS.publish) !== "1") {
+        return text(403, "Publishing is not enabled");
+      }
+      const change = await request.json();
+      // No `await` from here on, so that a change at the same time is not lost.
+      const changed = readPolicy(change, this.#notificationPolicy());
+      this.#kvPut(NOTIFICATION_POLICY, JSON.stringify(changed));
+    }
+    return json(200, {
+      policy: this.#notificationPolicy(),
+      ...requestTotals(this.#requestSource()),
+    });
+  }
+
+  /**
+   * `__client/notification_requests?limit=…` — the accounts whose notifications
+   * wait, the latest request first (`#cursorPage`), or with `id=…` only that one.
+   * `POST …?id=…&id=…&action=accept|dismiss` answers how many of them it found.
+   */
+  #clientNotificationRequests(request: Request): Response {
+    const { searchParams } = new URL(request.url);
+    const source = this.#requestSource();
+    const ids = searchParams.getAll("id").map(Number);
+    if (request.method === "POST") {
+      if (request.headers.get(INTERNAL_HEADERS.publish) !== "1") {
+        return text(403, "Publishing is not enabled");
+      }
+      let found = 0;
+      for (const id of ids) {
+        const actor = requestActor(source, id);
+        if (actor === undefined) continue;
+        found += 1;
+        if (searchParams.get("action") === "accept") {
+          acceptRequest(source, actor);
+        } else {
+          dismissRequest(source, actor, Date.now());
+        }
+      }
+      return json(200, { found });
+    }
+    const [id] = ids;
+    const actor = id === undefined ? "" : requestActor(source, id);
+    const rows =
+      actor === undefined
+        ? []
+        : this.#cursorPage<NotificationRequest>(
+            actor === ""
+              ? requestRows(source)
+              : `(SELECT * FROM ${requestRows(source)} WHERE actor = ?4)`,
+            searchParams,
+            ...(actor === "" ? [] : [actor]),
+          );
+    return json(200, {
+      items: rows.map(({ seq, actor: from, post, ...request }) => {
+        const row = post === null ? null : this.#clientRowBySeq(0, post);
+        return {
+          ...request,
+          id: seq,
+          profile: this.#actorProfile(from),
+          post: row && this.#renderClientRow(row),
+        };
+      }),
+      first: rows[0]?.seq ?? null,
+      last: rows.at(-1)?.seq ?? null,
+    } as unknown as JsonValue);
+  }
+
   /** The notification that a `received_at`/`seq_low` cursor names. */
-  #findNotification(params: URLSearchParams): ClientRow | null {
-    const shown = this.#shownNotifications(null);
+  #findNotification(
+    params: URLSearchParams,
+    withFiltered = true,
+  ): ClientRow | null {
+    const shown = this.#shownNotifications(null, null, withFiltered);
     // Without the fallback of `#findClientRow` to another row of the same
     // millisecond: a dismissal must not take the wrong one.
     const [row] = this.#sql
@@ -6620,6 +6839,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     const shown = this.#shownNotifications(
       searchParams.get("types"),
       searchParams.get("actor"),
+      searchParams.get("filtered") === "1",
     );
     const source: NotificationSource = {
       sql: this.#sql,
@@ -6812,7 +7032,11 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
           params: [author, author],
         }
       : kind === "notifications"
-        ? this.#shownNotifications(url.searchParams.get("types"))
+        ? this.#shownNotifications(
+            url.searchParams.get("types"),
+            url.searchParams.get("actor"),
+            url.searchParams.get("filtered") === "1",
+          )
         : // A blocked or muted account is out of the owner's home and
           // notifications, but its profile still shows its posts.
           list
@@ -8625,6 +8849,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         row.actor,
       );
     }
+    this.#settleHeldNotifications();
     this.#streamNamed();
     await this.#armAlarm();
     return due.length;
@@ -8885,9 +9110,10 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
 
   /**
    * What a queued push says, from the row as it is now. `null` when there is
-   * nothing to say any more: it was undone, removed or dismissed, it is old, or
-   * the owner blocked or muted the account since. `"unverified"` while its origin has not
-   * confirmed a relayed activity: a push cannot be taken back.
+   * nothing to say any more: it was undone, removed or dismissed, it is old, it
+   * waits in a request, or the owner blocked or muted the account since.
+   * `"unverified"` while its origin has not confirmed a relayed activity, or the
+   * notification policy waits for the profile: a push cannot be taken back.
    */
   #pushNotification(row: PushRow): PushNotification | "unverified" | null {
     const [stored] = this.#sql
@@ -8896,9 +9122,11 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         received_at: number;
         relayed_by: string | null;
         verify_state: string | null;
+        filtered: number | null;
       }>(
-        `SELECT json, received_at, relayed_by, verify_state FROM inbox
+        `SELECT json, received_at, relayed_by, verify_state, filtered FROM inbox
            WHERE seq = ? AND removed_at IS NULL AND received_at > ?
+             AND filtered IS NOT ${FILTERED}
              AND ${NOT_DISMISSED}`,
         row.inbox_seq,
         Date.now() - PUSH_TTL_MS,
@@ -8918,7 +9146,10 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     const { followedBy, requestedBy } = this.#relationship(actor);
     if (row.type === "follow" && !followedBy) return null;
     if (row.type === "follow_request" && !requestedBy) return null;
-    if (stored.verify_state === "pending" && this.#verifyMode() !== "off") {
+    if (
+      stored.filtered === HELD ||
+      (stored.verify_state === "pending" && this.#verifyMode() !== "off")
+    ) {
       return "unverified";
     }
     return {
@@ -9549,7 +9780,13 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         entry: this.#streamEntry(this.#renderClientRow(row)),
       });
     }
-    if (this.#isListedNotification(row)) {
+    this.#streamNotification(seq);
+  }
+
+  /** Nothing goes out for one that the notification policy filters or holds. */
+  #streamNotification(seq: number): void {
+    const row = this.#clientRowBySeq(0, seq);
+    if (row && this.#isListedNotification(row)) {
       this.#stream({
         event: "notification",
         entry: this.#streamEntry(this.#renderClientRow(row)),
@@ -9634,6 +9871,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
           received_at: String(receivedAt),
           seq_low: String(seq % 32768),
         }),
+        false,
       ) !== null
     );
   }
@@ -9999,7 +10237,7 @@ function profileFields(
 
 /**
  * The `accounts/:id/statuses` filters (`exclude_replies`, `exclude_reblogs`,
- * `only_media`) as a predicate over a stored activity; `isBoost` marks a row
+ * `only_media`), and `link` of the link timeline, as a predicate over a stored activity; `isBoost` marks a row
  * that a group relayed. As in Mastodon, a reply to the author's own post is not
  * a reply here, so threads stay whole. It is recognized by an `inReplyTo` under
  * the actor's own IRI (Mastodon), or by the author of the held parent, since
@@ -10012,11 +10250,13 @@ function clientStatusFilter(
   const excludeReplies = params.get("exclude_replies") === "1";
   const excludeReblogs = params.get("exclude_reblogs") === "1";
   const onlyMedia = params.get("only_media") === "1";
+  const link = params.get("link");
   return (activity, isBoost = false) => {
     if (isBoost || activity.type === "Announce") {
       return !excludeReblogs && !onlyMedia;
     }
     const object = (activity.object ?? {}) as Record<string, JsonValue>;
+    if (link !== null && !hasLink(object, link)) return false;
     if (excludeReplies && object.inReplyTo) {
       const author = actorIri(activity.actor);
       const isSelfReply =
@@ -10222,6 +10462,14 @@ function isForNamedReaders(activity: Record<string, JsonValue>): boolean {
   );
 }
 
+/** Whether a post names only accounts, as Mastodon's direct posts do. */
+function isDirect(activity: Record<string, JsonValue>): boolean {
+  return (
+    !isForEveryone(activity) &&
+    ![...addressees(activity)].some((iri) => /\/followers\/?$/.test(iri))
+  );
+}
+
 /**
  * Whether a post is `public` and not `unlisted`: it names the Public collection
  * in `to`, and no level of its addressing leaves it out.
@@ -10240,6 +10488,7 @@ function isListedPublicly(activity: Record<string, JsonValue>): boolean {
  * the rows that can be in a public or hashtag timeline, so that the others do
  * not use up the scan. `#publicPost` decides. `tag` are hashtags of which a post
  * has one, `all` those that it has too, and `none` those that it does not have.
+ * `link` is an address that the post links to.
  * `trustedRow` is `#trustedRow`, for `inbox`.
  */
 function publicListRows(
@@ -10252,6 +10501,7 @@ function publicListRows(
     `seq IN (SELECT seq FROM post_tag WHERE source = ${source}
        AND tag IN (${tags.map(() => "?").join(", ")}))`;
   const [any, all, none] = [keys("tag"), keys("all"), keys("none")];
+  const link = query.get("link");
   return {
     sql: [
       "",
@@ -10260,8 +10510,14 @@ function publicListRows(
       ...(any.length > 0 ? [tagged(any)] : []),
       ...all.map((tag) => tagged([tag])),
       ...(none.length > 0 ? [`NOT ${tagged(none)}`] : []),
+      ...(link === null ? [] : [`instr(lower(json), ?) > 0`]),
     ].join(" AND "),
-    params: [...any, ...all, ...none],
+    params: [
+      ...any,
+      ...all,
+      ...none,
+      ...(link === null ? [] : [linkText(link)]),
+    ],
   };
 }
 

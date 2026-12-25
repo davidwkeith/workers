@@ -145,6 +145,9 @@ With `allowWrites: true` in the config, an app that the owner approved with the
   posts stay
 - remove a follower: `POST /api/v1/accounts/:id/remove_from_followers`
 - keep a private note about an account: `POST /api/v1/accounts/:id/note`
+- choose which notifications to filter, and accept or dismiss the accounts that
+  wait: `PATCH /api/v2/notifications/policy`, and `POST
+  /api/v1/notifications/requests/:id/accept` and `/dismiss`
 - report an account to its server: `POST /api/v1/reports`. When the app forwards the
   report, it goes to that server alone. The app can call the copy anonymous, but the
   moderators there see that it comes from you. A report that is not forwarded
