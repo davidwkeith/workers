@@ -364,7 +364,7 @@ describe("live updates", () => {
 
   it("sends a quote that the alarm confirms, also after a sleep", async () => {
     const { site, app } = await start();
-    await site.cache(BOB);
+    await site.follow(BOB);
     const theirs = note("Quote me", { attributedTo: BOB });
     await site.receive({ type: "Create", actor: BOB, object: theirs });
     await app.nextIs("update");

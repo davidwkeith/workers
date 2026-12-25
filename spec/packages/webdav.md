@@ -145,7 +145,9 @@ files you reach in Finder *are* your pod.
 - **`COPY` / `MOVE`** are store-level pointer operations: `COPY` writes a new
   pointer to the **same content-addressed R2 key** (dedup makes it nearly free);
   `MOVE` is copy-then-drop-pointer in one transaction. Collection `COPY`/`MOVE`
-  honor `Depth`.
+  honor `Depth`. A destination that contains the source gives `409`, because to
+  overwrite is to delete the destination first. Paths are case-sensitive in every
+  subtree operation.
 - **Auxiliary resources are fully inaccessible over WebDAV.** `.acl` / `.meta`
   are Solid control-plane, not files: every WebDAV verb against them (and they are
   likewise omitted from `PROPFIND` listings) returns **`404 Not Found`** — not

@@ -87,7 +87,7 @@ export async function handleCreateApp(ctx: RouteContext): Promise<Response> {
 
   // RFC 7591 structural validation via @dwk/oauth: parseable absolute URIs
   // with no fragment. Custom schemes (RFC 8252 native apps) and the oob URN
-  // pass; no https-only redirectUriPolicy is applied, by design.
+  // pass. A scheme that a browser runs or reads itself does not.
   const metadata: Record<string, unknown> = {
     client_name: registration.clientName,
     redirect_uris: registration.redirectUris,
@@ -100,6 +100,10 @@ export async function handleCreateApp(ctx: RouteContext): Promise<Response> {
   const validated = validateClientMetadata(metadata, {
     saveClient: async () => {},
     grantTypesSupported: ["authorization_code", "client_credentials"],
+    redirectUriPolicy: (uri) =>
+      !/^(?:about|blob|data|file|filesystem|javascript|vbscript):$/.test(
+        new URL(uri).protocol,
+      ),
   });
   if ("error" in validated) {
     return mastodonError(422, `Validation failed: ${validated.description}`);

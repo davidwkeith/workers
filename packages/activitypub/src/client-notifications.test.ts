@@ -78,10 +78,11 @@ describe("one notification", () => {
       expect(await owner.backend.entry(entry!.boost!.id)).not.toBeNull();
     }
     const entry = await owner.backend.notification!(await owner.newest());
+    // An account counts one time.
     expect(entry?.boost?.interactions).toEqual({
       replies: 0,
-      favourites: 2,
-      reblogs: 2,
+      favourites: 1,
+      reblogs: 1,
       quotes: 0,
     });
   });

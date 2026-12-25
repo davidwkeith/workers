@@ -579,3 +579,35 @@ export function objectType(value: JsonValue | undefined): string | undefined {
 export function actorIri(value: JsonValue | undefined): string | undefined {
   return objectId(value);
 }
+
+/**
+ * Whether a response with this `Content-Type` is an ActivityPub document: the two
+ * types of ActivityPub § 3.2. Not `application/json`: a file that someone
+ * uploaded to a server must not pass for a document of the server's own.
+ */
+export function isActivityMediaType(type: string | null): boolean {
+  const [essence, ...parameters] = (type ?? "").toLowerCase().split(";");
+  return (
+    essence!.trim() === "application/activity+json" ||
+    (essence!.trim() === "application/ld+json" &&
+      parameters.some((parameter) => {
+        // A profile is a list of addresses with spaces between them.
+        const [, profiles] =
+          /^\s*profile="?([^"]*)"?\s*$/.exec(parameter) ?? [];
+        return profiles?.split(/\s+/).some((profile) => profile === AS2_NS);
+      }))
+  );
+}
+
+/** More levels than any real document has. */
+const MAX_DEPTH = 100;
+
+/**
+ * Whether a parsed document nests too deep to keep. SQLite reads no JSON with
+ * more than 1000 levels, and one such row makes each query over the table fail.
+ */
+export function isTooDeep(value: unknown, levels: number = MAX_DEPTH): boolean {
+  if (value === null || typeof value !== "object") return false;
+  if (levels === 0) return true;
+  return Object.values(value).some((child) => isTooDeep(child, levels - 1));
+}

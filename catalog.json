@@ -719,6 +719,61 @@
       ]
     },
     {
+      "id": "atproto-oauth",
+      "package": "@dwk/atproto-oauth",
+      "displayName": "Atmosphere sign-in",
+      "description": "Let visitors sign in to this site with their Atmosphere (Bluesky) handle.",
+      "group": "identity",
+      "binding": {
+        "kind": "settingsActivated"
+      },
+      "resources": [
+        {
+          "type": "d1",
+          "binding": "AUTH_DB"
+        }
+      ],
+      "routes": [
+        {
+          "path": "/oauth-client-metadata.json",
+          "match": "exact",
+          "methods": ["GET"],
+          "head": true,
+          "handler": "createAtprotoOauth",
+          "authorityBinding": true,
+          "specificationURL": "https://atproto.com/specs/oauth"
+        },
+        {
+          "path": "/atproto/login",
+          "match": "exact",
+          "methods": ["POST"],
+          "handler": "createAtprotoOauth",
+          "specificationURL": "https://atproto.com/specs/oauth"
+        },
+        {
+          "path": "/atproto/callback",
+          "match": "exact",
+          "methods": ["GET"],
+          "handler": "createAtprotoOauth",
+          "specificationURL": "https://atproto.com/specs/oauth"
+        },
+        {
+          "path": "/atproto/logout",
+          "match": "exact",
+          "methods": ["POST"],
+          "handler": "createAtprotoOauth",
+          "specificationURL": "https://atproto.com/specs/oauth"
+        },
+        {
+          "path": "/atproto/session",
+          "match": "exact",
+          "methods": ["GET"],
+          "handler": "createAtprotoOauth",
+          "specificationURL": "https://atproto.com/specs/oauth"
+        }
+      ]
+    },
+    {
       "id": "atproto-pds",
       "package": "@dwk/atproto-pds",
       "displayName": "Bluesky PDS",

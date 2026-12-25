@@ -414,7 +414,11 @@ export function assertPublicUrl(
 export interface SafeFetchOptions extends AssertPublicUrlOptions {
   /** Maximum redirect hops to follow (default {@link DEFAULT_MAX_REDIRECTS}). */
   readonly maxRedirects?: number;
-  /** Overall timeout in ms, redirects included (default {@link DEFAULT_TIMEOUT_MS}). */
+  /**
+   * Overall timeout in ms until the headers of the last answer are in, redirects
+   * included (default {@link DEFAULT_TIMEOUT_MS}). `readBodyCapped` has a limit
+   * of its own for the body.
+   */
   readonly timeoutMs?: number;
   /** Logger for SSRF blocks; defaults to a no-op (see `@dwk/log`). */
   readonly logger?: Logger;

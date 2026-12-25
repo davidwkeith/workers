@@ -1,5 +1,32 @@
 # @dwk/activitypub
 
+## 1.0.0-beta.32
+
+### Patch Changes
+
+- cc02b07: A document with more than 100 levels is not stored. The inbox answers `400`, and the profile of such an account is not kept. The database cannot read a row like that, so one stopped searches and other calls. The first start deletes such profiles from the cache.
+- 5d21340: The home timeline and its live stream show only posts from accounts, or relayed by groups, that the owner followed when the post came or follows now. Posts that are already stored show as before.
+- 3266585: The inbox has limits, so that other servers cannot fill the storage of the actor.
+
+  - An activity can have 256 KB. Before, it was 2 MB. Stored activities above that stay stored, but are not shown any more.
+  - Accounts that you do not follow can store 10 MB per server and 100 MB together each day. After that, the inbox answers `429`, and the server can try again.
+  - The inbox forwards only answers to something that you published. A forward goes one time to each server, after your own posts, and no longer stores a copy for each follower.
+
+- 655241f: `listInteractions` gives only links on the server of the remote author, for the author and for the interaction. An account counts one time as a like, and one time as a boost, for each post.
+- bc3cf7c: The key of a signature must come from the account that it names. The key document needs an ActivityPub media type, and a key in a document of its own must also be in the document of the account. The check of a relayed object at its origin asks for the same media type.
+- c494d89: The inbox takes only ids of the sender's own server. It refuses a `Create` or `Update` with an object on another origin (`403`), and ignores an activity `id` on another origin. The stored `actor` is always the address of the signer.
+- 78a5c2b: An answer of another server that does not end no longer holds the work after it.
+
+  - `readBodyCapped` and `readBytesCapped` have a time limit for the complete body: 10 seconds, or the new option `timeoutMs`. They return `null` after it.
+  - In `@dwk/activitypub`, each queue that reads from other servers takes at most about one minute of an alarm. The rest stays due, and the deliveries go out in between.
+
+- Updated dependencies [8d6b89b]
+- Updated dependencies [d7458ba]
+- Updated dependencies [6f22771]
+- Updated dependencies [de966ae]
+  - @dwk/mastodon-api@1.0.0-beta.13
+  - @dwk/vc@1.0.0-beta.6
+
 ## 1.0.0-beta.31
 
 ### Minor Changes

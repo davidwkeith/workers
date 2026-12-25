@@ -22,6 +22,7 @@ import {
   type ActorIris,
   type JsonValue,
 } from "./as2.js";
+import { MAX_INBOX_BODY_BYTES } from "./body.js";
 
 type Json = Record<string, JsonValue>;
 
@@ -396,7 +397,8 @@ export class ClientQuotes {
 
   /**
    * Put these fields into each stored version of a post by `author`, and take an
-   * `undefined` one out. The text stays, so this makes no version of its own.
+   * `undefined` one out. The text stays, so this makes no version of its own. A
+   * version that would be too large for the inbox stays as it is.
    */
   patch(
     table: "inbox" | "outbox",
@@ -404,25 +406,29 @@ export class ClientQuotes {
     author: string,
     fields: Readonly<Record<string, JsonValue | undefined>>,
   ): void {
+    // One version at a time: all of them can be too much for the memory.
     const rows = this.#sql
-      .exec<{ seq: number; json: string }>(
-        `SELECT seq, json FROM ${table}
+      .exec<{ seq: number }>(
+        `SELECT seq FROM ${table}
            WHERE json_extract(json, '$.object.id') = ?
              AND json_extract(json, '$.type') IN ('Create', 'Update')`,
         iri,
       )
       .toArray();
-    for (const { seq, json } of rows) {
-      const activity = JSON.parse(json) as Json;
+    for (const { seq } of rows) {
+      const stored = this.#sql
+        .exec<{ json: string }>(`SELECT json FROM ${table} WHERE seq = ?`, seq)
+        .one();
+      const activity = JSON.parse(stored.json) as Json;
       if (actorIri(activity.actor) !== author) continue;
       // `JSON.stringify` leaves an `undefined` field out.
       const object = { ...(activity.object as Json), ...fields } as Json;
       const patched = { ...activity, object };
-      this.#sql.exec(
-        `UPDATE ${table} SET json = ? WHERE seq = ?`,
-        JSON.stringify(table === "outbox" ? withQuoteTerms(patched) : patched),
-        seq,
+      const json = JSON.stringify(
+        table === "outbox" ? withQuoteTerms(patched) : patched,
       );
+      if (table === "inbox" && json.length > MAX_INBOX_BODY_BYTES) continue;
+      this.#sql.exec(`UPDATE ${table} SET json = ? WHERE seq = ?`, json, seq);
     }
   }
 }

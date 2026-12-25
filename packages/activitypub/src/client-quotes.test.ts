@@ -936,8 +936,15 @@ describe("someone quotes someone else", () => {
   it("does not take a permission from a file, or from another server", async () => {
     const elsewhere = "https://files.example/approval";
     const file = await quoteByBob();
-    await alarmWith(file, { [APPROVAL]: Response.json(file.doc) });
-    expect(await file.state()).toBe("pending");
+    for (const type of ["application/json", "application/ld+json"]) {
+      await file.sql(`UPDATE quote SET next_at = 0`);
+      await alarmWith(file, {
+        [APPROVAL]: Response.json(file.doc, {
+          headers: { "content-type": type },
+        }),
+      });
+      expect([type, await file.state()]).toEqual([type, "pending"]);
+    }
     const redirect = () =>
       new Response(null, { status: 302, headers: { location: elsewhere } });
     const moved = await quoteByBob();
@@ -978,7 +985,8 @@ describe("someone quotes someone else", () => {
     await owner.arrive("Update", BOB, { object: update });
     await alarmWith(owner, { [APPROVAL]: doc });
     expect(await state()).toBe("accepted");
-    expect(await owner.home()).toHaveLength(2);
+    // The post of Alice and this one: the new permission is no post.
+    expect(await owner.sql(`SELECT seq FROM inbox`)).toHaveLength(2);
     // An edit of the text is a version of its own, and the quote stays.
     await owner.arrive("Update", BOB, {
       object: { ...update, content: "<p>Edited</p>" },
@@ -989,6 +997,24 @@ describe("someone quotes someone else", () => {
       object: owner.note(BOB, { id: post.id, content: "<p>Bye</p>" }),
     });
     expect(await owner.sql(`SELECT * FROM quote`)).toEqual([]);
+  });
+
+  it("does not make a stored post larger than the inbox permits", async () => {
+    const { state, post, doc, ...owner } = await quoteByBob({
+      quoteAuthorization: undefined,
+      content: `<p>${"a".repeat(150_000)}</p>`,
+    });
+    const names = Array.from({ length: 5000 }, (_, i) => `${BOB}/friends/${i}`);
+    await owner.arrive("Update", BOB, {
+      object: { ...post, quoteAuthorization: APPROVAL, ...canQuote(...names) },
+    });
+    const [stored] = await owner.sql<{ n: number }>(
+      `SELECT MAX(length(json)) AS n FROM inbox`,
+    );
+    expect(stored!.n).toBeLessThan(200_000);
+    // The permission counts all the same.
+    await alarmWith(owner, { [APPROVAL]: doc });
+    expect(await state()).toBe("accepted");
   });
 
   it("lets an author quote their own post", async () => {

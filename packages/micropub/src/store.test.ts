@@ -238,3 +238,39 @@ describe("addPropertyValues", () => {
     expect((await store.getPost(url))?.properties).toEqual({});
   });
 });
+
+describe("removePropertyValues", () => {
+  it("takes out only the named values, and an empty property", async () => {
+    const store = createMicropubStore(harness);
+    await store.init();
+    const url = "https://example.com/remove-values";
+    const nested = { type: ["h-cite"], properties: { url: ["https://a/"] } };
+    await store.insertPost({
+      url,
+      type: "h-entry",
+      properties: { content: ["v1"], syndication: ["a", nested, "b"] },
+      now: 1,
+    });
+    expect(await store.removePropertyValues(url, "syndication", ["x"])).toBe(
+      false,
+    );
+    expect(await store.removePropertyValues(url, "syndication", ["a"])).toBe(
+      true,
+    );
+    expect((await store.getPost(url))?.properties).toEqual({
+      content: ["v1"],
+      syndication: [nested, "b"],
+    });
+    await store.updateProperties(url, { syndication: ["b"] }, 2);
+    expect(await store.removePropertyValues(url, "syndication", ["b"])).toBe(
+      true,
+    );
+    expect(await store.getPost(url)).toMatchObject({
+      properties: {},
+      updatedAt: 2,
+    });
+    expect(await store.removePropertyValues(url, "syndication", ["b"])).toBe(
+      false,
+    );
+  });
+});

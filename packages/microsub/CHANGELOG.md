@@ -1,5 +1,16 @@
 # @dwk/microsub
 
+## 1.0.1
+
+### Patch Changes
+
+- Updated dependencies [78a5c2b]
+- Updated dependencies [2fb1404]
+- Updated dependencies [88810b3]
+- Updated dependencies [dce8ea5]
+  - @dwk/safe-fetch@1.0.1
+  - @dwk/mf2@1.0.1
+
 ## 1.0.0
 
 ### Minor Changes

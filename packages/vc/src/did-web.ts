@@ -40,6 +40,10 @@ export function didWebToUrl(did: string): string {
     throw new Error(`@dwk/vc: did:web identifier "${did}" has no host`);
   }
   const authority = decodeURIComponent(host);
+  // Only a host with an optional port, so that the URL has this host.
+  if (/[^\p{L}\p{M}\p{N}._:-]/u.test(authority)) {
+    throw new Error(`@dwk/vc: did:web identifier "${did}" has an invalid host`);
+  }
   const segments = components.slice(1).map((segment) => {
     if (segment.length === 0) {
       throw new Error(
@@ -47,9 +51,9 @@ export function didWebToUrl(did: string): string {
       );
     }
     const decoded = decodeURIComponent(segment);
-    // Reject `.`/`..` so a crafted identifier cannot traverse out of its path
-    // when the URL is built and fetched.
-    if (decoded === "." || decoded === "..") {
+    // Reject `.`/`..` and the delimiters of a URL, so that an identifier cannot
+    // name a document outside its own path.
+    if (decoded === "." || decoded === ".." || /[/\\?#]/.test(decoded)) {
       throw new Error(
         `@dwk/vc: did:web identifier "${did}" has an invalid path segment "${decoded}"`,
       );
@@ -234,6 +238,22 @@ export function findVerificationMethod(
   return undefined;
 }
 
+/** Whether the DID document permits its method `id` to sign credentials. */
+function isAssertionMethod(didDocument: JsonObject, id: string): boolean {
+  const { assertionMethod } = didDocument;
+  if (!Array.isArray(assertionMethod)) return false;
+  return assertionMethod.some((entry) => {
+    const reference =
+      entry !== null && typeof entry === "object" && !Array.isArray(entry)
+        ? entry.id
+        : entry;
+    return (
+      typeof reference === "string" &&
+      absoluteId(String(didDocument.id), reference) === id
+    );
+  });
+}
+
 /** A minimal, injectable `fetch` signature (re-exported for callers). */
 export type { FetchLike } from "@dwk/safe-fetch";
 
@@ -255,7 +275,8 @@ export interface DidWebResolverOptions {
  * verification-method id by fetching the controller's DID document over
  * HTTPS (through `@dwk/safe-fetch`'s SSRF guardrails and timeout) and
  * locating the referenced method. Returns `undefined` for non-`did:web` ids,
- * a blocked/failed fetch, or unknown methods — verification treats that as
+ * a blocked/failed fetch, a document of another DID, or methods that are unknown
+ * or not in `assertionMethod` — verification treats that as
  * an unresolvable key rather than throwing.
  */
 export function createDidWebResolver(
@@ -297,6 +318,12 @@ export function createDidWebResolver(
     ) {
       return undefined;
     }
-    return findVerificationMethod(document as JsonObject, id);
+    // DID Core § 7.1: the document must be about the DID that was resolved. The
+    // key must be one that signs credentials, not only one that signs in.
+    const didDocument = document as JsonObject;
+    if (didDocument.id !== did || !isAssertionMethod(didDocument, id)) {
+      return undefined;
+    }
+    return findVerificationMethod(didDocument, id);
   };
 }

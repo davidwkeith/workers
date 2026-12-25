@@ -111,6 +111,8 @@ With `fediverse` set, `mp-syndicate-to` publishes the entry through
 [`@dwk/activitypub`](../activitypub)'s owner `POST <actor>/publish`. The copy
 links back to the entry (`url`), the entry records the copy as a `syndication`
 URL, and deleting the entry retracts it with a `Delete` to the actor's outbox.
+Only a published post that is `public` or `unlisted` gets a copy. An update to a
+draft, `private` or `contacts` retracts the copies too.
 
 ```ts
 createMicropub({

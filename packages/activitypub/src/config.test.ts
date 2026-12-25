@@ -274,6 +274,7 @@ describe("default key resolver", () => {
             id: "https://remote.example/users/bob",
             publicKey: { publicKeyPem: "REMOTE-PEM" },
           }),
+          { headers: { "content-type": "application/activity+json" } },
         );
       },
     ) as unknown as typeof fetch;
@@ -326,6 +327,7 @@ describe("default key resolver", () => {
   function jsonResponse(body: unknown, ok = true): Response {
     return new Response(JSON.stringify(body), {
       status: ok ? 200 : 502,
+      headers: { "content-type": "application/activity+json" },
     });
   }
 
@@ -441,6 +443,44 @@ describe("default key resolver", () => {
       ) as unknown as typeof fetch,
     );
     expect(await resolve("https://evil.example/key")).toBeNull();
+  });
+
+  it("refuses a key in a file that the account does not name", async () => {
+    const owner = "https://remote.example/users/bob";
+    const file = "https://remote.example/files/1";
+    const key = {
+      id: file,
+      publicKey: { id: file, owner, publicKeyPem: "FILE-PEM" },
+    };
+    const documents = (fileType: string, account: unknown) =>
+      resolverWith((async (url: RequestInfo | URL) =>
+        String(url) === file
+          ? new Response(JSON.stringify(key), {
+              headers: { "content-type": fileType },
+            })
+          : jsonResponse(account)) as unknown as typeof fetch);
+    const account = {
+      id: owner,
+      publicKey: { id: `${owner}#main-key`, publicKeyPem: "REMOTE-PEM" },
+    };
+    const named = { ...account, publicKey: [account.publicKey, key.publicKey] };
+    for (const type of [
+      "text/plain",
+      "application/json",
+      "application/ld+json",
+      "image/png",
+    ]) {
+      expect([type, await documents(type, named)(file)]).toEqual([type, null]);
+    }
+    const as2 =
+      'application/ld+json; profile="https://www.w3.org/ns/activitystreams"';
+    expect(await documents(as2, account)(file)).toBeNull();
+    expect(await documents(as2, { ...named, id: file })(file)).toBeNull();
+    // A server can have a document for each key, when the account names it.
+    expect(await documents(as2, named)(file)).toEqual({
+      owner,
+      publicKeyPem: "FILE-PEM",
+    });
   });
 
   it("rejects a plaintext http: keyId without fetching (SSRF guard)", async () => {

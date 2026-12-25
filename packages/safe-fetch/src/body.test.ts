@@ -34,6 +34,27 @@ describe("readBodyCapped", () => {
   });
 });
 
+describe("time limit", () => {
+  it("gives up on a body that does not end", async () => {
+    let cancelled = false;
+    const slow = () =>
+      new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new Uint8Array([65]));
+          },
+          cancel() {
+            cancelled = true;
+          },
+        }),
+      );
+    const options = { timeoutMs: 20 };
+    expect(await readBodyCapped(slow(), 1024, options)).toBeNull();
+    expect(cancelled).toBe(true);
+    expect(await readBytesCapped(slow(), 1024, options)).toBeNull();
+  });
+});
+
 describe("readBytesCapped", () => {
   it("returns the raw bytes when under the cap", async () => {
     const response = new Response(new Uint8Array([1, 2, 3]));

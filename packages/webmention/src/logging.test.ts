@@ -158,7 +158,7 @@ describe("verifySource logging", () => {
       "https://example.com/article",
       { fetch: fetchImpl, logger },
     );
-    expect(result).toEqual({ links: false, status: 0 });
+    expect(result).toEqual({ links: false, unread: true, status: 0 });
     expect(find(logger.records, WebmentionLogEvent.SsrfBlocked)?.level).toBe(
       "warn",
     );

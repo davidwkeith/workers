@@ -94,6 +94,19 @@ importers:
         specifier: workspace:*
         version: link:../webfinger
 
+  packages/atproto-oauth:
+    dependencies:
+      '@dwk/log':
+        specifier: workspace:*
+        version: link:../log
+      '@dwk/safe-fetch':
+        specifier: workspace:*
+        version: link:../safe-fetch
+    devDependencies:
+      '@dwk/dpop':
+        specifier: workspace:*
+        version: link:../dpop
+
   packages/atproto-pds:
     dependencies:
       '@dwk/log':
@@ -123,6 +136,9 @@ importers:
       '@dwk/activitypub':
         specifier: workspace:*
         version: link:../activitypub
+      '@dwk/atproto-oauth':
+        specifier: workspace:*
+        version: link:../atproto-oauth
       '@dwk/atproto-pds':
         specifier: workspace:*
         version: link:../atproto-pds

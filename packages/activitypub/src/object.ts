@@ -22,6 +22,8 @@ import {
   buildCollectionPage,
   featuredCollectionsIri,
   featuredIri,
+  isActivityMediaType,
+  isTooDeep,
   mentionsActor,
   objectId,
   objectType,
@@ -203,6 +205,8 @@ import {
   type IntegritySigner,
 } from "./integrity.js";
 import { isForwardable } from "./forwarding.js";
+import { MAX_INBOX_BODY_BYTES } from "./body.js";
+import { InboxQuota } from "./inbox-quota.js";
 import type { ActivityPubEnv, WebPushEnv } from "./config.js";
 
 /**
@@ -298,6 +302,13 @@ const CIRCUIT_DEAD_AFTER_MS = 7 * 24 * 60 * 60 * 1000;
 const DELIVERY_BATCH = 20;
 /** Timeout (ms) bounding any single outbound fetch (actor lookup / delivery). */
 const OUTBOUND_TIMEOUT_MS = 10_000;
+
+/**
+ * How long one queue that reads from other servers can take in one alarm. The
+ * rest stays due, so the alarm fires again at once, and the deliveries go out in
+ * between.
+ */
+const LOOKUP_BUDGET_MS = 60_000;
 /** The embedded activity kinds a FEP-1b12 group announce may relay (§2.2). */
 const RELAYED_ACTIVITY_TYPES = [
   "Create",
@@ -373,6 +384,14 @@ const REMOTE_LIST_KEPT_MS = 24 * 60 * 60 * 1000;
 const INBOX_ACTOR =
   "COALESCE(json_extract(json, '$.actor.id'), json_extract(json, '$.actor'))";
 /**
+ * SQL for an `inbox` row that the home timeline can show: from an account, or
+ * relayed by a group, that the owner followed when it came or follows now.
+ * `followed` is `NULL` in a row from before that was stored: such a row still
+ * shows.
+ */
+const HOME_ROW = `(followed IS NOT 0 OR EXISTS (SELECT 1 FROM following f
+   WHERE f.actor IN (${INBOX_ACTOR}, relayed_by) AND f.state = 'accepted'))`;
+/**
  * SQL for the earliest follow or activity between this actor and a remote one.
  * `actor` is a trusted SQL expression; `NULL` when there was none.
  */
@@ -385,8 +404,6 @@ const firstContact = (actor: string): string => `(SELECT MIN(at) FROM (
 const INBOX_TYPE = "COALESCE(type, json_extract(json, '$.type'))";
 /** A type in the list of notifications. A request to follow is a `follow` there. */
 type ListedNotification = Exclude<PushNotification["type"], "follow_request">;
-/** The content types of a document that a server made for ActivityPub. */
-const ACTIVITY_TYPE = /^application\/(?:activity|ld)\+json\s*(?:;|$)/i;
 /** SQL for the inbox rows that any client read can show. */
 const READABLE_ROW = "verify_state IS NOT 'failed' AND removed_at IS NULL";
 /** The `kv` key of the owner's notification policy, as JSON. */
@@ -667,6 +684,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
   readonly #sql: SqlStorage;
   /** The lists of accounts that the owner made in an app. */
   readonly #lists: ClientLists;
+  readonly #quota: InboxQuota;
   /** The accounts and hashtags on the owner's profile. */
   readonly #featured: ClientFeatured;
   /**
@@ -1031,6 +1049,9 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
          END`,
       );
     }
+    // Whether the owner followed the author, or the group that relayed it, when it
+    // came (`HOME_ROW`). No backfill: nobody can tell for the older rows.
+    this.#ensureColumn("inbox", "followed", "INTEGER");
     this.#sql.exec(
       `CREATE INDEX IF NOT EXISTS idx_inbox_target_seq ON inbox (target, seq)`,
     );
@@ -1052,6 +1073,20 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     // row out of the public outbox collection and the NodeInfo counts. NULL
     // (every pre-existing row) reads as public.
     this.#ensureColumn("outbox", "restricted", "INTEGER");
+    // The inbox row that a forward sends on. NULL for each other delivery, which
+    // has its text in `json`.
+    if (this.#ensureColumn("delivery", "inbox_seq", "INTEGER")) {
+      // One time: what is above the limit, from before there was one, is not
+      // shown any more, because a page of such rows can be too much for the
+      // memory. The rows stay. `1` tells them from what a moderator removed.
+      this.#sql.exec(
+        `UPDATE inbox SET removed_at = 1
+           WHERE removed_at IS NULL AND length(json) > ?`,
+        MAX_INBOX_BODY_BYTES,
+      );
+      // Also from before a limit (`isTooDeep`). The next fetch fills the cache.
+      this.#sql.exec(`DELETE FROM actor_cache WHERE NOT json_valid(json)`);
+    }
     // What the owner typed in the app that sent this post or edit, as JSON
     // (`AppText`). NULL for what did not come from an app: the site has the
     // original of that, so an app MUST NOT change or delete it (#679).
@@ -1187,6 +1222,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       );
     }
     this.#lists = new ClientLists(this.#sql);
+    this.#quota = new InboxQuota(this.#sql);
     this.#featured = new ClientFeatured(this.#sql);
     this.#serverBlocks = new ServerBlocks(this.#sql);
     this.#polls = new ClientPolls(this.#sql);
@@ -1780,13 +1816,14 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
 
   async #handleInbox(request: Request): Promise<Response> {
     const config = this.#config!;
+    const body = await request.text();
     let activity: ActivityObject;
     try {
-      activity = (await request.json()) as ActivityObject;
+      activity = JSON.parse(body) as ActivityObject;
     } catch {
       return text(400, "Malformed activity JSON");
     }
-    if (!activity || typeof activity !== "object") {
+    if (!activity || typeof activity !== "object" || isTooDeep(activity)) {
       return text(400, "Malformed activity");
     }
 
@@ -1804,6 +1841,15 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         : actorIri(activity.actor);
     if (!signer || author !== signer) {
       return text(403, "Activity actor does not match the signing actor");
+    }
+    // From here on, `actor` is the signer's address, and `id` is one of its own
+    // server's or none: a peer cannot take an id that another server will use.
+    if (typeof activity.actor === "object") {
+      activity = { ...activity, actor: author };
+    }
+    if (typeof activity.id !== "string" || !sameOrigin(activity.id, author)) {
+      const { id: _id, ...rest } = activity;
+      activity = rest;
     }
     // FEP-1b12 group moderation (#376): a banned member's activities are
     // rejected outright, whether or not this particular one is a repeat
@@ -1825,20 +1871,29 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     if (signerHost) this.#closeCircuit(signerHost);
 
     const id = activity.id;
-    if (typeof id === "string" && id.length > 0) {
-      if (this.#alreadySeen(id)) {
-        return new Response(null, {
-          status: 202,
-          headers: { [OUTCOME_HEADER]: ApOutcome.InboxDuplicate },
-        });
-      }
-      this.#recordSeen(id);
+    const hasId = typeof id === "string" && id.length > 0;
+    if (hasId && this.#alreadySeen(id)) {
+      return new Response(null, {
+        status: 202,
+        headers: { [OUTCOME_HEADER]: ApOutcome.InboxDuplicate },
+      });
     }
+    // Before the id is recorded, so that the peer can send it again later.
+    if (
+      !this.#isFollowed(author) &&
+      !this.#quota.take(signerHost ?? "unknown", body.length)
+    ) {
+      return new Response("Too many activities today", {
+        status: 429,
+        headers: { "retry-after": "3600" },
+      });
+    }
+    if (hasId) this.#recordSeen(id);
 
     // Reaching here means the activity id was not already seen (the dedup check
     // above returns 202 early for a duplicate). A truthy `firstSeen` is what
     // §7.1.2 requires before considering inbox forwarding.
-    const firstSeen = typeof id === "string" && id.length > 0;
+    const firstSeen = hasId;
 
     const type = typeof activity.type === "string" ? activity.type : "";
     switch (type) {
@@ -1912,6 +1967,9 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         // another account's object and are exempt (handled below).
         if (!attributionMatches(activity)) {
           return text(403, "Embedded object attributedTo does not match actor");
+        }
+        if (!ownsObjects(activity)) {
+          return text(403, "Embedded object is not on the server of the actor");
         }
         if (type === "Update" && (await this.#onCollectionChange(activity))) {
           break;
@@ -2590,28 +2648,28 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
   /** The quotes in the posts that an older version stored. Once. */
   #indexStoredQuotes(): void {
     if (this.#kvGet("quotesIndexed")) return;
-    let rows: { seq: number; json: string; relayed_by: string | null }[] = [];
-    do {
-      rows = this.#sql
-        .exec<{ seq: number; json: string; relayed_by: string | null }>(
-          `SELECT seq, json, relayed_by FROM inbox
-             WHERE seq > ? AND instr(json, 'quote') > 0
-               AND ${INBOX_TYPE} IN ('Create', 'Update')
-             ORDER BY seq LIMIT 200`,
-          rows.at(-1)?.seq ?? 0,
+    // One post at a time: all of them can be too much for the memory.
+    const rows = this.#sql
+      .exec<{ seq: number }>(
+        `SELECT seq FROM inbox
+           WHERE instr(json, 'quote') > 0 AND ${READABLE_ROW}
+             AND ${INBOX_TYPE} IN ('Create', 'Update')
+           ORDER BY seq`,
+      )
+      .toArray();
+    for (const { seq } of rows) {
+      const { json, relayed_by: relayedBy } = this.#sql
+        .exec<{ json: string; relayed_by: string | null }>(
+          `SELECT json, relayed_by FROM inbox WHERE seq = ?`,
+          seq,
         )
-        .toArray();
-      for (const { json, relayed_by: relayedBy } of rows) {
-        try {
-          this.#keepQuote(
-            JSON.parse(json) as ActivityObject,
-            relayedBy !== null,
-          );
-        } catch {
-          // This runs in the constructor: one strange post must not stop the actor.
-        }
+        .one();
+      try {
+        this.#keepQuote(JSON.parse(json) as ActivityObject, relayedBy !== null);
+      } catch {
+        // This runs in the constructor: one strange post must not stop the actor.
       }
-    } while (rows.length > 0);
+    }
     this.#kvPut("quotesIndexed", "1");
   }
 
@@ -2675,7 +2733,9 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     if (due.length === 0) return 0;
     const max = this.#deliveryPolicy("deliveryMaxAttempts", 8);
     const base = this.#deliveryPolicy("deliveryBaseDelayMs", 60_000);
+    const start = Date.now();
     for (const quote of due) {
+      if (Date.now() - start >= LOOKUP_BUDGET_MS) break;
       const approval = quote.approval!;
       let doc: unknown;
       let isGone = false;
@@ -2686,13 +2746,13 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
           { headers: await this.#signedGetHeaders(approval) },
           { allowedSchemes: ["https:"], timeoutMs: OUTBOUND_TIMEOUT_MS },
         );
-        const type = response.headers.get("content-type") ?? "";
+        const type = response.headers.get("content-type");
         const isTheirs = sameOrigin(url, approval);
         isGone =
           isTheirs && (response.status === 404 || response.status === 410);
         if (!response.ok) {
           await response.body?.cancel();
-        } else if (!isTheirs || !ACTIVITY_TYPE.test(type)) {
+        } else if (!isTheirs || !isActivityMediaType(type)) {
           // From another server, or a file that someone uploaded: no permission.
           await response.body?.cancel();
           doc = null;
@@ -3257,8 +3317,8 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     const [stored] = this.#sql
       .exec<{ seq: number }>(
         `INSERT OR IGNORE INTO inbox
-           (id, json, received_at, object_type, audience, relayed_by, verify_state, type, target, dismissed_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING seq`,
+           (id, json, received_at, object_type, audience, relayed_by, verify_state, type, target, dismissed_at, followed)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING seq`,
         id,
         JSON.stringify(activity),
         receivedAt,
@@ -3270,6 +3330,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         target ?? null,
         // As in Mastodon, it does not come back when the owner ends the mute.
         target && this.#isThreadMuted(target) ? receivedAt : null,
+        Number(this.#followsAny(actorIri(activity.actor), relay?.relayedBy)),
       )
       .toArray();
     if (stored) {
@@ -3318,19 +3379,48 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     if (!this.#referencesLocalObject(activity, config.iris)) return;
 
     // Re-deliver the activity exactly as received (verbatim) to our followers.
-    const body = JSON.stringify(activity);
-    let forwarded = false;
-    for (const row of this.#sql
-      .exec<{
-        inbox: string | null;
-      }>(`SELECT inbox FROM followers WHERE inbox IS NOT NULL`)
-      .toArray()) {
-      if (row.inbox) {
-        this.#enqueueDelivery(row.inbox, body);
-        forwarded = true;
-      }
-    }
-    if (forwarded) await this.#armAlarm();
+    // The inbox row has the text, so that not each delivery is a copy of it.
+    const row = this.#sql
+      .exec<{ seq: number }>(
+        `SELECT seq FROM inbox WHERE id = ? AND json = ?`,
+        activity.id as string,
+        JSON.stringify(activity),
+      )
+      .toArray()[0];
+    if (!row) return;
+    this.#sql.exec(
+      `INSERT INTO delivery (inbox, json, attempts, next_at, inbox_seq)
+         SELECT DISTINCT inbox, '', 0, ?, ? FROM followers
+           WHERE inbox IS NOT NULL AND inbox != ''`,
+      Date.now(),
+      row.seq,
+    );
+    await this.#armAlarm();
+  }
+
+  /** Whether the owner follows `actor`. */
+  #isFollowed(actor: string): boolean {
+    return (
+      this.#sql
+        .exec(
+          `SELECT 1 FROM following WHERE actor = ? AND state = 'accepted'`,
+          actor,
+        )
+        .toArray().length > 0
+    );
+  }
+
+  /** Whether `iri` is something that the owner published, and did not delete. */
+  #isOwnPublished(iri: string): boolean {
+    return (
+      this.#sql
+        .exec(
+          `SELECT 1 FROM outbox WHERE (id = ?1 OR json_extract(json, '$.object.id') = ?1)
+             AND COALESCE(restricted, 0) = 0 LIMIT 1`,
+          iri,
+        )
+        .toArray().length > 0 && !this.#ownPostDeleted(iri)
+    );
   }
 
   /**
@@ -3350,7 +3440,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
 
   /**
    * Whether the activity references — via `object`, `target`, `inReplyTo`, or
-   * `tag` — an object WE own, i.e. an IRI under this actor's resources. The
+   * `tag` — an object WE own, i.e. one that this actor published. The
    * `inReplyTo` may sit on the wrapped object (e.g. a `Create`'s `Note`), so we
    * inspect both the activity and its embedded object.
    */
@@ -3371,7 +3461,8 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     }
     for (const ref of refs) {
       for (const iri of referenceIris(ref)) {
-        if (isLocalResource(iri, iris)) return true;
+        if (isLocalResource(iri, iris) && this.#isOwnPublished(iri))
+          return true;
       }
     }
     return false;
@@ -4169,7 +4260,11 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       const row = this.#sql
         .exec<{
           actor: string;
-        }>(`SELECT actor FROM followers WHERE follow_id = ?`, object)
+        }>(
+          `SELECT actor FROM followers WHERE actor = ?1 OR follow_id = ?1
+             ORDER BY actor = ?1 DESC LIMIT 1`,
+          object,
+        )
         .toArray()[0];
       return row?.actor ?? object;
     }
@@ -6490,7 +6585,10 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       }
       const type = response.headers.get("content-type") ?? "";
       // Not from another server, and not a file that someone uploaded.
-      if (!sameOrigin(url, address) || !ACTIVITY_TYPE.test(type)) {
+      if (
+        !sameOrigin(url, address) ||
+        !/^application\/(?:activity|ld)\+json\s*(?:;|$)/i.test(type)
+      ) {
         await response.body?.cancel();
         return null;
       }
@@ -7171,9 +7269,9 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       accounts: new Set<string | undefined>(),
     }));
     const since = (today - HASHTAG_HISTORY_DAYS + 1) * DAY_MS;
-    const rows = this.#sql
-      .exec<ClientRow>(
-        `SELECT * FROM (
+    // One row at a time: all of them can be too much for the memory.
+    const rows = this.#sql.exec<ClientRow & Record<string, SqlStorageValue>>(
+      `SELECT * FROM (
            SELECT 0 AS source, seq, json, received_at, relayed_by FROM inbox
              WHERE seq IN (SELECT seq FROM post_tag
                              WHERE tag = ?1 AND source = 0 AND at >= ?2)
@@ -7184,11 +7282,10 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
              WHERE seq IN (SELECT seq FROM post_tag
                              WHERE tag = ?1 AND source = 1 AND at >= ?2))
            ORDER BY received_at DESC LIMIT ?3`,
-        tag,
-        since,
-        MAX_COUNTED_POSTS,
-      )
-      .toArray();
+      tag,
+      since,
+      MAX_COUNTED_POSTS,
+    );
     for (const row of rows) {
       const activity = JSON.parse(row.json) as ActivityObject;
       const author = actorIri(activity.actor);
@@ -7914,11 +8011,11 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         type: kind,
         object: row.oid,
         actor: this.#interactionAuthor(actor),
-        url:
-          (kind === "reply" &&
-            (linkHref(object?.url) ??
-              (typeof object?.id === "string" ? object.id : undefined))) ||
-          id,
+        url: ownAddress(
+          actor,
+          kind === "reply" ? [linkHref(object?.url), object?.id, id] : [id],
+          `${actor.split("#")[0]}#${encodeURIComponent(id)}`,
+        ),
         published,
       };
       if (row.ourl) item.objectUrl = row.ourl;
@@ -7930,6 +8027,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     // The limit counts what is returned: a consumer takes a list that is
     // shorter as the full one, and removes what is not in it.
     const items: JsonValue[] = [];
+    const seen = new Set<string>();
     for (const { seq, oid, ourl } of hits) {
       const { json, received_at } = this.#sql
         .exec<{ json: string; received_at: number }>(
@@ -7937,7 +8035,14 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
           seq,
         )
         .one();
-      items.push(...toItem({ json, received_at, oid, ourl }));
+      for (const item of toItem({ json, received_at, oid, ourl })) {
+        // An account likes or boosts a post one time, whatever it sends.
+        const { type, actor } = item as { type: string; actor: { id: string } };
+        const key = `${type} ${actor.id} ${oid}`;
+        if (type !== "reply" && seen.has(key)) continue;
+        seen.add(key);
+        items.push(item);
+      }
       if (items.length >= limit) break;
     }
     return json(200, { items } as JsonValue);
@@ -7985,7 +8090,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       (typeof doc.preferredUsername === "string" && doc.preferredUsername);
     if (name) author.name = name;
     const url = linkHref(doc.url);
-    if (url) author.url = url;
+    if (url) author.url = ownAddress(actor, [url], actor);
     const icon = linkHref(
       doc.icon && typeof doc.icon === "object" && !Array.isArray(doc.icon)
         ? (doc.icon as Record<string, JsonValue>).url
@@ -8689,7 +8794,8 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
           : {
               where: isPublicList
                 ? notHidden(kind)
-                : `${notHidden(kind)} AND ${notExclusive(INBOX_ACTOR)}`,
+                : `${notHidden(kind)} AND ${notExclusive(INBOX_ACTOR)}
+                     AND ${HOME_ROW}`,
               params: [Date.now()],
             };
     const where = `${boundWhere} AND ${shown.where}`;
@@ -9190,9 +9296,12 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     const row = this.#sql
       .exec<{ replies: number; favourites: number; reblogs: number }>(
         `SELECT COALESCE(SUM(type = 'Create'), 0) AS replies,
-                COALESCE(SUM(type IN ('Like', 'EmojiReact')), 0) AS favourites,
-                COALESCE(SUM(type = 'Announce'), 0) AS reblogs
-           FROM (SELECT COALESCE(type, json_extract(json, '$.type')) AS type
+                COUNT(DISTINCT CASE WHEN type IN ('Like', 'EmojiReact')
+                                    THEN actor END) AS favourites,
+                COUNT(DISTINCT CASE WHEN type = 'Announce'
+                                    THEN actor END) AS reblogs
+           FROM (SELECT COALESCE(type, json_extract(json, '$.type')) AS type,
+                        ${INBOX_ACTOR} AS actor
                    FROM inbox
                    WHERE target IN (${placeholders})
                      AND verify_state IS NOT 'failed')`,
@@ -9569,8 +9678,9 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     if (body.length > ACTOR_PROFILE_MAX_BODY_BYTES) {
       return text(413, "Payload Too Large");
     }
-    const { id } = JSON.parse(body) as { id?: unknown };
-    if (typeof id !== "string" || !isSafeTarget(id)) {
+    const document = JSON.parse(body) as { id?: unknown };
+    const { id } = document;
+    if (typeof id !== "string" || !isSafeTarget(id) || isTooDeep(document)) {
       return text(400, "Bad Request");
     }
     const listed = new URL(request.url).searchParams.get("listed") === "1";
@@ -9732,15 +9842,13 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         params: [MAX_SEARCHED_ROWS, ...filter.params],
       });
     }
-    const rows = this.#sql
-      .exec<ClientRow & Record<string, SqlStorageValue>>(
-        `SELECT * FROM (${parts.map((part) => part.sql).join(" UNION ALL ")})
+    const rows = this.#sql.exec<ClientRow & Record<string, SqlStorageValue>>(
+      `SELECT * FROM (${parts.map((part) => part.sql).join(" UNION ALL ")})
            ORDER BY received_at DESC, source DESC, seq DESC LIMIT ?`,
-        ...parts.flatMap((part) => part.params),
-        MAX_SEARCH_CANDIDATES,
-      )
-      .toArray();
-    const found = rows.filter((row) => {
+      ...parts.flatMap((part) => part.params),
+      MAX_SEARCH_CANDIDATES,
+    );
+    const isFound = (row: ClientRow): boolean => {
       const { actor, object } = JSON.parse(row.json) as ActivityObject;
       const shape = objectType(object);
       const id = objectId(object);
@@ -9762,7 +9870,10 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       // replaced, and not a post that claims another author's id.
       const held = this.#resolveLocalObject(id);
       return held?.source === 0 && held.seq === row.seq;
-    });
+    };
+    // One row at a time: all of them can be too much for the memory.
+    const found: ClientRow[] = [];
+    for (const row of rows) if (isFound(row)) found.push(row);
     // The words are in the last edit, and the id of the post is that of the row
     // that published it.
     return found.map((row) => {
@@ -10193,11 +10304,16 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       .exec<{
         seq: number;
         inbox: string;
-        json: string;
+        json: string | null;
         attempts: number;
       }>(
-        `SELECT seq, inbox, json, attempts FROM delivery WHERE next_at <= ?
-           ORDER BY next_at ASC LIMIT ?`,
+        // The owner's own activities first. A forward whose activity is not
+        // there any more has no text.
+        `SELECT seq, inbox, attempts, CASE WHEN inbox_seq IS NULL THEN json ELSE
+             (SELECT i.json FROM inbox i WHERE i.seq = inbox_seq AND i.removed_at IS NULL)
+           END AS json
+           FROM delivery WHERE next_at <= ?
+           ORDER BY inbox_seq IS NOT NULL, next_at ASC LIMIT ?`,
         now,
         DELIVERY_BATCH,
       )
@@ -10210,8 +10326,9 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     }
 
     for (const row of due) {
-      if (!signer) {
-        // No signing key configured: we can never deliver. Drop the row.
+      const { json } = row;
+      if (!signer || json === null) {
+        // No signing key configured, or no text: we can never deliver.
         this.#sql.exec(`DELETE FROM delivery WHERE seq = ?`, row.seq);
         continue;
       }
@@ -10244,9 +10361,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       try {
         // FEP-8b32: this actor's own activities carry an integrity proof; a
         // forwarded/relayed one is left as-is (see `signOwnActivity`).
-        const body = integrity
-          ? await signOwnActivity(row.json, integrity)
-          : row.json;
+        const body = integrity ? await signOwnActivity(json, integrity) : json;
         const result = await deliverActivity(
           row.inbox,
           body,
@@ -10261,7 +10376,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         else this.#recordCircuitFailure(targetHost);
         if (result.ok) {
           this.#sql.exec(`DELETE FROM delivery WHERE seq = ?`, row.seq);
-          this.#recordFollowTry(row.json, result.status);
+          this.#recordFollowTry(json, result.status);
           if (result.profile === "cavage" && preference !== "cavage") {
             this.#sql.exec(
               `INSERT INTO sig_pref (host, profile, at) VALUES (?, 'cavage', ?)
@@ -10276,7 +10391,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
           });
         } else if (!result.retryable) {
           this.#sql.exec(`DELETE FROM delivery WHERE seq = ?`, row.seq);
-          this.#recordFollowTry(row.json, result.status);
+          this.#recordFollowTry(json, result.status);
           this.#logDelivery(ActivityPubLogEvent.DeliveryFailed, {
             targetHost,
             status: result.status,
@@ -10289,7 +10404,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
             row.seq,
             row.attempts,
           );
-          this.#recordFollowTry(row.json, result.status);
+          this.#recordFollowTry(json, result.status);
           this.#logDelivery(ActivityPubLogEvent.DeliveryFailed, {
             targetHost,
             status: result.status,
@@ -10311,7 +10426,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
             row.seq,
             row.attempts,
           );
-          this.#recordFollowTry(row.json, 0);
+          this.#recordFollowTry(json, 0);
           this.#logDelivery(ActivityPubLogEvent.DeliveryFailed, {
             targetHost,
             status: 0,
@@ -10358,6 +10473,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
 
     const failedOrigins = new Set<string>();
     for (const row of due) {
+      if (Date.now() - now >= LOOKUP_BUDGET_MS) break;
       if (!isSafeTarget(row.target)) {
         // Never verifiable — refuse to keep unverifiable relayed content.
         this.#dropRelayedRow(row.seq, row.activity_id);
@@ -10403,10 +10519,9 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       // expect === "present" | "vote"
       if (response.ok) {
         let doc: unknown = null;
-        const body = await readBodyCapped(
-          response,
-          ACTOR_PROFILE_MAX_BODY_BYTES,
-        );
+        const body = isActivityMediaType(response.headers.get("content-type"))
+          ? await readBodyCapped(response, ACTOR_PROFILE_MAX_BODY_BYTES)
+          : null;
         if (body !== null) {
           try {
             doc = JSON.parse(body) as unknown;
@@ -10461,6 +10576,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
    * account that phase 2 already returned.
    */
   async #processActorProfiles(): Promise<number> {
+    const start = Date.now();
     const due = this.#sql
       .exec<{ actor: string; attempts: number }>(
         `SELECT actor, attempts FROM actor_profile_queue WHERE next_at <= ?
@@ -10471,6 +10587,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       .toArray();
     let counted = 0;
     for (const row of due) {
+      if (Date.now() - start >= LOOKUP_BUDGET_MS) break;
       if (!isSafeTarget(row.actor)) {
         this.#sql.exec(
           `DELETE FROM actor_profile_queue WHERE actor = ?`,
@@ -10523,7 +10640,12 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
           // Invalid actor JSON is a terminal profile-cache miss, not a retry.
         }
       }
-      if (!doc || typeof doc !== "object" || Array.isArray(doc)) {
+      if (
+        !doc ||
+        typeof doc !== "object" ||
+        Array.isArray(doc) ||
+        isTooDeep(doc)
+      ) {
         this.#sql.exec(
           `DELETE FROM actor_profile_queue WHERE actor = ?`,
           row.actor,
@@ -10531,6 +10653,14 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         continue;
       }
       const now = Date.now();
+      const profile = JSON.stringify(doc);
+      const isCached =
+        this.#sql
+          .exec(`SELECT 1 FROM actor_cache WHERE actor = ?`, row.actor)
+          .toArray().length > 0;
+      if (!isCached && !this.#isFollowed(row.actor)) {
+        this.#quota.add(hostFromUrl(row.actor) ?? "unknown", profile.length);
+      }
       // No longer only on a list: the owner opened it, or it was active here.
       this.#sql.exec(
         `INSERT INTO actor_cache (actor, json, fetched_at, first_seen_at)
@@ -10538,7 +10668,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
            ON CONFLICT(actor) DO UPDATE SET json = excluded.json,
              fetched_at = excluded.fetched_at, listed_at = NULL`,
         row.actor,
-        JSON.stringify(doc),
+        profile,
         now,
         this.#firstSeenAt(row.actor) ?? now,
       );
@@ -11081,6 +11211,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       .toArray();
 
     for (const row of due) {
+      if (Date.now() - now >= LOOKUP_BUDGET_MS) break;
       if (!this.#pendingAcceptStillActive(row)) {
         this.#sql.exec(`DELETE FROM pending_accept WHERE seq = ?`, row.seq);
         continue;
@@ -11596,7 +11727,8 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       this.#sql
         .exec(
           `SELECT 1 FROM inbox WHERE seq = ? AND ${READABLE_ROW}
-             AND ${notHidden("timeline")} AND ${notExclusive(INBOX_ACTOR)}`,
+             AND ${notHidden("timeline")} AND ${notExclusive(INBOX_ACTOR)}
+             AND ${HOME_ROW}`,
           seq,
           Date.now(),
         )
@@ -12062,6 +12194,36 @@ function attributionMatches(activity: ActivityObject): boolean {
     }
   }
   return true;
+}
+
+/**
+ * The first of these addresses that is on the server of `actor`, or else
+ * `fallback`. A consumer publishes it as the source of the interaction, so a peer
+ * cannot name a page of someone else.
+ */
+function ownAddress(
+  actor: string,
+  addresses: readonly (JsonValue | undefined)[],
+  fallback: string,
+): string {
+  return (
+    addresses.find(
+      (address): address is string =>
+        typeof address === "string" && sameOrigin(address, actor),
+    ) ?? fallback
+  );
+}
+
+/** Whether each embedded object with an `id` is on the server of the actor. */
+function ownsObjects(activity: ActivityObject): boolean {
+  const author = actorIri(activity.actor);
+  return asArray(activity.object).every((object) => {
+    if (!object || typeof object !== "object" || Array.isArray(object)) {
+      return true;
+    }
+    const { id } = object as Record<string, JsonValue>;
+    return typeof id !== "string" || sameOrigin(id, author ?? "");
+  });
 }
 
 /** Wrap a value as an array: empty for nullish, itself when already an array. */

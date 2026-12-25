@@ -174,7 +174,11 @@ large media; bodies **MUST** stream and **MUST NOT** be buffered in the DO.
   outbox. Each carries the actor's object and its `url`, the remote author
   (name, url and icon from the actor cache when fetched), a link to the
   interaction, and, for a reply, its raw HTML (untrusted: the consumer
-  sanitizes it). Read through an internal-only DO route (`__interactions`)
+  sanitizes it). The links of the author and of the interaction are on the
+  server of the author: a link to another server is replaced by the `id` of the
+  post, or by the address of the author. An account has one like and
+  one boost for a post, however many it sends, and an emoji reaction is a like; the
+  counts of the client API do the same. Read through an internal-only DO route (`__interactions`)
   with no public equivalent. It is a snapshot: an `Undo` of a `Like`,
   `EmojiReact` or `Announce`, and a `Delete` of a post, remove the stored row
   when they come from the same actor that sent it, so a consumer reconciles
@@ -284,6 +288,21 @@ calls under `/api/v1/profile`, `spec/packages/mastodon-api.md`).
   (`forwarding.ts`). It stores the others, and does not forward them. Thus it does
   not forward activities with the `@context` documents of Pleroma, Akkoma, Lemmy
   or GoToSocial, or with extension names at the top level (a Misskey reaction).
+- **Ids of the sender's own server.** A `Create` or `Update` whose object has an
+  `id` on another origin than the actor is refused (`403`). An activity `id` on
+  another origin is dropped, and the activity counts without one. So a peer cannot
+  take an id that another server will use. The stored `actor` is always the address
+  of the signer.
+- **Nesting.** A document with more than 100 levels is not stored: `400` for an
+  activity, and no profile for an account. SQLite reads no JSON with more than
+  1000 levels, and one such row makes each query over its table fail.
+- **Limits of the inbox.** An activity can have 256 KB (`413`). Larger ones from
+  before this limit stay stored with `removed_at = 1`, and no read shows them. Accounts that the
+  owner does not follow can store 10 MB per server and 100 MB together each day;
+  over that, the answer is `429` with `Retry-After`, and the activity is not
+  recorded, so that the peer can send it again (`inbox-quota.ts`). A forward needs
+  something that the owner published and did not delete. It refers to the stored
+  activity, goes one time to each inbox, and waits for the owner's own deliveries.
 - Inbound `POST /inbox`: verify the HTTP signature, dedup by activity `id`, and
   handle `Follow` / `Undo` / `Create` / `Update` / `Like` / `EmojiReact` /
   `Announce` / `Delete` / `Move`. A `Delete` removes a follower only when its
@@ -344,6 +363,11 @@ calls under `/api/v1/profile`, `spec/packages/mastodon-api.md`).
   so a follower whose stored IRI is not canonical (an uppercase host, an
   explicit `:443`) is not removed. The `Undo`, `Delete` and `Reject` lookups
   match exactly in the same way.
+- The default key resolver accepts a key only from a document with an ActivityPub
+  media type (`application/activity+json`, or `application/ld+json` with the
+  ActivityStreams profile). The document is the one of the account that owns the
+  key, or the account's own document names the same key. The check of a relayed
+  object at its origin asks for the same media types.
 - The default key resolver logs *why*
   resolution failed (`activitypub.key_resolution.failed`: `reason`, `host`,
   `status` when available) rather than only the generic rejection reason,
@@ -1186,13 +1210,14 @@ makes the rows of the posts that are stored already.
 a post, so the state is `pending` until the alarm read that address. It MUST have the
 origin of the quoted post, also after a redirect, and answer with a
 `QuoteAuthorization` for these two posts. The content type MUST be
-`application/activity+json` or `application/ld+json`, so that a file that someone
-uploaded is no permission. `404` or `410` from that origin makes the quote `revoked`. After any other fault, the check comes again
+`application/activity+json`, or `application/ld+json` with the ActivityStreams profile,
+so that a file that someone uploaded is no permission. `404` or `410` from that origin makes the quote `revoked`. After any other fault, the check comes again
 with the delay of a delivery. An author can always quote their own post.
 
 **An `Update` that changes only the permission or the policy** goes into the stored
 versions of the post, as [new results of a poll](#polls) do. Mastodon sends one after each
-`Accept`, and a row of its own would show as a new post.
+`Accept`, and a row of its own would show as a new post. A version that would then be
+larger than an activity in the inbox can be stays as it is.
 
 **A quote of the owner's post is a notification** (`quote`) when the quote is permitted.
 A reply or a mention stays a `mention`. In the home timeline, such a post shows only when
@@ -1311,6 +1336,11 @@ in the DO, with no fetch, and nothing is sent to anyone.
   that a member relayed. A row by a member that another group relayed MUST wait
   until its origin confirmed it, as on the profile of the account. A row that a
   member relayed shows at once, as in the home timeline.
+- The home timeline has a row only when the owner followed its author, or the group
+  that relayed it, when it came (`inbox.followed`), or follows one of them now. Any
+  server can send a public post to the inbox. A row from before the column shows as
+  before. The live stream has the same rule. Lists, profiles, notifications,
+  threads and the public timelines do not change.
 - The home timeline leaves out each row that a member of an exclusive list shows:
   its own, or what it relayed as a group. The profile of the account, the
   notifications and the public timelines do not change.

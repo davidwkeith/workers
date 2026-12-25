@@ -181,10 +181,26 @@ const SCHEMA = [
    )`,
   `CREATE INDEX IF NOT EXISTS idx_mastodon_codes_expires_at
      ON mastodon_codes(expires_at)`,
+  `CREATE INDEX IF NOT EXISTS idx_mastodon_apps_created_at
+     ON mastodon_apps(created_at)`,
+  `CREATE INDEX IF NOT EXISTS idx_mastodon_tokens_client_id
+     ON mastodon_tokens(client_id)`,
 ] as const;
 
 /** An unauthorized registration is reclaimed after 30 days (Decision 2). */
 const STALE_APP_SECONDS = 30 * 24 * 60 * 60;
+/** Of the apps that the owner did not authorize, only the newest are kept. */
+const MAX_OPEN_APPS = 200;
+/** An app can ask for a token without the owner. It keeps its newest ones. */
+const MAX_APP_TOKENS = 5;
+/** Apps that are old or too many, and that the owner did not authorize. */
+const UNWANTED_APPS = `SELECT app.client_id FROM mastodon_apps AS app
+  WHERE (app.created_at <= ?1
+      OR app.rowid NOT IN (SELECT rowid FROM mastodon_apps
+                             ORDER BY created_at DESC, rowid DESC LIMIT ?2))
+    AND NOT EXISTS (SELECT 1 FROM mastodon_tokens AS token
+                      WHERE token.client_id = app.client_id
+                        AND token.account_id IS NOT NULL)`;
 
 interface CodeRow {
   readonly code: string;
@@ -288,20 +304,25 @@ export function createMastodonStore(env: MastodonApiEnv): MastodonStore {
       await ensureSchema();
       const now = Math.floor(Date.now() / 1000);
       // Opportunistic housekeeping on the one unauthenticated write path:
-      // expired codes, and registrations that never earned a token within 30
-      // days — Mastodon app registration is open, so this bounds its cost to
-      // one D1 row per unwanted registration for at most a month.
+      // expired codes, and registrations that the owner did not authorize —
+      // Mastodon app registration is open, so this bounds its cost. A token
+      // that the app got without the owner does not keep the app.
+      // With the new one, `MAX_OPEN_APPS` are left.
+      const unwanted = [now - STALE_APP_SECONDS, MAX_OPEN_APPS - 1] as const;
       await db.batch([
         db
           .prepare("DELETE FROM mastodon_codes WHERE expires_at <= ?")
           .bind(now),
         db
           .prepare(
-            `DELETE FROM mastodon_apps
-              WHERE created_at <= ?
-                AND client_id NOT IN (SELECT client_id FROM mastodon_tokens)`,
+            `DELETE FROM mastodon_tokens WHERE client_id IN (${UNWANTED_APPS})`,
           )
-          .bind(now - STALE_APP_SECONDS),
+          .bind(...unwanted),
+        db
+          .prepare(
+            `DELETE FROM mastodon_apps WHERE client_id IN (${UNWANTED_APPS})`,
+          )
+          .bind(...unwanted),
       ]);
       await db
         .prepare(
@@ -404,6 +425,17 @@ export function createMastodonStore(env: MastodonApiEnv): MastodonStore {
           record.createdAt,
           record.revoked ? 1 : 0,
         )
+        .run();
+      if (record.accountId !== null) return;
+      await db
+        .prepare(
+          `DELETE FROM mastodon_tokens
+            WHERE client_id = ?1 AND account_id IS NULL AND rowid NOT IN (
+              SELECT rowid FROM mastodon_tokens
+                WHERE client_id = ?1 AND account_id IS NULL
+                ORDER BY rowid DESC LIMIT ?2)`,
+        )
+        .bind(record.clientId, MAX_APP_TOKENS)
         .run();
     },
 

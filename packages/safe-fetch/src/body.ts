@@ -6,10 +6,19 @@
  * memory limit. These readers refuse a declared `Content-Length` over the
  * cap up front, then read the stream incrementally and abort the moment the
  * cap is exceeded — so a missing or lying `Content-Length` cannot force the
- * whole body into memory. See `spec/non-functional-requirements.md`.
+ * whole body into memory. They also have a time limit, because the timeout of
+ * `safeFetch` ends when the headers are in. See `spec/non-functional-requirements.md`.
  *
  * @packageDocumentation
  */
+
+import { DEFAULT_TIMEOUT_MS } from "./safe-fetch.js";
+
+/** Tunables for {@link readBodyCapped} / {@link readBytesCapped}. */
+export interface ReadBodyOptions {
+  /** Time limit in ms for the complete body (default {@link DEFAULT_TIMEOUT_MS}). */
+  readonly timeoutMs?: number;
+}
 
 /** Default cap on a fetched body (2 MB) when no explicit cap is given. */
 export const MAX_BODY_BYTES = 2 * 1024 * 1024;
@@ -17,6 +26,7 @@ export const MAX_BODY_BYTES = 2 * 1024 * 1024;
 async function readChunks(
   response: Response,
   maxBytes: number,
+  timeoutMs: number,
 ): Promise<Uint8Array | null> {
   const declared = response.headers.get("content-length");
   if (declared !== null) {
@@ -39,9 +49,19 @@ async function readChunks(
   const reader = body.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
+  let timer!: ReturnType<typeof setTimeout>;
+  const late = new Promise<null>((resolve) => {
+    timer = setTimeout(() => resolve(null), timeoutMs);
+  });
   try {
     for (;;) {
-      const { done, value } = await reader.read();
+      const next = await Promise.race([reader.read(), late]);
+      if (next === null) {
+        // Not awaited: a sender that stalls can also stall this.
+        void reader.cancel().catch(() => undefined);
+        return null;
+      }
+      const { done, value } = next;
       if (done) {
         break;
       }
@@ -56,6 +76,8 @@ async function readChunks(
     }
   } catch {
     return null;
+  } finally {
+    clearTimeout(timer);
   }
 
   const merged = new Uint8Array(total);
@@ -69,13 +91,18 @@ async function readChunks(
 
 /**
  * Read a response body as text, refusing bodies larger than `maxBytes`.
- * Returns `null` when the body is too large or cannot be read.
+ * Returns `null` when the body is too large, too slow or cannot be read.
  */
 export async function readBodyCapped(
   response: Response,
   maxBytes: number = MAX_BODY_BYTES,
+  options?: ReadBodyOptions,
 ): Promise<string | null> {
-  const bytes = await readChunks(response, maxBytes);
+  const bytes = await readChunks(
+    response,
+    maxBytes,
+    options?.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+  );
   if (bytes === null) {
     return null;
   }
@@ -84,11 +111,17 @@ export async function readBodyCapped(
 
 /**
  * Read a response body as a `Uint8Array`, refusing bodies larger than
- * `maxBytes`. Returns `null` when the body is too large or cannot be read.
+ * `maxBytes`. Returns `null` when the body is too large, too slow or cannot be
+ * read.
  */
 export async function readBytesCapped(
   response: Response,
   maxBytes: number = MAX_BODY_BYTES,
+  options?: ReadBodyOptions,
 ): Promise<Uint8Array | null> {
-  return readChunks(response, maxBytes);
+  return readChunks(
+    response,
+    maxBytes,
+    options?.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+  );
 }

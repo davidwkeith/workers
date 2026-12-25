@@ -43,6 +43,8 @@ export const WebSubLogEvent = {
   SubscriptionDenied: "websub.subscription.denied",
   /** A distribution plan fanned out into per-subscriber deliver jobs. Fields: `topicHost`, `subscriberCount`, `staged` (whether the snapshot was staged in R2 vs. inlined). */
   DeliveryScheduled: "websub.delivery.scheduled",
+  /** A distribution had the same content as the last one, so nothing went out. Field: `topicHost`. */
+  DeliverySkipped: "websub.delivery.skipped",
   /** A content-distribution delivery to one subscriber finished. Fields: `callbackHost`, `delivered`, `status`. */
   DeliveryCompleted: "websub.delivery.completed",
   /** A per-subscriber deliver job referenced an R2-staged snapshot that was absent (reclaimed before the delivery retried), so the delivery was dropped. Fields: `callbackHost`. */

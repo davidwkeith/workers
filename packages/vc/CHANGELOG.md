@@ -1,5 +1,12 @@
 # @dwk/vc
 
+## 1.0.0-beta.6
+
+### Patch Changes
+
+- 6f22771: A check of a credential has limits: 256 KB for the request, 10 proofs, 1024 characters for a base58 value and 4 MB for a decoded status list. The status list is read only when the proof is correct.
+- de966ae: A credential is verified only with a key of its issuer: the DID of the verification method must be the issuer's, and the issuer's DID document must have the method in `assertionMethod`. A `did:web` identifier with a URL delimiter in its host or path is refused.
+
 ## 1.0.0-beta.5
 
 ### Minor Changes

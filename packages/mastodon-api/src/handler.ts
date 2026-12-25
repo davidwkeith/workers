@@ -5,6 +5,8 @@
  * web clients (Elk, Phanpy) can call it; native apps ignore CORS.
  */
 
+import { readBytesCapped } from "@dwk/safe-fetch";
+
 import {
   handleAccountStatuses,
   handleGetAccount,
@@ -168,10 +170,33 @@ export interface RouteContext {
 
 type RouteHandler = (ctx: RouteContext) => Promise<Response>;
 
+/**
+ * The largest body of a route that anyone can call without a token. What these
+ * routes store comes from it.
+ */
+const MAX_OPEN_BODY_BYTES = 8 * 1024;
+
+/** `handle`, but only for a body of at most {@link MAX_OPEN_BODY_BYTES}. */
+const limited =
+  (handle: RouteHandler): RouteHandler =>
+  async (ctx) => {
+    const { request } = ctx;
+    const body = await readBytesCapped(
+      new Response(request.body, { headers: request.headers }),
+      MAX_OPEN_BODY_BYTES,
+    );
+    if (body === null) return mastodonError(413, "The request is too large");
+    const { url, method, headers } = request;
+    return handle({
+      ...ctx,
+      request: new Request(url, { method, headers, body }),
+    });
+  };
+
 /** Exact-path routes, keyed `"METHOD /path"`. Feature modules add entries. */
 const ROUTES: ReadonlyMap<string, RouteHandler> = new Map<string, RouteHandler>(
   [
-    ["POST /api/v1/apps", handleCreateApp],
+    ["POST /api/v1/apps", limited(handleCreateApp)],
     ["GET /api/v1/apps/verify_credentials", handleVerifyAppCredentials],
     ["GET /api/v1/accounts/verify_credentials", handleVerifyAccountCredentials],
     ["PATCH /api/v1/accounts/update_credentials", handleUpdateCredentials],
@@ -254,8 +279,8 @@ const ROUTES: ReadonlyMap<string, RouteHandler> = new Map<string, RouteHandler>(
     ["GET /api/v1/streaming", handleStreaming],
     ["GET /api/v1/streaming/health", handleStreamingHealth],
     ["GET /oauth/authorize", handleAuthorize],
-    ["POST /oauth/token", handleToken],
-    ["POST /oauth/revoke", handleRevoke],
+    ["POST /oauth/token", limited(handleToken)],
+    ["POST /oauth/revoke", limited(handleRevoke)],
     // OpenID Connect asks for both methods.
     ["GET /oauth/userinfo", handleUserinfo],
     ["POST /oauth/userinfo", handleUserinfo],

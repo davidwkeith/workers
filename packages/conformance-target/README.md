@@ -32,6 +32,8 @@ Worker".
 | `/webauthn/*`                                                                    | `@dwk/webauthn`                                                |
 | `/credentials/*`                                                                 | `@dwk/vc`                                                      |
 | `/xrpc/*`, `/.well-known/atproto-did`, `/.well-known/did.json`                   | `@dwk/atproto-pds`                                             |
+| `/oauth-client-metadata.json`, `/atproto/*`                                      | `@dwk/atproto-oauth`                                           |
+| `/atproto-sign-in`                                                               | sign-in form for a manual run ([`atproto-oauth-qa.md`](../../conformance/atproto-oauth-qa.md)) |
 | `/admin/init`                                                                    | one-time D1 schema init (owner-gated)                          |
 | `/`, `/profile/card`, `/webmention-qa-source`                                    | test identity (h-card + WebID + webmention.rocks/sender source page) |
 | any other `GET`/`HEAD`                                                           | a `@dwk/micropub` post's permalink (`h-entry`; `410` once deleted, else `404`) |

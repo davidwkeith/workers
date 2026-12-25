@@ -86,11 +86,32 @@ async function gzip(input: Uint8Array): Promise<Uint8Array> {
   return new Uint8Array(await new Response(stream).arrayBuffer());
 }
 
+/** The largest bitstring to decode: 4 MB, which is 33 million credentials. */
+const MAX_BITSTRING_BYTES = 4 * 1024 * 1024;
+
 async function gunzip(input: Uint8Array): Promise<Uint8Array> {
-  const stream = new Response(input).body!.pipeThrough(
-    new DecompressionStream("gzip"),
-  );
-  return new Uint8Array(await new Response(stream).arrayBuffer());
+  const reader = new Response(input)
+    .body!.pipeThrough(new DecompressionStream("gzip"))
+    .getReader();
+  const chunks: Uint8Array[] = [];
+  let length = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    length += value.byteLength;
+    if (length > MAX_BITSTRING_BYTES) {
+      await reader.cancel().catch(() => undefined);
+      throw new Error("@dwk/vc: the status list is too large");
+    }
+    chunks.push(value);
+  }
+  const out = new Uint8Array(length);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out;
 }
 
 /** GZIP-compress a bitstring and multibase base64url-encode it (`encodedList`). */

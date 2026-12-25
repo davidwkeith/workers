@@ -76,6 +76,7 @@ import {
 } from "./media.js";
 import {
   retractFediverseCopies,
+  openVisibility,
   syndicateEntry,
   type SyndicationResult,
 } from "./fediverse.js";
@@ -1363,7 +1364,7 @@ async function handleAction(
     case "create":
       return doCreate(parsed.mf2, parsed.commands, config, store, waitUntil);
     case "update":
-      return doUpdate(parsed.url, rawJson, isJson, config, store);
+      return doUpdate(parsed.url, rawJson, isJson, config, store, waitUntil);
     case "delete":
       return doDelete(parsed.url, config, store, waitUntil);
     case "undelete":
@@ -1515,7 +1516,8 @@ export async function publishPost(
 
 /**
  * Add the fediverse copies' object IRIs to a post's `syndication` property
- * (POSSE). Non-fatal like the syndication itself: a failure is logged.
+ * (POSSE). When the post was deleted or closed while the copies went out, they
+ * are retracted. Non-fatal like the syndication itself: a failure is logged.
  */
 async function recordSyndication(
   store: MicropubStore,
@@ -1527,6 +1529,36 @@ async function recordSyndication(
   if (copies.length === 0) return;
   try {
     await store.addPropertyValues(url, "syndication", copies);
+    const post = await store.getPost(url);
+    if (!post || post.deleted || !openVisibility(post.properties)) {
+      await retractCopies(store, url, copies, config);
+    }
+  } catch (err) {
+    config.logger.warn("micropub.syndicate.record_failed", {
+      reason: String(err),
+    });
+  }
+}
+
+/**
+ * Retract the fediverse copies among these `syndication` URLs, and take the
+ * retracted ones off the post. One that failed stays, for the next try.
+ */
+async function retractCopies(
+  store: MicropubStore,
+  url: string,
+  syndication: readonly unknown[],
+  config: ResolvedConfig,
+): Promise<void> {
+  const results = await retractFediverseCopies(
+    config.fediverse!,
+    syndication,
+    config.logger,
+  );
+  const gone = results.flatMap((r) => (r.ok ? [r.object] : []));
+  if (gone.length === 0) return;
+  try {
+    await store.removePropertyValues(url, "syndication", gone);
   } catch (err) {
     config.logger.warn("micropub.syndicate.record_failed", {
       reason: String(err),
@@ -1552,13 +1584,17 @@ async function doCreate(
   });
 }
 
-/** Apply a JSON `update` to an existing post. */
+/**
+ * Apply a JSON `update` to an existing post. When the post is then a draft or
+ * not open to the public, its fediverse copies are retracted, as for a delete.
+ */
 async function doUpdate(
   url: string | undefined,
   rawJson: unknown,
   isJson: boolean,
   config: ResolvedConfig,
   store: MicropubStore,
+  waitUntil?: (promise: Promise<unknown>) => void,
 ): Promise<Response> {
   if (!isJson) {
     emit(config, "warn", MicropubLogEvent.RequestRejected, {
@@ -1631,15 +1667,29 @@ async function doUpdate(
     return error("invalid_request", "no post exists at that URL", 404);
   }
   emit(config, "info", MicropubLogEvent.ActionCompleted, { action: "update" });
+  if (config.fediverse && !openVisibility(next)) {
+    // From before the update too: the same update can take them off the post.
+    const syndication = [
+      ...new Set([
+        ...(record.properties.syndication ?? []),
+        ...(next.syndication ?? []),
+      ]),
+    ];
+    if (syndication.length > 0) {
+      const retraction = retractCopies(store, url, syndication, config);
+      if (waitUntil) waitUntil(retraction);
+      else await retraction;
+    }
+  }
   return noContent();
 }
 
 /**
  * Soft-delete a post, and retract its fediverse copies (its `syndication`
  * URLs that are the actor's outbox objects) with a `Delete`, in the
- * background when `waitUntil` is available. Undelete does not republish them,
- * and a delete racing a create's still-running syndication finds no copy
- * recorded yet, so that copy stays.
+ * background when `waitUntil` is available. Undelete does not republish them.
+ * A copy of a create's still-running syndication is not recorded yet:
+ * `recordSyndication` then retracts it.
  */
 async function doDelete(
   url: string | undefined,

@@ -278,6 +278,17 @@ describe("createVc — verify status SSRF guard", () => {
 });
 
 describe("createVc — routing", () => {
+  it("takes a request body of at most 256 KB", async () => {
+    const res = await makeHandler()(
+      post("/credentials/verify", {
+        verifiableCredential: { x: "x".repeat(256 * 1024) },
+      }),
+      testEnv,
+      ctx,
+    );
+    expect(res.status).toBe(400);
+  });
+
   it("returns 404 for an unknown path", async () => {
     const handler = makeHandler();
     const res = await handler(new Request(`${BASE}/nope`), testEnv, ctx);

@@ -17,6 +17,7 @@ import {
   type ActivityPubConfig,
   type ActivityPubEnv,
 } from "@dwk/activitypub";
+import type { AtprotoOauthConfig, AtprotoOauthEnv } from "@dwk/atproto-oauth";
 import type { AtprotoPdsConfig, AtprotoPdsEnv } from "@dwk/atproto-pds";
 import type { HostMetaConfig, HostMetaEnv } from "@dwk/host-meta";
 import type { IndieAuthConfig, IndieAuthEnv } from "@dwk/indieauth";
@@ -85,6 +86,7 @@ export interface ConformanceEnv
     SolidPodEnv,
     RemoteStorageEnv,
     AtprotoPdsEnv,
+    AtprotoOauthEnv,
     AccessEnv {
   /** Public origin of the deployment (no trailing slash), e.g. `https://conformance.dwk.io`. */
   readonly BASE_URL: string;
@@ -168,6 +170,7 @@ export interface TargetConfigs {
   readonly webauthn: WebAuthnConfig;
   readonly vc: VcConfig;
   readonly atproto: AtprotoPdsConfig;
+  readonly atprotoOauth: AtprotoOauthConfig;
 }
 
 /** Build every package's config from the deployment env. */
@@ -290,5 +293,6 @@ export function configsFor(env: ConformanceEnv): TargetConfigs {
       password: env.ATPROTO_PASSWORD,
       jwtSecret: env.ATPROTO_JWT_SECRET,
     },
+    atprotoOauth: { baseUrl: base, clientName: "Conformance Target" },
   };
 }

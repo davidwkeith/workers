@@ -7,6 +7,7 @@ import {
   type ActivityPubEnv,
   type ForwardedConfig,
 } from "./config.js";
+import { HOST_QUOTA_BYTES } from "./inbox-quota.js";
 import {
   ActivityPubLogEvent,
   METRICS_DRAIN_HEADER,
@@ -425,37 +426,114 @@ describe("inbox handling", () => {
     });
   });
 
-  it("forwards a reply to a local post to followers (§7.1.2)", async () => {
+  it("forwards a reply to a published post to followers (§7.1.2)", async () => {
     const { username, iris, stub } = freshUser();
+    const post = `${iris.outbox}/1/object`;
+    const reply = (n: number, target: string) =>
+      JSON.stringify({
+        id: `https://remote.example/c/${n}`,
+        type: "Create",
+        actor: REMOTE,
+        to: [iris.followers],
+        object: {
+          id: `https://remote.example/notes/${n}`,
+          type: "Note",
+          content: "nice post",
+          inReplyTo: target,
+        },
+      });
     await runInDurableObject(stub, async (instance, state) => {
-      state.storage.sql.exec(
-        `INSERT INTO followers (actor, inbox, added_at) VALUES (?, ?, ?)`,
+      const { sql } = state.storage;
+      vi.spyOn(state.storage, "setAlarm").mockResolvedValue();
+      // The two accounts on one server share an inbox.
+      for (const [name, inbox] of [
+        ["a", "https://one.example/inbox"],
+        ["b", "https://one.example/inbox"],
+        ["c", "https://two.example/inbox"],
+      ]) {
+        sql.exec(
+          `INSERT INTO followers (actor, inbox, added_at) VALUES (?, ?, 1)`,
+          `https://remote.example/${name}`,
+          inbox!,
+        );
+      }
+      sql.exec(
+        `INSERT INTO outbox (id, json, published_at) VALUES (?, ?, 1)`,
+        `${iris.outbox}/1`,
+        JSON.stringify({ type: "Create", object: { id: post } }),
+      );
+      // The account itself, and a post that is not there, start nothing.
+      for (const [n, target] of [
+        iris.id,
+        `${iris.outbox}/2/object`,
+      ].entries()) {
+        await instance.fetch(inboxRequest(username, reply(n, target)));
+      }
+      expect(counts(state, "delivery")).toBe(0);
+
+      await instance.fetch(inboxRequest(username, reply(5, post)));
+      // Each delivery refers to the stored reply, and holds no copy of it.
+      expect(
+        sql
+          .exec(`SELECT inbox, json, inbox_seq > 0 AS refers FROM delivery`)
+          .toArray(),
+      ).toEqual([
+        { inbox: "https://one.example/inbox", json: "", refers: 1 },
+        { inbox: "https://two.example/inbox", json: "", refers: 1 },
+      ]);
+      seedDelivery(state, "https://three.example/inbox");
+      const sent: [string, string][] = [];
+      await withFetch(
+        async (input, init) => {
+          sent.push([
+            new URL(String(input)).host,
+            await new Response(init?.body).text(),
+          ]);
+          return new Response(null, { status: 202 });
+        },
+        () => instance.fetch(deliverRequest(username, { privateKeyPem })),
+      );
+      // The owner's own activity goes first.
+      expect(sent.map(([host]) => host)).toEqual([
+        "three.example",
+        "one.example",
+        "two.example",
+      ]);
+      expect(sent.slice(1).map(([, body]) => body)).toEqual([
+        reply(5, post),
+        reply(5, post),
+      ]);
+    });
+  });
+
+  it("asks a server that sends too much to wait, but not a followed account", async () => {
+    const { username, stub } = freshUser();
+    const like = (n: number) =>
+      inboxRequest(
+        username,
+        JSON.stringify({
+          id: `https://remote.example/likes/${n}`,
+          type: "Like",
+          actor: REMOTE,
+          object: "https://example.example/post/1",
+        }),
+      );
+    await runInDurableObject(stub, async (instance, state) => {
+      const { sql } = state.storage;
+      expect((await instance.fetch(like(1))).status).toBe(202);
+      sql.exec(`UPDATE inbox_quota SET bytes = ?`, HOST_QUOTA_BYTES);
+      const refused = await instance.fetch(like(2));
+      expect(refused.status).toBe(429);
+      expect(refused.headers.get("retry-after")).toBe("3600");
+      expect(counts(state, "inbox")).toBe(1);
+
+      sql.exec(
+        `INSERT INTO following (actor, state, added_at) VALUES (?, 'accepted', 1)`,
         REMOTE,
-        `${REMOTE}/inbox`,
-        1,
       );
-      const res = await instance.fetch(
-        inboxRequest(
-          username,
-          JSON.stringify({
-            id: "https://remote.example/c/reply-1",
-            type: "Create",
-            actor: REMOTE,
-            to: [iris.followers],
-            object: {
-              id: "https://remote.example/notes/reply-1",
-              type: "Note",
-              content: "nice post",
-              inReplyTo: `${iris.outbox}/local-post-1`,
-            },
-          }),
-        ),
-      );
-      expect(res.status).toBe(202);
-      const queued = state.storage.sql
-        .exec<{ n: number }>(`SELECT COUNT(*) AS n FROM delivery`)
-        .one().n;
-      expect(queued).toBe(1);
+      // The refused activity was not recorded, so it can come again.
+      expect((await instance.fetch(like(2))).status).toBe(202);
+      expect(counts(state, "inbox")).toBe(2);
     });
   });
 
@@ -3243,6 +3321,179 @@ describe("actor_cache first_seen_at migration", () => {
 });
 
 describe("followers.accepted_at migration (#473)", () => {
+  it("takes the ids of the sender's own server only", async () => {
+    const { username, iris, stub } = freshUser();
+    const send = (activity: Record<string, unknown>) =>
+      stub.fetch(
+        new Request(iris.inbox, {
+          method: "POST",
+          headers: {
+            [INTERNAL_HEADERS.config]: cfgHeader(username),
+            [INTERNAL_HEADERS.signedActor]: String(
+              (activity.actor as { id?: string }).id ?? activity.actor,
+            ),
+          },
+          body: JSON.stringify(activity),
+        }),
+      );
+    const alice = "https://alice.example/users/alice";
+    const mallory = "https://mallory.example/users/mallory";
+    const post = { id: `${alice}/1`, type: "Note", content: "x" };
+    // A post at the address of someone else is refused.
+    for (const type of ["Create", "Update"]) {
+      const forged = { id: `${mallory}/${type}`, type, actor: mallory };
+      expect((await send({ ...forged, object: post })).status).toBe(403);
+      const second = { ...forged, id: `${forged.id}/2`, object: [post] };
+      expect((await send(second)).status).toBe(403);
+    }
+    // An activity with the id of someone else counts, but not under that id.
+    const id = `${alice}/1#delete`;
+    await send({
+      id: `${alice}/1#create`,
+      type: "Create",
+      actor: alice,
+      object: post,
+    });
+    const like = { id, type: "Like", actor: mallory, object: post.id };
+    expect((await send(like)).status).toBe(202);
+    await runInDurableObject(stub, async (_instance, state) => {
+      const rows = state.storage.sql
+        .exec<{ id: string; type: string }>(`SELECT id, type FROM inbox`)
+        .toArray();
+      expect(rows.map((row) => row.type)).toEqual(["Create", "Like"]);
+      expect(rows[1]!.id).not.toBe(id);
+    });
+    await send({ id, type: "Delete", actor: alice, object: post.id });
+    // The stored activity names its sender by address.
+    await send({
+      id: `${mallory}/2#create`,
+      type: "Create",
+      actor: { id: mallory, name: "Alice" },
+      object: { id: `${mallory}/2`, type: "Note", content: "y" },
+    });
+    await runInDurableObject(stub, async (_instance, state) => {
+      const rows = state.storage.sql
+        .exec<{ json: string }>(`SELECT json FROM inbox WHERE type = 'Create'`)
+        .toArray();
+      expect(rows).toHaveLength(1);
+      expect((JSON.parse(rows[0]!.json) as { actor: unknown }).actor).toBe(
+        mallory,
+      );
+    });
+  });
+
+  it("finds a follower by address before a follow id", async () => {
+    const { username, stub } = freshUser();
+    const alice = "https://alice.example/users/alice";
+    const mallory = "https://mallory.example/users/mallory";
+    await runInDurableObject(stub, async (_instance, state) => {
+      for (const [actor, followId] of [
+        [mallory, alice],
+        [alice, `${alice}#follow`],
+      ]) {
+        state.storage.sql.exec(
+          `INSERT INTO followers (actor, added_at, follow_id) VALUES (?, 1, ?)`,
+          actor,
+          followId,
+        );
+      }
+    });
+    await stub.fetch(
+      outboxRequest(
+        username,
+        JSON.stringify({ type: "Accept", object: alice }),
+        true,
+      ),
+    );
+    await runInDurableObject(stub, async (_instance, state) => {
+      expect(
+        state.storage.sql
+          .exec(`SELECT actor FROM followers WHERE accepted_at IS NOT NULL`)
+          .toArray(),
+      ).toEqual([{ actor: alice }]);
+    });
+  });
+
+  it("keeps no document that nests too deep", async () => {
+    const { username, iris, stub } = freshUser();
+    const headers = {
+      [INTERNAL_HEADERS.config]: cfgHeader(username),
+      [INTERNAL_HEADERS.signedActor]: REMOTE,
+    };
+    const deep = (levels: number) =>
+      `${"[".repeat(levels)}${"]".repeat(levels)}`;
+    const like = (levels: number) =>
+      stub.fetch(
+        new Request(iris.inbox, {
+          method: "POST",
+          headers,
+          body: `{"id":"${REMOTE}/${levels}","type":"Like","actor":"${REMOTE}","object":"${iris.id}","x":${deep(levels)}}`,
+        }),
+      );
+    expect((await like(1500)).status).toBe(400);
+    expect((await like(50)).status).toBe(202);
+    await runInDurableObject(stub, async (instance, state) => {
+      state.storage.sql.exec(`UPDATE actor_profile_queue SET next_at = 1`);
+      await withFetch(
+        async () =>
+          new Response(`{"id":"${REMOTE}","x":${deep(1500)}}`, {
+            headers: { "content-type": "application/activity+json" },
+          }),
+        async () => {
+          await instance.fetch(
+            new Request(`${iris.id}/__deliver`, { headers }),
+          );
+        },
+      );
+      const count = (table: string) =>
+        state.storage.sql
+          .exec<{ n: number }>(`SELECT COUNT(*) AS n FROM ${table}`)
+          .one().n;
+      expect(count("actor_cache")).toBe(0);
+      expect(count("actor_profile_queue")).toBe(0);
+    });
+  });
+
+  it("keeps large activities from before the limit, but does not show them", async () => {
+    const { username, iris, stub } = freshUser();
+    const store = (state: DurableObjectState, id: string, content: string) =>
+      state.storage.sql.exec(
+        `INSERT INTO inbox (id, json, received_at) VALUES (?, ?, 1000)`,
+        id,
+        JSON.stringify({ id, type: "Create", object: { content } }),
+      );
+    await runInDurableObject(stub, async (_instance, state) => {
+      state.storage.sql.exec(`ALTER TABLE delivery DROP COLUMN inbox_seq`);
+      store(state, "https://remote.example/small", "x");
+      store(state, "https://remote.example/large", "x".repeat(300_000));
+    });
+    await evictDurableObject(stub);
+    await runInDurableObject(stub, async (instance, state) => {
+      const rows = state.storage.sql
+        .exec(`SELECT id, removed_at, length(json) AS size FROM inbox`)
+        .toArray();
+      expect(rows).toEqual([
+        expect.objectContaining({
+          id: "https://remote.example/small",
+          removed_at: null,
+        }),
+        expect.objectContaining({
+          id: "https://remote.example/large",
+          removed_at: 1,
+        }),
+      ]);
+      expect(rows[1]!.size).toBeGreaterThan(300_000);
+      const listed = (await (
+        await instance.fetch(
+          new Request(`${iris.id}/__client/timeline?kind=home`, {
+            headers: { [INTERNAL_HEADERS.config]: cfgHeader(username) },
+          }),
+        )
+      ).text()) as string;
+      expect(listed).not.toContain("remote.example/large");
+    });
+  });
+
   it("backfills accepted_at = added_at for pre-existing rows on first migration, and never re-runs on a later construction", async () => {
     const { stub } = freshUser();
 
@@ -4258,7 +4509,7 @@ describe("relayed-object verification", () => {
           expect(String(url)).toBe(`${AUTHOR}/post/v1`);
           return new Response(
             JSON.stringify({ id: `${AUTHOR}/post/v1`, type: "Note" }),
-            { status: 200 },
+            { headers: { "content-type": "application/activity+json" } },
           );
         },
         async () => {
@@ -4279,6 +4530,39 @@ describe("relayed-object verification", () => {
         .exec<{ n: number }>(`SELECT COUNT(*) AS n FROM verify_queue`)
         .one().n;
       expect(queued).toBe(0);
+    });
+  });
+
+  it("keeps the row pending when the origin serves a file that is no ActivityPub document", async () => {
+    const { username, iris, stub } = freshUser();
+    await runInDurableObject(stub, async (instance, state) => {
+      const innerId = await seedRelayed(instance, state, username);
+      await withFetch(
+        async (url) => {
+          expect(String(url)).toBe(`${AUTHOR}/post/v1`);
+          return new Response(
+            JSON.stringify({ id: `${AUTHOR}/post/v1`, type: "Note" }),
+            { headers: { "content-type": "application/json" } },
+          );
+        },
+        async () => {
+          await instance.fetch(
+            new Request(`${iris.id}/__deliver`, {
+              headers: { [INTERNAL_HEADERS.config]: cfgHeader(username) },
+            }),
+          );
+        },
+      );
+      const row = state.storage.sql
+        .exec<{
+          verify_state: string | null;
+        }>(`SELECT verify_state FROM inbox WHERE id = ?`, innerId)
+        .one();
+      expect(row.verify_state).toBe("pending");
+      const queued = state.storage.sql
+        .exec<{ n: number }>(`SELECT COUNT(*) AS n FROM verify_queue`)
+        .one().n;
+      expect(queued).toBe(1);
     });
   });
 
@@ -4975,6 +5259,14 @@ function clientRequest(username: string, pathAndQuery: string): Request {
   });
 }
 
+/** Have the owner follow `REMOTE`: the home timeline has its posts. */
+function followRemote(state: DurableObjectState): void {
+  state.storage.sql.exec(
+    `INSERT INTO following (actor, state, added_at) VALUES (?, 'accepted', 0)`,
+    REMOTE,
+  );
+}
+
 describe("__client/timeline", () => {
   it("404s without the internal marker", async () => {
     const { username, iris, stub } = freshUser();
@@ -4990,7 +5282,8 @@ describe("__client/timeline", () => {
 
   it("returns Create/Note rows newest-first, excluding Like rows", async () => {
     const { username, stub } = freshUser();
-    await runInDurableObject(stub, async (instance) => {
+    await runInDurableObject(stub, async (instance, state) => {
+      followRemote(state);
       await instance.fetch(
         inboxRequest(
           username,
@@ -5022,9 +5315,43 @@ describe("__client/timeline", () => {
     });
   });
 
+  it("has only the posts of accounts that the owner followed at that time, or follows now", async () => {
+    const { username, stub } = freshUser();
+    await runInDurableObject(stub, async (instance, state) => {
+      const { sql } = state.storage;
+      const receive = async (id: string) => {
+        const activity = createNoteActivity(`${REMOTE}/${id}`);
+        const res = await instance.fetch(
+          inboxRequest(username, JSON.stringify(activity)),
+        );
+        expect(res.status).toBe(202);
+      };
+      const home = async () => {
+        const res = await instance.fetch(
+          clientRequest(username, "/__client/timeline?limit=10"),
+        );
+        const { items } = (await res.json()) as {
+          items: { activity: { id: string } }[];
+        };
+        return items.map(({ activity }) => activity.id.split("/").pop());
+      };
+      await receive("stranger");
+      expect(await home()).toEqual([]);
+      followRemote(state);
+      await receive("followed");
+      expect(await home()).toEqual(["followed", "stranger"]);
+      sql.exec(`DELETE FROM following`);
+      expect(await home()).toEqual(["followed"]);
+      // A row from before the column.
+      sql.exec(`UPDATE inbox SET followed = NULL`);
+      expect(await home()).toEqual(["followed", "stranger"]);
+    });
+  });
+
   it("paginates with max_received_at + tie_seq without skipping or duplicating", async () => {
     const { username, stub } = freshUser();
-    await runInDurableObject(stub, async (instance) => {
+    await runInDurableObject(stub, async (instance, state) => {
+      followRemote(state);
       const ids = [
         "https://remote.example/activities/page-1",
         "https://remote.example/activities/page-2",
@@ -5272,7 +5599,8 @@ describe("__client/notifications", () => {
 
   it("classifies a reply Create(Note) targeting this actor as mention, not timeline (regression: post-shape check must not shadow inReplyTo)", async () => {
     const { username, iris, stub } = freshUser();
-    await runInDurableObject(stub, async (instance) => {
+    await runInDurableObject(stub, async (instance, state) => {
+      followRemote(state);
       const mentionId = "https://remote.example/activities/notif-mention";
       const plainTimelineId =
         "https://remote.example/activities/notif-plain-timeline";
@@ -5335,7 +5663,8 @@ describe("__client/entry", () => {
 
   it("looks up a single row by received_at, 404s when there is none", async () => {
     const { username, stub } = freshUser();
-    await runInDurableObject(stub, async (instance) => {
+    await runInDurableObject(stub, async (instance, state) => {
+      followRemote(state);
       await instance.fetch(
         inboxRequest(
           username,

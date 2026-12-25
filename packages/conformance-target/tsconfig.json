@@ -7,6 +7,7 @@
     "lib": ["ES2022", "ES2024.ArrayBuffer"],
     "paths": {
       "@dwk/activitypub": ["../activitypub/src/index.ts"],
+      "@dwk/atproto-oauth": ["../atproto-oauth/src/index.ts"],
       "@dwk/atproto-pds": ["../atproto-pds/src/index.ts"],
       "@dwk/host-meta": ["../host-meta/src/index.ts"],
       "@dwk/indieauth": ["../indieauth/src/index.ts"],

@@ -7,6 +7,6 @@
   "access": "public",
   "baseBranch": "main",
   "updateInternalDependencies": "patch",
-  "ignore": [],
+  "ignore": ["@dwk/atproto-oauth", "@dwk/conformance-target"],
   "privatePackages": { "version": true, "tag": false }
 }

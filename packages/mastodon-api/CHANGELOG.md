@@ -1,5 +1,18 @@
 # @dwk/mastodon-api
 
+## 1.0.0-beta.13
+
+### Patch Changes
+
+- 8d6b89b: `GET /oauth/authorize` answers a wrong `response_type` or `code_challenge_method` with `400` and does not redirect. An app cannot register a `javascript:`, `data:`, `file:` or similar redirect URI.
+- d7458ba: Apps that the owner did not authorize take only a small, fixed part of the database.
+
+  - `POST /api/v1/apps`, `/oauth/token` and `/oauth/revoke` accept a body of 8 KB.
+  - Only the newest 200 apps without the owner's approval are kept, for 30 days at most. A token that an app got without the owner no longer keeps the app.
+  - An app keeps the 5 newest tokens that it got without the owner.
+
+  Put a rate limit in front of these routes too.
+
 ## 1.0.0-beta.12
 
 ### Minor Changes
