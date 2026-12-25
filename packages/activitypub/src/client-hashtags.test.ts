@@ -186,7 +186,7 @@ describe("the hashtag timeline", () => {
       entries.map((entry) => (entry.activity.object as Json).content),
     ).toEqual(["after"]);
     // An app shows who can see a post from this.
-    expect(entries[0]!.activity.to).toContain(PUBLIC);
+    expect((entries[0]!.activity.object as Json).to).toContain(PUBLIC);
     expect(await owner.tagged("web")).toEqual(["after"]);
   });
 

@@ -653,8 +653,8 @@ for the full cursor contract (`max_received_at`/`since_received_at`/
   `url`, which is the `href` when it is an http(s) URL. A tag without an `href`,
   as in the owner's own posts, gets `<baseUrl>/tags/<name>`, because apps need
   an address; this site has no page there. A tag with a different shape is left
-  out. The hashtag timeline is not implemented (#690), so an app that opens a
-  hashtag there gets an error), `emojis: []`, `card: null`, `poll: null`, and `quote`
+  out. An app that opens a hashtag asks for its
+  [timeline](#public-and-hashtag-timelines)), `emojis: []`, `card: null`, `poll: null`, and `quote`
   (Mastodon 4.5's `Quote`; see below).
 - **`quote`**: `null` unless the post quotes another post the backend holds
   locally (`BackendEntry.quote`, hydrated like a bare-IRI boost). The quoted

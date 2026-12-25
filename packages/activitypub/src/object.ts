@@ -303,11 +303,9 @@ const MAX_SEARCH_CANDIDATES = 500;
 /** Most posts above and below one post in its thread (Mastodon: 40 and 60). */
 const MAX_CONTEXT_ANCESTORS = 40;
 const MAX_CONTEXT_DESCENDANTS = 60;
-/** SQL for the inbox rows that are not removed or refuted. */
-const STANDING_ROW = "removed_at IS NULL AND verify_state IS NOT 'failed'";
 /**
- * SQL for those of them that are not in doubt: a row that a group relayed is,
- * until its origin confirmed it.
+ * SQL for the {@link READABLE_ROW}s that are not in doubt: a row that a group
+ * relayed is, until its origin confirmed it.
  */
 const CONFIRMED_ROW = `removed_at IS NULL
   AND (verify_state IS NULL OR verify_state = 'verified')`;
@@ -4080,7 +4078,9 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     if (!id || !POST_SHAPES.includes(objectType(activity.object))) return null;
     if (source === 1) {
       if (!this.#isOwnLastVersion(id, seq)) return null;
-      const post = this.#withAddressing(id, activity);
+      // With the addressing that an edit left out.
+      const object = this.#lastOwnVersion(id);
+      const post = { ...activity, object } as Record<string, JsonValue>;
       return isListedPublicly(post) ? post : null;
     }
     if (!isListedPublicly(activity as Record<string, JsonValue>)) return null;
@@ -4094,37 +4094,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
    * check of relayed posts off, they stay `pending`, and the owner trusts them.
    */
   #trustedRow(): string {
-    return this.#verifyMode() === "off" ? STANDING_ROW : CONFIRMED_ROW;
-  }
-
-  /**
-   * An owner's edit can leave out the addressing. It then has that of the
-   * version before it.
-   */
-  #withAddressing(
-    id: string,
-    activity: ActivityObject,
-  ): Record<string, JsonValue> {
-    const edit = activity as Record<string, JsonValue>;
-    const isAddressed = (version: Record<string, JsonValue>) =>
-      addressingSources(version).some(hasAddressing);
-    if (isAddressed(edit)) return edit;
-    const earlier = this.#sql
-      .exec<{ json: string }>(
-        `SELECT json FROM outbox
-           WHERE json_extract(json, '$.object.id') = ?
-             AND json_extract(json, '$.type') IN ('Create', 'Update')
-           ORDER BY seq DESC`,
-        id,
-      )
-      .toArray()
-      .map(({ json }) => JSON.parse(json) as Record<string, JsonValue>)
-      .find(isAddressed);
-    if (!earlier) return edit;
-    const [to, cc] = (["to", "cc"] as const).map((field) =>
-      addressingSources(earlier).flatMap((level) => asArray(level[field])),
-    );
-    return { ...edit, to: to!, cc: cc! };
+    return this.#verifyMode() === "off" ? READABLE_ROW : CONFIRMED_ROW;
   }
 
   /** The owner's mute of an account, or `undefined` when there is none now. */
@@ -5578,7 +5548,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
    */
   #resolveLocalObject(
     iri: string,
-    inboxRow = STANDING_ROW,
+    inboxRow = READABLE_ROW,
   ): {
     receivedAt: number;
     seq: number;

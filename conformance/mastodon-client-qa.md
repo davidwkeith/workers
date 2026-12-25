@@ -256,9 +256,7 @@ Tusky:
 
 ## Hashtags (not run yet)
 
-This also needs the hashtags of each post
-([#678](https://github.com/davidwkeith/workers/issues/678)). In Ice Cubes, and
-then in Tusky:
+In Ice Cubes, and then in Tusky:
 
 - [ ] Tap a hashtag in a post by another account: its posts open, also the owner's.
       The page has fewer posts than on a large server. **Expected, not a bug**: it
