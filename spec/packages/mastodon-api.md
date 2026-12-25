@@ -9,11 +9,14 @@
 | **Status** | phases 1–3 implemented (phase 3 manual client QA pending, [#350](https://github.com/davidwkeith/workers/issues/350)) |
 
 A Mastodon-compatible client API subset so a site owner can **log in with an
-off-the-shelf fediverse client** (Pixelfed's app, Tusky, Elk) and browse their
-own account — read-only. The authoritative design, including all resolved
+off-the-shelf fediverse client** (Ice Cubes, Tusky, Elk) and use their own
+account: read-only by default, with opt-ins for writes, profile edits and Web
+Push. The authoritative design, including all resolved
 open questions, is [`spec/mastodon-client-api.md`](../mastodon-client-api.md)
 ([#327](https://github.com/davidwkeith/workers/issues/327)); this per-package
-spec records the implemented surface.
+spec records the implemented surface. The goal is
+[full support](../mastodon-client-api.md#full-support), which also says which
+calls stay out and when the reported version goes up.
 
 ## Composition
 
@@ -182,6 +185,8 @@ That extension is therefore **opt-in and owner-scoped**, not on by default:
 - **`DELETE /api/v1/statuses/:id`** deletes a post of the owner and answers it as
   it was. Each account that got the post gets a `Delete`. Any other id is `404`.
   Its pictures stay for one more day (see [Pictures](#pictures)).
+  **Known gap:** it also deletes a post that came from the site, which an app MUST
+  NOT do (see [Full support](../mastodon-client-api.md#full-support), point 4).
 - **`POST /api/v1/statuses/:id/favourite`, `/reblog`, `/bookmark`** and their
   undos (`/unfavourite`, `/unreblog`, `/unbookmark`), with the scope
   `write:favourites`, `write:statuses` or `write:bookmarks`. Backed by `MastodonBackend.setInteraction?`, which MUST send

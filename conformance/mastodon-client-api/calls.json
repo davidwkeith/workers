@@ -2,11 +2,11 @@
   "description": "Calls of the Mastodon client API that @dwk/mastodon-api does not support, grouped by the page of https://docs.joinmastodon.org/methods/ that describes them. \"planned\": no route answers it; \"(new in X)\" shows that it is newer than the version that the package reports. \"stub\": the answer has the correct shape, but it is always empty or fixed. \"left out: <reason>\": the owner decided not to support it. A call that is not here is supported. See README.md.",
   "calls": {
     "accounts": {
-      "POST /api/v1/accounts": "planned",
+      "POST /api/v1/accounts": "left out: a one-person server has no sign-up",
       "POST /api/v1/accounts/{id}/endorse": "planned (new in 4.4.0)",
       "GET /api/v1/accounts/{id}/endorsements": "planned (new in 4.4.0)",
       "GET /api/v1/accounts/{id}/featured_tags": "stub",
-      "GET /api/v1/accounts/{id}/identity_proofs": "planned",
+      "GET /api/v1/accounts/{id}/identity_proofs": "left out: since 3.5, Mastodon always gives an empty list",
       "GET /api/v1/accounts/{id}/lists": "planned",
       "POST /api/v1/accounts/{id}/pin": "planned",
       "POST /api/v1/accounts/{id}/unendorse": "planned (new in 4.4.0)",
@@ -15,19 +15,19 @@
     },
     "announcements": {
       "GET /api/v1/announcements": "stub",
-      "POST /api/v1/announcements/{id}/dismiss": "planned",
-      "PUT /api/v1/announcements/{id}/reactions/{name}": "planned",
-      "DELETE /api/v1/announcements/{id}/reactions/{name}": "planned"
+      "POST /api/v1/announcements/{id}/dismiss": "left out: the server has no announcements",
+      "PUT /api/v1/announcements/{id}/reactions/{name}": "left out: the server has no announcements",
+      "DELETE /api/v1/announcements/{id}/reactions/{name}": "left out: the server has no announcements"
     },
     "annual_reports": {
-      "GET /api/v1/annual_reports": "planned (new in 4.3.0)",
-      "GET /api/v1/annual_reports/{year}": "planned (new in 4.4.0)",
-      "POST /api/v1/annual_reports/{year}/generate": "planned (new in 4.6.0)",
-      "POST /api/v1/annual_reports/{year}/read": "planned (new in 4.3.0)",
-      "GET /api/v1/annual_reports/{year}/state": "planned (new in 4.6.0)"
+      "GET /api/v1/annual_reports": "left out: a yearly summary has little use on a one-person server",
+      "GET /api/v1/annual_reports/{year}": "left out: a yearly summary has little use on a one-person server",
+      "POST /api/v1/annual_reports/{year}/generate": "left out: a yearly summary has little use on a one-person server",
+      "POST /api/v1/annual_reports/{year}/read": "left out: a yearly summary has little use on a one-person server",
+      "GET /api/v1/annual_reports/{year}/state": "left out: a yearly summary has little use on a one-person server"
     },
     "async_refreshes": {
-      "GET /api/v1_alpha/async_refreshes/{id}": "planned (new in 4.4.0)"
+      "GET /api/v1_alpha/async_refreshes/{id}": "left out: it reports on jobs that this server does not have"
     },
     "collections": {
       "GET /api/v1/accounts/{account_id}/collections": "planned (new in 4.6.0)",
@@ -57,7 +57,7 @@
       "DELETE /api/v1/domain_blocks": "planned"
     },
     "emails": {
-      "POST /api/v1/emails/confirmations": "planned"
+      "POST /api/v1/emails/confirmations": "left out: a one-person server has no sign-up"
     },
     "endorsements": {
       "GET /api/v1/endorsements": "planned"
@@ -99,7 +99,7 @@
       "GET /api/v2/notifications/unread_count": "planned"
     },
     "health": {
-      "GET /health": "planned"
+      "GET /health": "left out: no app that we examined uses it"
     },
     "instance": {
       "GET /api/v1/instance/activity": "planned",
@@ -108,8 +108,8 @@
       "GET /api/v1/instance/peers": "planned",
       "GET /api/v1/instance/privacy_policy": "planned",
       "GET /api/v1/instance/rules": "planned",
-      "GET /api/v1/instance/terms_of_service": "planned (new in 4.4.0)",
-      "GET /api/v1/instance/terms_of_service/{date}": "planned (new in 4.4.0)",
+      "GET /api/v1/instance/terms_of_service": "left out: Mastodon also answers 404 when a server has no terms",
+      "GET /api/v1/instance/terms_of_service/{date}": "left out: Mastodon also answers 404 when a server has no terms",
       "GET /api/v1/instance/translation_languages": "planned"
     },
     "lists": {
@@ -135,10 +135,10 @@
     },
     "oauth": {
       "GET /oauth/userinfo": "planned (new in 4.4.0)",
-      "GET /.well-known/oauth-authorization-server": "planned (new in 4.3.0)"
+      "GET /.well-known/oauth-authorization-server": "left out: @dwk/indieauth owns this address"
     },
     "oembed": {
-      "GET /api/oembed": "planned"
+      "GET /api/oembed": "left out: no app that we examined uses it"
     },
     "polls": {
       "GET /api/v1/polls/{id}": "planned",
@@ -174,25 +174,25 @@
       "POST /api/v1/statuses/{id}/quotes/{quoting_status_id}/revoke": "planned (new in 4.5.0)",
       "GET /api/v1/statuses/{id}/reblogged_by": "planned",
       "GET /api/v1/statuses/{id}/source": "planned",
-      "POST /api/v1/statuses/{id}/translate": "planned",
+      "POST /api/v1/statuses/{id}/translate": "left out: it needs an external service; it can come later as an option",
       "POST /api/v1/statuses/{id}/unmute": "planned",
       "POST /api/v1/statuses/{id}/unpin": "planned"
     },
     "streaming": {
-      "GET /api/v1/streaming/direct": "planned",
-      "GET /api/v1/streaming/hashtag": "planned",
-      "GET /api/v1/streaming/hashtag/local": "planned",
+      "GET /api/v1/streaming/direct": "left out: apps use the WebSocket address, and an open HTTP stream keeps the Durable Object in memory",
+      "GET /api/v1/streaming/hashtag": "left out: apps use the WebSocket address, and an open HTTP stream keeps the Durable Object in memory",
+      "GET /api/v1/streaming/hashtag/local": "left out: apps use the WebSocket address, and an open HTTP stream keeps the Durable Object in memory",
       "GET /api/v1/streaming/health": "planned",
-      "GET /api/v1/streaming/list": "planned",
-      "GET /api/v1/streaming/public": "planned",
-      "GET /api/v1/streaming/public/local": "planned",
-      "GET /api/v1/streaming/public/remote": "planned",
-      "GET /api/v1/streaming/user": "planned",
-      "GET /api/v1/streaming/user/notification": "planned"
+      "GET /api/v1/streaming/list": "left out: apps use the WebSocket address, and an open HTTP stream keeps the Durable Object in memory",
+      "GET /api/v1/streaming/public": "left out: apps use the WebSocket address, and an open HTTP stream keeps the Durable Object in memory",
+      "GET /api/v1/streaming/public/local": "left out: apps use the WebSocket address, and an open HTTP stream keeps the Durable Object in memory",
+      "GET /api/v1/streaming/public/remote": "left out: apps use the WebSocket address, and an open HTTP stream keeps the Durable Object in memory",
+      "GET /api/v1/streaming/user": "left out: apps use the WebSocket address, and an open HTTP stream keeps the Durable Object in memory",
+      "GET /api/v1/streaming/user/notification": "left out: apps use the WebSocket address, and an open HTTP stream keeps the Durable Object in memory"
     },
     "suggestions": {
       "GET /api/v1/suggestions": "stub",
-      "DELETE /api/v1/suggestions/{account_id}": "planned",
+      "DELETE /api/v1/suggestions/{account_id}": "left out: the list of suggestions is always empty",
       "GET /api/v2/suggestions": "stub"
     },
     "tags": {
