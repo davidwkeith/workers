@@ -158,7 +158,7 @@ export async function savePicture(
 }
 
 /** `description` and `focus`, each only when it is given; or what is wrong. */
-function readText(
+export function readText(
   description: unknown,
   focus: unknown,
 ): Partial<PictureText> | string {

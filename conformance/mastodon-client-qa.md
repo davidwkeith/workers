@@ -225,6 +225,21 @@ owner:
 - [ ] Write a private note on a profile, and open the profile again: the note is
       there.
 
+## Lists (not run yet)
+
+In Ice Cubes, and then in Tusky, with `allowWrites` on:
+
+- [ ] Make a list, and add two accounts that you follow. Open the list: it shows
+      only their posts, and older ones when you scroll.
+- [ ] Open the list to edit it: both accounts are there. Remove one: its posts go.
+- [ ] Set the list to show no replies: a reply to another person goes, and a reply
+      to you stays.
+- [ ] Make the list exclusive: its accounts are not in the home timeline any more.
+- [ ] Unfollow an account in the list: it is not in the list any more.
+- [ ] Boosts are not in the list. **Expected, not a bug**: they are not in the home
+      timeline either.
+- [ ] Delete the list. The accounts are in the home timeline again.
+
 ## Profile editing (not run yet)
 
 `conformance.dwk.io` sets `editableProfile`, so this can be tested there before
@@ -306,6 +321,21 @@ that an account on that server liked and boosted.
 - [ ] Mute the thread of the post, and reply from the Mastodon server: the reply
       is in the thread, with no notification and no alert.
 - [ ] End the mute and reply again: only the second reply gives a notification.
+
+## Edit a post (not run yet)
+
+Use a post that you sent from an app. Another account on a Mastodon server follows
+the owner.
+
+- [ ] Edit the text. The app shows the post once, at its place, marked as edited.
+- [ ] The other server shows the new text and the history.
+- [ ] Open the history in the app: each version is there.
+- [ ] Edit a post with a content warning and two pictures: the editor shows all of
+      them. Take one picture away and change the alternative text of the other.
+- [ ] Name an account in the new text of a public post: it gets the edit.
+- [ ] Edit a followers-only post: it stays followers-only on the other server.
+- [ ] Try to edit and to delete a post that came from the site. The app shows an
+      error, and the post stays on the other server.
 
 ## Quirks surfaced (2026-12-24 Ice Cubes on iPhone, dwk.io)
 

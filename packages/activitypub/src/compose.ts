@@ -110,3 +110,50 @@ export function textToHtml(text: string, mentions: Mentions): string {
     })
     .join("");
 }
+
+/** The handle that a link to an account stands for, from the `Mention` tags. */
+function handleOf(user: string, href: string, tag: unknown): string {
+  const names = (Array.isArray(tag) ? tag : [tag]).flatMap((item: unknown) => {
+    const { type, name } = (item ?? {}) as Record<string, unknown>;
+    return type === "Mention" &&
+      typeof name === "string" &&
+      name.toLowerCase().startsWith(`@${user.toLowerCase()}@`)
+      ? [name]
+      : [];
+  });
+  // Two accounts can have the same name on different servers.
+  const host = URL.canParse(href) ? new URL(href).host : "";
+  return (
+    names.find((name) => name.endsWith(`@${host}`)) ?? names[0] ?? `@${user}`
+  );
+}
+
+/** The parts of the HTML that {@link textToHtml} makes. */
+const HTML_PART =
+  /<a href="(?<href>[^"]*)" class="u-url mention">@<span>(?<user>[^<]*)<\/span><\/a>|(?<end><\/p>\s*<p>)|(?<br><br\s*\/?>)|<[^>]*>|(?<text>[^<]+|<)/gi;
+
+const ENTITIES: Readonly<Record<string, string>> = {
+  "&amp;": "&",
+  "&lt;": "<",
+  "&gt;": ">",
+  "&quot;": '"',
+};
+
+/**
+ * The text that {@link textToHtml} made `html` from, as far as the HTML and the
+ * `tag` of the post still say it. The result is text, for an edit box: it can
+ * have a `<`, so it MUST NOT be used as HTML.
+ */
+export function htmlToText(html: string, tag?: unknown): string {
+  return [...html.matchAll(HTML_PART)]
+    .map(({ groups: { href, user, end, br, text } = {} }) => {
+      if (user !== undefined) return handleOf(user, href ?? "", tag);
+      if (end) return "\n\n";
+      if (br) return "\n";
+      return (text ?? "").replace(
+        /&(?:amp|lt|gt|quot);/g,
+        (entity) => ENTITIES[entity] ?? entity,
+      );
+    })
+    .join("");
+}

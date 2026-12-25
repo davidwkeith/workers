@@ -6,7 +6,7 @@
 | **Ships a DO?** | no |
 | **Used by** | [`@dwk/indieauth`](indieauth.md); the eventual Solid-OIDC OP |
 | **Standard** | [RFC 8414](https://www.rfc-editor.org/rfc/rfc8414) · [RFC 7662](https://www.rfc-editor.org/rfc/rfc7662) · [RFC 7009](https://www.rfc-editor.org/rfc/rfc7009) · [RFC 9126](https://www.rfc-editor.org/rfc/rfc9126) · [RFC 7591](https://www.rfc-editor.org/rfc/rfc7591) |
-| **Status** | implemented, unreleased — tracked in [#62](https://github.com/davidwkeith/workers/issues/62) |
+| **Status** | stable (`1.0.0`) — tracked in [#62](https://github.com/davidwkeith/workers/issues/62) |
 
 The shared OAuth 2.0 server building blocks the **Solid-OIDC OP** open question
 ([open-questions.md](../open-questions.md) §1) will need, and that

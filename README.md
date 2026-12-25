@@ -251,14 +251,15 @@ feasibility writeup and re-evaluation triggers.
 
 ## Status
 
-**Implemented, unreleased.** The authoritative requirements live in
+**Implemented, and partly stable.** The authoritative requirements live in
 [issue #1](https://github.com/davidwkeith/workers/issues/1) and are decomposed
 into technical specifications under [`spec/`](spec/). Every package now carries
 real logic with colocated tests — there are no remaining `501 Not Implemented`
-stubs — but all packages still sit at version `0.0.0`: nothing has been
-published. Per-standard conformance (micropub.rocks, webmention.rocks, Solid)
-is tracked in [`conformance/status.json`](conformance/status.json) and gates any
-stable (`>=1.0.0`) release; those hosted suites are still `pending`.
+stubs. The first group of 20 packages is stable at `1.0.0`; the others are on
+`1.0.0-beta.N`. Per-standard conformance (micropub.rocks, webmention.rocks, Solid)
+is tracked in [`conformance/status.json`](conformance/status.json) and gates each
+stable (`>=1.0.0`) release. [`scripts/release-group.mjs`](scripts/release-group.mjs)
+lists the groups, and [`RELEASING.md`](RELEASING.md) describes the process.
 
 ## Documentation
 
