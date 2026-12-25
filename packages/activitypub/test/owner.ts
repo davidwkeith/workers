@@ -126,15 +126,18 @@ export async function makeOwner(overrides: Partial<ActivityPubConfig> = {}) {
       );
       return { iri: id, status: encodeSnowflake(HELD_AT, row!.seq, 0) };
     },
-    /** An activity that a peer sends, with a signature that is right. */
-    receive: (activity: Json) =>
+    /**
+     * An activity that a peer sends, with a signature that is right. `signer` is
+     * for one that names no actor.
+     */
+    receive: (activity: Json, signer = activity.actor as string) =>
       stub.fetch(
         new Request(config.iris.inbox, {
           method: "POST",
           headers: {
             ...AS2,
             [INTERNAL_HEADERS.config]: JSON.stringify(forwardedConfig(config)),
-            [INTERNAL_HEADERS.signedActor]: activity.actor as string,
+            [INTERNAL_HEADERS.signedActor]: signer,
           },
           body: JSON.stringify(activity),
         }),
@@ -154,16 +157,19 @@ export async function makeOwner(overrides: Partial<ActivityPubConfig> = {}) {
     /**
      * One alarm pass, with every waiting row due. Returns what each peer got.
      * `answer` is the status of an inbox, and `docs` adds to an actor document.
+     * An address with a number answers with that status.
      */
     deliver: async (
       answer: number = 202,
-      docs: Record<string, Json> = {},
+      docs: Record<string, Json | number> = {},
       onFetch: (url: string) => Promise<unknown> = async () => {},
     ) => {
       const sent: { inbox: string; activity: Json }[] = [];
       await runInDurableObject(stub, async (instance, state) => {
-        for (const table of ["pending_accept", "delivery"]) {
-          state.storage.sql.exec(`UPDATE ${table} SET next_at = 0`);
+        for (const table of ["pending_accept", "delivery", "featured_in"]) {
+          state.storage.sql.exec(
+            `UPDATE ${table} SET next_at = 0 WHERE next_at IS NOT NULL`,
+          );
         }
         vi.stubGlobal(
           "fetch",
@@ -171,11 +177,15 @@ export async function makeOwner(overrides: Partial<ActivityPubConfig> = {}) {
             const url = String(input);
             await onFetch(url);
             if (init?.method !== "POST") {
+              const known = docs[url];
+              if (typeof known === "number") {
+                return new Response(null, { status: known });
+              }
               const doc = {
                 id: url,
                 type: "Person",
                 inbox: `${url}/in`,
-                ...docs[url],
+                ...known,
               };
               return new Response(JSON.stringify(doc), { headers: AS2 });
             }

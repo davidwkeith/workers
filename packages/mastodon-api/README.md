@@ -122,6 +122,12 @@ With `allowWrites: true` in the config, an app that the owner approved with the
   `POST /api/v1/lists/:id/accounts` to add accounts. A list has a timeline of its
   own, and with `exclusive` its accounts are not in the home timeline. Nobody else
   knows about it
+- make collections, which are public lists of accounts that you recommend:
+  `POST /api/v1/collections`, and `POST /api/v1/collections/:id/items` to add an
+  account. The account shows only after its own server agreed. With
+  `POST /api/v1/collections/:id/items/1/revoke` you leave a collection of someone
+  else. Apps show collections only for a newer Mastodon version than this package
+  reports now
 - mark a direct conversation as read, or take it out of the list:
   `POST /api/v1/conversations/:id/read` and `DELETE /api/v1/conversations/:id`. The
   posts stay

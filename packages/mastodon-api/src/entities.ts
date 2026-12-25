@@ -25,6 +25,7 @@ import type {
   BackendAccount,
   BackendActorProfile,
   BackendEntry,
+  BackendFeatureApproval,
   BackendHeldPost,
   BackendProfileField,
   BackendRelationship,
@@ -94,6 +95,17 @@ function fieldEntity(field: BackendProfileField): Record<string, unknown> {
   return { name: field.name, value: field.value, verified_at: null };
 }
 
+/** The Mastodon `FeatureApproval`: who can put this account in a collection. */
+function featureApprovalEntity(
+  approval: BackendFeatureApproval | undefined,
+): Record<string, unknown> {
+  return {
+    automatic: approval?.automatic ?? [],
+    manual: approval?.manual ?? [],
+    current_user: approval?.currentUser ?? "missing",
+  };
+}
+
 /**
  * The owner's `CredentialAccount` (`GET /api/v1/accounts/verify_credentials`).
  * The counts and the published profile come from the backend when present,
@@ -133,6 +145,7 @@ export function credentialAccountEntity(
     last_status_at: null,
     emojis: [],
     fields: (profile?.fields ?? []).map(fieldEntity),
+    feature_approval: featureApprovalEntity(settings?.featureApproval),
     source: {
       privacy: "public",
       sensitive: false,
@@ -416,6 +429,7 @@ export function remoteAccountEntity(
     fields: (profile?.fields ?? []).map((field) =>
       fieldEntity({ ...field, value: sanitizeStatusHtml(field.value) }),
     ),
+    feature_approval: featureApprovalEntity(profile?.featureApproval),
   };
 }
 

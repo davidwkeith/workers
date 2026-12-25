@@ -345,6 +345,8 @@ export interface ForwardedConfig {
   /** Shared inbox IRI the DO should also accept inbound `POST`s on, if served. */
   readonly sharedInbox?: string;
   readonly manuallyApprovesFollowers: boolean;
+  /** Set when the account does not want to be found. */
+  readonly undiscoverable?: true;
   /** Set while the owner's stored profile edit is in use. */
   readonly editableProfile?: true;
   /** Whether inbound event RSVPs (`Join`) are held `pending` instead of auto-accepted. */

@@ -28,17 +28,6 @@
     "async_refreshes": {
       "GET /api/v1_alpha/async_refreshes/{id}": "left out: it reports on jobs that this server does not have"
     },
-    "collections": {
-      "GET /api/v1/accounts/{account_id}/collections": "planned (new in 4.6.0)",
-      "GET /api/v1/accounts/{account_id}/in_collections": "planned (new in 4.6.0)",
-      "POST /api/v1/collections": "planned (new in 4.6.0)",
-      "POST /api/v1/collections/{collection_id}/items": "planned (new in 4.6.0)",
-      "DELETE /api/v1/collections/{collection_id}/items/{id}": "planned (new in 4.6.0)",
-      "POST /api/v1/collections/{collection_id}/items/{id}/revoke": "planned (new in 4.6.0)",
-      "GET /api/v1/collections/{id}": "planned (new in 4.6.0)",
-      "PATCH /api/v1/collections/{id}": "planned (new in 4.6.0)",
-      "DELETE /api/v1/collections/{id}": "planned (new in 4.6.0)"
-    },
     "custom_emojis": {
       "GET /api/v1/custom_emojis": "stub"
     },

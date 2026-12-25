@@ -26,6 +26,7 @@ import {
   type ActorProfile,
   type JsonValue,
   type ProfileField,
+  ownFeatureGroup,
 } from "./as2.js";
 import type { ActivityPubConfig } from "./config.js";
 
@@ -258,9 +259,15 @@ export function ownerProfile(
 /** What the actor document says about the account, as the client API needs it. */
 export function accountSettings(actor: ActorProfile): BackendAccountSettings {
   const { showFeatured, showMedia, showRepliesInMedia } = actor;
+  const group = ownFeatureGroup(actor);
   return {
     locked: actor.manuallyApprovesFollowers ?? false,
     discoverable: actor.discoverable ?? true,
+    featureApproval: {
+      automatic: group === "disabled" ? [] : [group],
+      manual: [],
+      currentUser: group === "disabled" ? "denied" : "automatic",
+    },
     ...(showFeatured !== undefined ? { showFeatured } : {}),
     ...(showMedia !== undefined ? { showMedia } : {}),
     ...(showRepliesInMedia !== undefined

@@ -4,6 +4,7 @@
  * protocol core stays free of Durable Object knowledge.
  */
 
+import type { BackendCollections } from "./backend-collections.js";
 import type { BackendConversations } from "./backend-conversations.js";
 import type { BackendLists } from "./backend-lists.js";
 import type { BackendStreams } from "./streaming.js";
@@ -86,7 +87,24 @@ export interface BackendAccountSettings {
   readonly showFeatured?: boolean;
   readonly showMedia?: boolean;
   readonly showMediaReplies?: boolean;
+  /** Who can put the owner in a collection. Default: nobody. */
+  readonly featureApproval?: BackendFeatureApproval;
 }
+
+/**
+ * Who can put an account in a collection: Mastodon's `FeatureApproval`. An account
+ * agrees at once (`automatic`), or decides on each request (`manual`).
+ */
+export interface BackendFeatureApproval {
+  readonly automatic: readonly BackendFeatureGroup[];
+  readonly manual: readonly BackendFeatureGroup[];
+  /** What this is for the owner. `missing` when the account says nothing. */
+  readonly currentUser:
+    "automatic" | "manual" | "denied" | "missing" | "unknown";
+}
+
+export type BackendFeatureGroup =
+  "public" | "followers" | "following" | "unsupported_policy" | "disabled";
 
 /** Actor profile + live counts. */
 export interface BackendAccount {
@@ -341,6 +359,8 @@ export interface BackendActorProfile {
   }[];
   /** `totalItems` of the actor's own collections, when it publishes them. */
   readonly counts?: Partial<BackendAccountCounts>;
+  /** Who can put the account in a collection. Absent when it does not say. */
+  readonly featureApproval?: BackendFeatureApproval;
 }
 
 /** How the owner and one remote actor relate, from the stored follow rows. */
@@ -547,7 +567,7 @@ export type Visibility = "public" | "unlisted" | "private" | "direct";
 
 /** Why the backend did not do what the app asked, for the app to show. */
 export interface BackendRefusal {
-  readonly refused: 404 | 422;
+  readonly refused: 403 | 404 | 422;
   readonly message: string;
 }
 
@@ -735,6 +755,11 @@ export interface MastodonBackend {
    * `GET /api/v1/domain_blocks` answers `[]`, and the writes answer `404`.
    */
   readonly serverBlocks?: BackendServerBlocks;
+  /**
+   * Collections of accounts. Optional: without it the two lists of them have
+   * none, and the other routes answer `404`.
+   */
+  readonly collections?: BackendCollections;
   /** Newest-first page of notification entries. */
   notifications(
     query: BackendNotificationQuery,

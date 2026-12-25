@@ -34,6 +34,11 @@ const actorProfiles = {
     group: false,
     fields: [{ name: "Site", value: '<a href="https://a.example">a</a>' }],
     counts: { followers: 3, following: 2, statuses: 1 },
+    featureApproval: {
+      automatic: ["followers"],
+      manual: ["public"],
+      currentUser: "manual",
+    },
   },
 };
 
@@ -305,6 +310,42 @@ const scheduledPoll = {
 const page = (entries) => async () => ({ entries });
 
 /** @type {import("../../packages/mastodon-api/src/backend.js").MastodonBackend} */
+const collection = {
+  id: "1",
+  uri: `${ORIGIN}/users/owner/featured_collections/1`,
+  curator: null,
+  name: "Bakers",
+  description: "They bake bread",
+  language: "en",
+  tag: "Bread",
+  sensitive: false,
+  discoverable: true,
+  items: ["accepted", "pending", "rejected"].map((state) => ({
+    profile: actorProfiles[REMOTE],
+    state,
+    createdAt: AT,
+  })),
+  createdAt: AT,
+  updatedAt: AT,
+};
+
+const remoteCollection = {
+  ...collection,
+  id: "c_1",
+  uri: "https://remote.example/collections/1",
+  url: "https://remote.example/@alice/collections/1",
+  curator: actorProfiles[REMOTE],
+  description: "<p>They bake bread</p>",
+  language: null,
+  tag: null,
+  items: [{ profile: null, state: "accepted", createdAt: AT }],
+};
+
+const collectionPage = async () => ({
+  collections: [collection, remoteCollection],
+  hasMore: true,
+});
+
 const backend = {
   account: async () => ({
     counts: { followers: 5, following: 4, statuses: 3 },
@@ -317,7 +358,16 @@ const backend = {
         fields: [{ name: "Site", value: "https://a.example" }],
       },
     },
-    settings: { locked: false, discoverable: true, showMedia: true },
+    settings: {
+      locked: false,
+      discoverable: true,
+      showMedia: true,
+      featureApproval: {
+        automatic: ["public"],
+        manual: [],
+        currentUser: "automatic",
+      },
+    },
   }),
   updateProfile: async () => {},
   timeline: page(timeline),
@@ -345,6 +395,18 @@ const backend = {
     add: async () => null,
     remove: async () => {},
     timeline: page([timeline[1]]),
+  },
+  collections: {
+    own: collectionPage,
+    of: collectionPage,
+    withOwner: collectionPage,
+    get: async () => collection,
+    create: async () => collection,
+    update: async () => collection,
+    delete: async () => true,
+    add: async () => collection.items[1],
+    remove: async () => true,
+    leave: async () => true,
   },
   conversations: {
     all: page([conversation]),
@@ -989,6 +1051,45 @@ export const SAMPLES = [
     "GET /api/v1/accounts/{id}/lists",
     `/api/v1/accounts/${REMOTE_ACCOUNT_ID}/lists`,
   ),
+  get(
+    "GET /api/v1/accounts/{account_id}/collections",
+    "/api/v1/accounts/1/collections",
+  ),
+  get(
+    "GET /api/v1/accounts/{account_id}/in_collections",
+    "/api/v1/accounts/1/in_collections",
+  ),
+  get("GET /api/v1/collections/{id}", "/api/v1/collections/1"),
+  {
+    call: "POST /api/v1/collections",
+    path: "/api/v1/collections",
+    init: json({ name: "Bakers", account_ids: [REMOTE_ACCOUNT_ID] }),
+  },
+  {
+    call: "PATCH /api/v1/collections/{id}",
+    path: "/api/v1/collections/1",
+    init: { ...json({ name: "Bakers" }), method: "PATCH" },
+  },
+  {
+    call: "DELETE /api/v1/collections/{id}",
+    path: "/api/v1/collections/1",
+    init: { method: "DELETE" },
+  },
+  {
+    call: "POST /api/v1/collections/{collection_id}/items",
+    path: "/api/v1/collections/1/items",
+    init: json({ account_id: REMOTE_ACCOUNT_ID }),
+  },
+  {
+    call: "DELETE /api/v1/collections/{collection_id}/items/{id}",
+    path: `/api/v1/collections/1/items/${REMOTE_ACCOUNT_ID}`,
+    init: { method: "DELETE" },
+  },
+  {
+    call: "POST /api/v1/collections/{collection_id}/items/{id}/revoke",
+    path: "/api/v1/collections/c_1/items/1/revoke",
+    init: { method: "POST" },
+  },
   get("GET /api/v1/custom_emojis"),
   get("GET /api/v1/announcements"),
   get("GET /api/v1/conversations"),
@@ -1048,6 +1149,15 @@ export const ANSWER_SCHEMAS = {
   "DELETE /api/v1/media/{id}": { type: "object" },
   "DELETE /api/v1/conversations/{id}": { type: "object", maxProperties: 0 },
   "DELETE /api/v1/lists/{id}": { type: "object", maxProperties: 0 },
+  "DELETE /api/v1/collections/{id}": { type: "object", maxProperties: 0 },
+  "DELETE /api/v1/collections/{collection_id}/items/{id}": {
+    type: "object",
+    maxProperties: 0,
+  },
+  "POST /api/v1/collections/{collection_id}/items/{id}/revoke": {
+    type: "object",
+    maxProperties: 0,
+  },
   "POST /api/v1/domain_blocks": { type: "object", maxProperties: 0 },
   "DELETE /api/v1/domain_blocks": { type: "object", maxProperties: 0 },
   "POST /api/v1/lists/{id}/accounts": { type: "object", maxProperties: 0 },

@@ -92,6 +92,9 @@ removed from `conformance/mastodon-client-api/calls.json`; else CI fails. Run
   only the backend knows that it is one.
 - **Lists (`lists.ts`).** Read each parameter of a write from the body and from the
   query: Ice Cubes sends no body. The backend decides who can be in a list.
+- **Collections (`collections.ts`) are public, and a guest starts no request.** Only
+  `reader()` decides who is the owner there. Give `own()` and `get()` what it says, and
+  call `of()` for the owner alone. Never confuse them with `lists.ts`, which is private.
 - **Reports (`reports.ts`).** Send nothing when `forward` is absent, also if an app
   has no switch for it: a report names the owner to the other server.
 - **Conversations (`conversations.ts`) are private.** Each route starts with

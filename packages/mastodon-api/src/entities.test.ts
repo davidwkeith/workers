@@ -110,6 +110,7 @@ describe("credentialAccountEntity", () => {
       last_status_at: null,
       emojis: [],
       fields: [],
+      feature_approval: { automatic: [], manual: [], current_user: "missing" },
       source: {
         privacy: "public",
         sensitive: false,

@@ -49,6 +49,11 @@ This is the second `@dwk` package to ship a Durable Object.
   restricted: no follower fan-out and no public outbox listing. Best-effort,
   honor-system distribution — AS2 addressing is a delivery hint, not access
   control; enforce reads elsewhere if you need actual privacy.
+- **Collections of accounts** (FEP-7aa9, as Mastodon 4.6 sends them): the owner makes
+  them from a Mastodon app, and each account must agree first. In the other direction,
+  the actor document says who can put the owner in a collection: everyone; only
+  followers with `manuallyApprovesFollowers`; or nobody with `discoverable: false`. The
+  owner can leave each collection.
 - **Polls** (`Question`): votes for the owner's polls are counted, other servers get
   the results, and the owner can post a poll and vote from a Mastodon app through
   [`@dwk/mastodon-api`](../mastodon-api/README.md).
