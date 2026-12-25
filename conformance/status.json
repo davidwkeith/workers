@@ -391,9 +391,9 @@
       "standard": "remoteStorage",
       "suites": {
         "remotestorage-api-test-suite": {
-          "status": "pending",
-          "report": null,
-          "lastRun": null,
+          "status": "passing",
+          "report": "https://github.com/davidwkeith/workers/actions/runs/51734986999",
+          "lastRun": "2026-12-25T05:53:00Z",
           "targets": {
             "node": {
               "status": "pending",
