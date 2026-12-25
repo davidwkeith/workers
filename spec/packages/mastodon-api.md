@@ -349,6 +349,8 @@ That extension is therefore **opt-in and owner-scoped**, not on by default:
   anyone.
 - In both, the owner's own account is `403`, and an id that names no remote
   account is `404`.
+- **`POST /api/v1/reports`**, with the scope `write:reports`
+  (`MastodonBackend.report?`): see [Reports](#reports).
 
 - **`PATCH /api/v1/accounts/update_credentials`** (the owner edits the
   profile): has its own opt-in, not `allowWrites`, so a deployment can allow it
@@ -949,6 +951,31 @@ another account would show that the owner has a tie to it. For the same reason,
   thread. `muted` is `true` in each `Status` of the thread. It MUST NOT be sent to
   anyone. A thread is known as far as its posts are held
   ([details](activitypub.md#muted-threads)).
+
+### Reports
+
+`POST /api/v1/reports` [reports](https://docs.joinmastodon.org/methods/reports/) an
+account, and posts of it, and answers a `Report`. This server has no moderators, so
+only the moderators of the other server can act on a report.
+
+- With `forward`, the report MUST go to the server of the account, and to no other.
+  Without it, the backend keeps the report, and nothing MUST be sent. `forward` is
+  `false` when it is absent, as in Mastodon. No call reads a report again, so the
+  backend SHOULD delete it after some time.
+- **It is not anonymous.** Mastodon signs a forwarded report with an account of the
+  server, and apps such as Tusky and Elk call the copy "anonymized". A one-person
+  server has only the owner's account, so the other moderators see who reports.
+- They get the comment and the addresses of the account and the posts. As in
+  Mastodon, they do not get the `category`.
+- Each of `status_ids` MUST be a held post of the account, or a post that the
+  account relayed as a group; else the answer is `404` and nothing is kept or sent.
+  At most 40 posts, and 1000 characters in the comment.
+- The server has no rules. So `category=violation` or a `rule_ids` is `422`, as in
+  Mastodon for a rule that is not there. `forward_to_domains`, which only Mastodon's
+  own web page sends, is ignored.
+- The parameters can be in a form, in JSON or in the query: Ice Cubes puts them in
+  the query. It sends no `forward`, so its reports are only kept.
+- The owner's own account is `403`, and an id that names no remote account is `404`.
 
 ### Search
 
