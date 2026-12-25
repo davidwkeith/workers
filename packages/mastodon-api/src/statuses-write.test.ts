@@ -7,6 +7,7 @@ import type {
   MastodonBackend,
 } from "./backend.js";
 import { encodeSnowflake } from "./snowflake.js";
+import { readFields } from "./statuses-write.js";
 
 /** A backend that records the publish input and echoes back a source-1 entry. */
 function writeBackend(): MastodonBackend & {
@@ -82,6 +83,37 @@ function post(token: string, body: string): Request {
     body,
   });
 }
+
+describe("readFields", () => {
+  const read = (form: string) =>
+    readFields(
+      new Request("https://social.example/", {
+        method: "POST",
+        body: new URLSearchParams(form),
+      }),
+    );
+
+  it.each([
+    ["media_ids[]=11&media_ids[]=12", { media_ids: ["11", "12"] }],
+    ["media_ids[0]=11&media_ids[1]=12", { media_ids: ["11", "12"] }],
+    ["poll[a][]=1&poll[a][]=2&poll[b]=3", { poll: { a: ["1", "2"], b: "3" } }],
+    ["poll[a][0]=1&poll[a][1]=2", { poll: { a: ["1", "2"] } }],
+    [
+      "x[][id]=1&x[][text]=a&x[][id]=2",
+      { x: [{ id: "1", text: "a" }, { id: "2" }] },
+    ],
+  ])("reads the names in %s", async (form, fields) => {
+    expect(await read(form)).toEqual(fields);
+  });
+
+  it("changes no other object", async () => {
+    await read(
+      "__proto__[bad]=1&__proto__[toString][]=1&poll[__proto__]=1&x[][__proto__]=1&constructor[prototype]=1&__proto__=1",
+    );
+    expect(({} as Record<string, unknown>)["bad"]).toBeUndefined();
+    expect(String({})).toBe("[object Object]");
+  });
+});
 
 describe("POST /api/v1/statuses", () => {
   it("404s when writes are not enabled (default keeps the API read-only)", async () => {
@@ -211,7 +243,7 @@ describe("POST /api/v1/statuses", () => {
 
   it.each([
     ["media_ids[]=1", "picture was not found"],
-    ["poll[options][]=a&poll[options][]=b", "Polls"],
+    ["poll[options][]=a&poll[options][]=b", "Poll must have an end"],
     ["quoted_status_id=1", "Quote"],
     ["visibility=friends", "Visibility"],
   ])("422s %s, and publishes nothing", async (field, message) => {

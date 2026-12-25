@@ -412,6 +412,23 @@ that an account on that server liked and boosted.
       is in the thread, with no notification and no alert.
 - [ ] End the mute and reply again: only the second reply gives a notification.
 
+## Polls (not run yet)
+
+The site needs `allowWrites`. The owner follows an account on a Mastodon server, and
+that account follows the owner.
+
+- [ ] The other account posts a poll: it is in the home timeline, with its options.
+- [ ] Vote. The app shows the results with the vote in them, and offers no second vote.
+      After about 3 minutes, the other server shows one vote more.
+- [ ] A third account votes in the same poll. After some minutes, the app shows the new
+      numbers, and the poll is in the timeline once.
+- [ ] Post a poll from the app, with an end after 5 minutes. The other account sees it
+      and votes. The owner gets no reply and no notification.
+- [ ] After about 3 minutes, a third account sees the vote on its server.
+- [ ] After the end, the poll is closed in the app and on the other server.
+- [ ] Edit the text of a poll in Ice Cubes: the poll and its votes stay.
+- [ ] No notification says that a poll ended. **Expected, not a bug**.
+
 ## Live updates (not run yet)
 
 Use Ice Cubes, and Phanpy in a browser. An account that the owner follows is on a

@@ -31,7 +31,9 @@ import type {
   Visibility,
 } from "./backend.js";
 import { htmlToMarkdown, htmlToText } from "./markdown.js";
+import { POLL_LIMITS, pollEntity, readPoll } from "./poll.js";
 import { sanitizeStatusHtml } from "./sanitize.js";
+import { parseTime } from "./time.js";
 import { vapidPublicKey, type WebPushConfig } from "./web-push.js";
 
 /**
@@ -189,12 +191,7 @@ function instanceConfiguration(uploads: boolean): Record<string, unknown> {
       video_frame_rate_limit: 0,
       video_matrix_limit: 0,
     },
-    polls: {
-      max_options: 4,
-      max_characters_per_option: 50,
-      min_expiration: 300,
-      max_expiration: 2629746,
-    },
+    polls: POLL_LIMITS,
   };
 }
 
@@ -610,13 +607,6 @@ function quoteEntity(
 }
 
 /**
- * An ISO 8601 date, with an optional time (group 1) and UTC offset (group 2).
- * `Date.parse` alone also accepts free text such as "Post 7".
- */
-const ISO_DATE_RE =
-  /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?)?$/i;
-
-/**
  * AS2 `published` → `created_at` in Mastodon's form, always UTC with
  * milliseconds. Mastodon federates `published` without them, and Ice Cubes
  * shows the current time for a date it cannot parse. A time without an offset
@@ -626,14 +616,6 @@ const ISO_DATE_RE =
 function createdAt(published: unknown, fallback: number): string {
   const time = parseTime(published);
   return new Date(Number.isNaN(time) ? fallback : time).toISOString();
-}
-
-/** An AS2 time in ms since the epoch, or `NaN`. */
-function parseTime(value: unknown): number {
-  const match = typeof value === "string" && ISO_DATE_RE.exec(value);
-  return match
-    ? Date.parse(match[1] && !match[2] ? `${match[0]}Z` : match[0])
-    : NaN;
 }
 
 /**
@@ -813,6 +795,7 @@ export function statusEntity(
   );
 
   const media = mediaAttachments(object.attachment, opts.baseUrl);
+  const poll = pollEntity(entry);
   const inner: Record<string, unknown> = {
     id: entry.id,
     created_at: createdAt(object.published, entry.receivedAt),
@@ -851,7 +834,7 @@ export function statusEntity(
     tags: hashtags(object.tag, opts.baseUrl),
     emojis: [],
     card: null,
-    poll: null,
+    poll,
     quote: entry.quote ? quoteEntity(entry, entry.quote, opts) : null,
     // The same texts as in Mastodon, which also compares the owner's own posts.
     filtered: filterResults(
@@ -860,6 +843,7 @@ export function statusEntity(
         [
           summary,
           htmlToText(content),
+          ...(readPoll(object)?.options ?? []).map(({ title }) => title),
           ...media.map(({ description }) => description ?? ""),
         ]
           .join("\n\n")
@@ -877,6 +861,7 @@ export function statusEntity(
       spoiler_text: "",
       media_attachments: [],
       tags: [],
+      poll: null,
       // The quote belongs to the relayed post (`reblog`), not the group's
       // content-less wrapper — Mastodon's reblog shell carries `quote: null`.
       quote: null,
@@ -924,6 +909,7 @@ export function statusEditEntity(
   opts: Parameters<typeof statusEntity>[1],
 ): Record<string, unknown> {
   const status = statusEntity(entry, opts);
+  const poll = readPoll(entry.activity.object);
   return {
     content: status.content,
     spoiler_text: status.spoiler_text,
@@ -936,6 +922,9 @@ export function statusEditEntity(
     account: status.account,
     media_attachments: status.media_attachments,
     emojis: status.emojis,
+    ...(poll
+      ? { poll: { options: poll.options.map(({ title }) => ({ title })) } }
+      : {}),
   };
 }
 

@@ -77,6 +77,7 @@ import {
   handleUpdatePolicy,
 } from "./notification-policy.js";
 import { handleAuthorize, handleRevoke, handleToken } from "./oauth-flow.js";
+import { handleGetPoll, handleVote } from "./polls.js";
 import {
   handleCreatePush,
   handleDeletePush,
@@ -253,6 +254,8 @@ const DYNAMIC_ROUTES: readonly [string, RegExp, DynamicRouteHandler][] = [
       (ctx, id) => handle(ctx, id, active),
     ]),
   ),
+  ["GET", /^\/api\/v1\/polls\/([^/]+)$/, handleGetPoll],
+  ["POST", /^\/api\/v1\/polls\/([^/]+)\/votes$/, handleVote],
   // Only digits, because `requests` and `policy` are other calls in Mastodon.
   ["GET", /^\/api\/v1\/notifications\/(\d+)$/, handleGetNotification],
   [

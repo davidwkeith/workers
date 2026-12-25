@@ -171,6 +171,19 @@ describe("POST /api/v1/statuses with scheduled_at", () => {
     });
   });
 
+  it("keeps a poll, and refuses a wrong one now", async () => {
+    const poll = { options: ["a", "b"], expires_in: 300, multiple: true };
+    const { body } = await schedule({ poll });
+    expect(body.params).toMatchObject({
+      poll: { ...poll, hide_totals: false },
+    });
+    expect(site.posts.get("1")?.input.poll).toMatchObject({ expiresIn: 300 });
+    expect(await schedule({ poll: { ...poll, options: ["a"] } })).toMatchObject(
+      { status: 422 },
+    );
+    expect(site.posts.size).toBe(1);
+  });
+
   it.each([
     ["2030-01-02T03:04:05.000Z", AT],
     ["2030-01-02T04:04:05+01:00", AT],

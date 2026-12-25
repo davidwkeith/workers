@@ -416,6 +416,54 @@ describe("live updates", () => {
     expect(await app.nextIs("delete")).toEqual({ id: sent.id });
   });
 
+  it("sends the results of a poll", async () => {
+    const { site, token, app } = await start();
+    const post = (path: string, form: Record<string, string>) =>
+      site.api("POST", `/api/v1/${path}`, token, form);
+    const question = (votes: number): Json => ({
+      ...note("Tea?", { id: "https://remote.example/notes/poll" }),
+      type: "Question",
+      oneOf: ["Yes", "No"].map((name) => ({
+        type: "Note",
+        name,
+        replies: { type: "Collection", totalItems: votes },
+      })),
+    });
+    const votes = (status: Json) => (status.poll as Json).votes_count;
+    await site.receive({ type: "Create", object: question(1) });
+    const { id } = await app.nextIs("update");
+    // The owner votes, perhaps in another app.
+    await post(`polls/${id}/votes`, { "choices[]": "0" });
+    const voted = await app.nextIs("status.update");
+    expect(voted).toEqual((await site.list(HOME, token))[0]);
+    expect(votes(voted)).toBe(3);
+    await site.receive({ type: "Update", object: question(4) });
+    const later = await app.nextIs("status.update");
+    expect([later.id, votes(later), later.edited_at]).toEqual([id, 8, null]);
+
+    await post("statuses", {
+      status: "Soup?",
+      "poll[options][0]": "Yes",
+      "poll[options][1]": "No",
+      "poll[expires_in]": "300",
+    });
+    const mine = await app.nextIs("update");
+    await site.receive({
+      type: "Create",
+      object: {
+        id: "https://remote.example/votes/1",
+        type: "Note",
+        name: "Yes",
+        inReplyTo: mine.uri,
+      },
+    });
+    await evictDurableObject(site.stub);
+    await site.sql(`UPDATE poll_update SET next_at = 1`);
+    await runDurableObjectAlarm(site.stub);
+    const counted = await app.nextIs("status.update");
+    expect([counted.id, votes(counted)]).toEqual([mine.id, 1]);
+  });
+
   it("sends a direct message, and the answer of the owner", async () => {
     const { site, token, app } = await start(undefined, undefined, {
       editableProfile: true,

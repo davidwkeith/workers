@@ -83,10 +83,6 @@
     "oembed": {
       "GET /api/oembed": "left out: no app that we examined uses it"
     },
-    "polls": {
-      "GET /api/v1/polls/{id}": "planned",
-      "POST /api/v1/polls/{id}/votes": "planned"
-    },
     "preferences": {
       "GET /api/v1/preferences": "stub"
     },

@@ -47,6 +47,7 @@ export function scheduledStatusEntity(
   { id, scheduledAt, input }: BackendScheduledStatus,
 ): Record<string, unknown> {
   const pictures = inputPictures(config, input);
+  const { poll } = input;
   return {
     id,
     scheduled_at: new Date(scheduledAt).toISOString(),
@@ -61,7 +62,14 @@ export function scheduledStatusEntity(
       // the app would show another post, or none.
       in_reply_to_id: input.inReplyToId ?? null,
       language: null,
-      poll: null,
+      poll: poll
+        ? {
+            options: poll.options,
+            expires_in: poll.expiresIn,
+            multiple: poll.multiple,
+            hide_totals: poll.hideTotals,
+          }
+        : null,
       scheduled_at: null,
       idempotency: null,
       // Both only have to be there, for old apps.
