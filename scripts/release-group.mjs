@@ -50,6 +50,7 @@ export const GROUPS = {
     "webfinger",
     "webmention",
   ].map((name) => `@dwk/${name}`),
+  2: ["ldn", "remotestorage", "vc", "websub"].map((name) => `@dwk/${name}`),
 };
 
 /** Every workspace package, private ones included, with its @dwk dependencies. */
