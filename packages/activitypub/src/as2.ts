@@ -205,7 +205,11 @@ export interface ActorProfile {
   readonly url?: string;
   /** Whether follows require manual approval. Defaults to `false` (auto-accept). */
   readonly manuallyApprovesFollowers?: boolean;
-  /** Whether the actor opts into discovery/search (Mastodon `toot:discoverable`). */
+  /**
+   * Whether the actor opts into discovery/search (Mastodon `toot:discoverable`).
+   * Defaults to `true`. With `false`, nobody can put the actor in a collection of
+   * accounts either.
+   */
   readonly discoverable?: boolean;
   /**
    * Whether the "featured" tab is shown on the profile (Mastodon 4.6

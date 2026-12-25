@@ -411,6 +411,13 @@
           "methods": ["POST"],
           "handler": "createMastodonApi",
           "specificationURL": "https://docs.joinmastodon.org/spec/oauth/"
+        },
+        {
+          "path": "/oauth/userinfo",
+          "match": "exact",
+          "methods": ["GET", "POST"],
+          "handler": "createMastodonApi",
+          "specificationURL": "https://docs.joinmastodon.org/methods/oauth/#userinfo"
         }
       ]
     },
