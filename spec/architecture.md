@@ -23,6 +23,7 @@ bundle stays inside the platform limits (see
 | `@dwk/activitypub` | endpoint + DO | ActivityPub actor: inbox/outbox federation, HTTP signature verification, alarm-driven delivery retries; per-actor **Durable Object**. |
 | `@dwk/remotestorage` | endpoint + DO | remoteStorage protocol server; per-account **Durable Object** over R2 blob bodies. |
 | `@dwk/solid-pod` | endpoint + DO | Edge Solid Pod: LDP verbs, content negotiation, N3 Patch, WAC, notifications, WebDAV mount. Exports the per-pod **Durable Object** class. |
+| `@dwk/atproto-oauth` | endpoint | Sign-in for visitors with an Atmosphere (Bluesky) handle: AT Protocol OAuth client; sessions in D1. |
 | `@dwk/atproto-pds` | endpoint + DO | AT Protocol PDS: MST/DAG-CBOR/CAR repository, did:web identity, firehose; per-account **Durable Object**. Strategic outlier — shares neither `@dwk/store` nor `@dwk/rdf`. |
 | `@dwk/webdav` | endpoint | WebDAV (RFC 4918) Class 2 façade over an injected `WebdavBackend` seam; scoped app-password auth; lock + credential DO-SQLite stores. |
 | `@dwk/wac` | lib | Web Access Control evaluation (effective-ACL walk, Append vs Write). Used by `solid-pod`. |

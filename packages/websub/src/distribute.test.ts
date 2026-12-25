@@ -228,6 +228,24 @@ describe("deliverToSubscriber", () => {
     expect(headers.has("x-hub-signature")).toBe(false);
   });
 
+  it("does not follow a redirect of the callback", async () => {
+    const fetchImpl = vi.fn(
+      async () =>
+        new Response(null, {
+          status: 307,
+          headers: { location: "https://other.example/" },
+        }),
+    );
+    const result = await deliverToSubscriber(
+      sub(),
+      content,
+      "https://hub.example",
+      { fetch: fetchImpl },
+    );
+    expect(result.delivered).toBe(false);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
   it("signs the body when the subscription has a secret", async () => {
     let seen: { init?: RequestInit } = {};
     const fetchImpl: FetchLike = vi.fn(async (_input, init) => {

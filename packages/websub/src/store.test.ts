@@ -32,6 +32,67 @@ describe("createD1SubscriptionStore", () => {
     });
   });
 
+  it("limits the subscriptions of a topic, and those of one origin", async () => {
+    const store = createD1SubscriptionStore(db, {
+      table: "ws_limits",
+      maxPerTopic: 3,
+      maxPerOrigin: 2,
+    });
+    const topic = "https://example.com/feed";
+    const add = (callback: string, now = 1000) =>
+      store.upsert({ callback, topic, leaseSeconds: 60, now });
+    expect(await add("https://a.example/1")).toBe(true);
+    expect(await add("https://a.example/2")).toBe(true);
+    expect(await add("https://a.example/3")).toBe(false);
+    expect(await add("https://a.example/2")).toBe(true);
+    expect(await add("https://a.example.org/1")).toBe(true);
+    expect(await add("https://b.example/1")).toBe(false);
+    expect(await store.listActive(topic, 1000)).toHaveLength(3);
+    // The others are expired by then.
+    expect(await add("https://a.example/3", 100_000)).toBe(true);
+  });
+
+  it("counts each spelling of an origin as the same one", async () => {
+    // A table from before the `origin` column.
+    await db
+      .prepare(
+        `CREATE TABLE ws_origins (callback TEXT NOT NULL, topic TEXT NOT NULL,
+           secret TEXT, lease_seconds INTEGER NOT NULL,
+           expires_at INTEGER NOT NULL, created_at INTEGER NOT NULL,
+           PRIMARY KEY (callback, topic))`,
+      )
+      .run();
+    const store = createD1SubscriptionStore(db, {
+      table: "ws_origins",
+      maxPerOrigin: 1,
+    });
+    const topic = "https://example.com/feed";
+    const add = (callback: string) =>
+      store.upsert({ callback, topic, leaseSeconds: 60, now: 1000 });
+    expect(await add("https://A.example/1")).toBe(true);
+    for (const other of [
+      "https://A.example/2",
+      "https://a.example/3",
+      "https://a.example:443/4",
+      "https://u@a.example/5",
+    ]) {
+      expect(await add(other), other).toBe(false);
+    }
+    expect(await add("https://A.example/1")).toBe(true);
+    // The callback stays as the subscriber sent it.
+    expect((await store.listActive(topic, 1000))[0]?.callback).toBe(
+      "https://A.example/1",
+    );
+  });
+
+  it("remembers the digest of a topic", async () => {
+    const store = createD1SubscriptionStore(db, { table: "ws_digest" });
+    expect(await store.getDigest!("https://example.com/feed")).toBeNull();
+    await store.setDigest!("https://example.com/feed", "a");
+    await store.setDigest!("https://example.com/feed", "b");
+    expect(await store.getDigest!("https://example.com/feed")).toBe("b");
+  });
+
   it("renews (upserts) in place on the (callback, topic) key", async () => {
     const store = createD1SubscriptionStore(db, { table: "ws_renew" });
     const base = {

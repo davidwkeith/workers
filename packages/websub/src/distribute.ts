@@ -344,6 +344,9 @@ export async function deliverToSubscriber(
         body: content.body as BodyInit,
       },
       {
+        // The callback confirmed the subscription, another address did not. So
+        // a redirect is a failed delivery (WebSub § 7 asks for a `2xx`).
+        maxRedirects: 0,
         logger,
         metrics,
         logEvent: WebSubLogEvent.SsrfBlocked,

@@ -51,8 +51,9 @@ jobs:
         with:
           # Node 24 so the @dwk/server SQLite shims (built-in `node:sqlite`) run
           # flag-free; matches ci.yml.
+          # No `cache:`: a release installs from the registry, not from what another
+          # workflow stored.
           node-version: 24
-          cache: pnpm
           registry-url: "https://registry.npmjs.org"
 
       # Trusted Publishing (OIDC) needs npm >= 11.5.1; don't rely on whatever
@@ -116,9 +117,11 @@ jobs:
         # re-derive a `name@version` tag for every publishable (non-private) package
         # from the committed package.json and push. Idempotent: existing tags are
         # skipped, so only the just-released versions get new tags.
+        # A new package is at 0.0.0 until its first release, and that version never
+        # goes to npm, so it gets no tag.
         run: |
           for pkg in packages/*/package.json; do
-            tag=$(node -e 'const p=require("./"+process.argv[1]); if(!p.private) console.log(p.name+"@"+p.version)' "$pkg")
+            tag=$(node -e 'const p=require("./"+process.argv[1]); if(!p.private && p.version!=="0.0.0") console.log(p.name+"@"+p.version)' "$pkg")
             [ -n "$tag" ] && git tag "$tag" 2>/dev/null || true
           done
           git push origin --tags

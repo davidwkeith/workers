@@ -10,6 +10,7 @@ import {
   createRemoteInteraction,
   resolveConfig,
 } from "@dwk/activitypub";
+import { createAtprotoOauth } from "@dwk/atproto-oauth";
 import { createAtprotoPds } from "@dwk/atproto-pds";
 import { createHostMeta } from "@dwk/host-meta";
 import { createIndieAuth } from "@dwk/indieauth";
@@ -34,6 +35,10 @@ import {
   isInteractionLogin,
   LOGIN_PATH,
 } from "./approval.js";
+import {
+  ATPROTO_SIGN_IN_PATH,
+  createAtprotoSignInPage,
+} from "./atproto-sign-in.js";
 import type { ConformanceEnv } from "./config.js";
 import { configsFor, REMOTE_INTERACTION_PATH, USERNAME } from "./config.js";
 import { createTestEvent, TEST_EVENT_PATH } from "./event.js";
@@ -230,6 +235,20 @@ export function buildMounts(env: ConformanceEnv): readonly Mount[] {
         u.pathname === "/.well-known/atproto-did" ||
         u.pathname === "/.well-known/did.json",
       handler: createAtprotoPds(c.atproto),
+    },
+    {
+      name: "@dwk/atproto-oauth",
+      matches: (u) =>
+        u.pathname === "/oauth-client-metadata.json" ||
+        u.pathname.startsWith("/atproto/"),
+      handler: createAtprotoOauth(c.atprotoOauth),
+    },
+    {
+      // The form for a manual run with a real account
+      // (conformance/atproto-oauth-qa.md).
+      name: "atproto sign-in test page",
+      matches: (u) => u.pathname === ATPROTO_SIGN_IN_PATH,
+      handler: createAtprotoSignInPage(env),
     },
     {
       name: "home",

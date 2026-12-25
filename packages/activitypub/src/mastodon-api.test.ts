@@ -71,6 +71,24 @@ beforeAll(async () => {
   privateKeyPem = `-----BEGIN PRIVATE KEY-----\n${b64}\n-----END PRIVATE KEY-----`;
 });
 
+/** Have the owner follow this account: the home timeline has its posts. */
+async function follow(
+  config: ResolvedConfig,
+  actor = "https://remote.example/users/bob",
+): Promise<void> {
+  await runInDurableObject(
+    testEnv.ACTOR.get(testEnv.ACTOR.idFromName(config.iris.id)),
+    (_instance, state) => {
+      state.storage.sql.exec(
+        `INSERT OR IGNORE INTO following (actor, state, added_at)
+           VALUES (?, 'accepted', ?)`,
+        actor,
+        Date.now(),
+      );
+    },
+  );
+}
+
 /** Deliver an activity straight into the actor's inbox via the DO's own `fetch`, bypassing HTTP signature verification (only the front door checks it). */
 async function seedActivity(
   config: ResolvedConfig,
@@ -99,11 +117,11 @@ async function seedActivity(
 
 let counter = 0;
 /** A Create/Note timeline-shaped activity (no `inReplyTo`). */
-function createNote(config: ResolvedConfig): Record<string, unknown> {
+function createNote(_config: ResolvedConfig): Record<string, unknown> {
   counter += 1;
   return {
     "@context": "https://www.w3.org/ns/activitystreams",
-    id: `${config.iris.id}/activities/note-${counter}`,
+    id: `https://remote.example/activities/note-${counter}`,
     type: "Create",
     actor: "https://remote.example/users/bob",
     object: {
@@ -119,7 +137,7 @@ function createMention(config: ResolvedConfig): Record<string, unknown> {
   counter += 1;
   return {
     "@context": "https://www.w3.org/ns/activitystreams",
-    id: `${config.iris.id}/activities/mention-${counter}`,
+    id: `https://remote.example/activities/mention-${counter}`,
     type: "Create",
     actor: "https://remote.example/users/carol",
     object: {
@@ -136,7 +154,7 @@ function likeActivity(config: ResolvedConfig): Record<string, unknown> {
   counter += 1;
   return {
     "@context": "https://www.w3.org/ns/activitystreams",
-    id: `${config.iris.id}/activities/like-${counter}`,
+    id: `https://remote.example/activities/like-${counter}`,
     type: "Like",
     actor: "https://remote.example/users/dana",
     object: `${config.iris.id}/outbox/${counter}`,
@@ -360,6 +378,7 @@ describe("buildMastodonBackend", () => {
 
   it("timeline() lists Create/Note rows newest-first as snowflake-id BackendEntry rows", async () => {
     const config = freshConfig();
+    await follow(config);
     const first = createNote(config);
     const second = createNote(config);
     await seedActivity(config, first);
@@ -475,7 +494,7 @@ describe("buildMastodonBackend", () => {
     const config = freshConfig();
     const timestamp = Date.now();
     const inboxActivity = {
-      id: `${config.iris.id}/activities/same-millisecond-inbox`,
+      id: `https://remote.example/activities/same-millisecond-inbox`,
       type: "Create",
       actor: "https://remote.example/users/bob",
       object: {
@@ -711,6 +730,7 @@ describe("buildMastodonBackend", () => {
       const backend = buildMastodonBackend({ config, actor: testEnv.ACTOR });
       serve({ [BOB]: { ...bobDocs[BOB], published: undefined } });
       const before = Date.now();
+      await follow(config);
       await seedActivity(config, createNote(config));
       // Before its document is read: from the post that it sent.
       const first = (await backend.actorProfile?.(BOB))?.firstSeenAt;
@@ -1074,6 +1094,7 @@ describe("buildMastodonBackend", () => {
 
   it("timeline() excludes mentions/favourites/reblogs (notification-shaped rows)", async () => {
     const config = freshConfig();
+    await follow(config);
     await seedActivity(config, createNote(config));
     await seedActivity(config, createMention(config));
     await seedActivity(config, likeActivity(config));
@@ -1085,27 +1106,28 @@ describe("buildMastodonBackend", () => {
 
   it("derives reply, favourite, and reblog counts from stored inbox activity", async () => {
     const config = freshConfig();
+    await follow(config);
     const post = createNote(config);
     const target = (post["object"] as { id: string }).id;
     await seedActivity(config, post);
     await seedActivity(config, {
-      id: `${config.iris.id}/activities/like-count`,
+      id: `https://remote.example/activities/like-count`,
       type: "Like",
       actor: "https://remote.example/users/like",
       object: target,
     });
     await seedActivity(config, {
-      id: `${config.iris.id}/activities/reblog-count`,
+      id: `https://remote.example/activities/reblog-count`,
       type: "Announce",
       actor: "https://remote.example/users/reblog",
       object: target,
     });
     await seedActivity(config, {
-      id: `${config.iris.id}/activities/reply-count`,
+      id: `https://remote.example/activities/reply-count`,
       type: "Create",
       actor: "https://remote.example/users/reply",
       object: {
-        id: `${config.iris.id}/objects/reply-count`,
+        id: `https://remote.example/objects/reply-count`,
         type: "Note",
         inReplyTo: target,
       },
@@ -1122,6 +1144,7 @@ describe("buildMastodonBackend", () => {
   });
 
   describe("quote posts", () => {
+    const QUOTER = "https://remote.example/users/quoter";
     const entryFor = async (
       config: ResolvedConfig,
       activity: Record<string, unknown>,
@@ -1136,7 +1159,7 @@ describe("buildMastodonBackend", () => {
       return {
         id: `https://remote.example/activities/quote-${counter}`,
         type: "Create",
-        actor: "https://remote.example/users/quoter",
+        actor: QUOTER,
         object: {
           id: `https://remote.example/objects/quote-${counter}`,
           type: "Note",
@@ -1150,6 +1173,7 @@ describe("buildMastodonBackend", () => {
       "hydrates a held post quoted via %s",
       async (field) => {
         const config = freshConfig();
+        await follow(config, QUOTER);
         const original = createNote(config);
         const quotedIri = (original["object"] as { id: string }).id;
         await seedActivity(config, original);
@@ -1201,10 +1225,16 @@ describe("buildMastodonBackend", () => {
 
       it("ignores a Create from another origin claiming the post's id", async () => {
         const config = freshConfig();
-        await seedActivity(
-          config,
-          embedding("Create", "https://evil.example/users/eve", "forged words"),
-        );
+        await expect(
+          seedActivity(
+            config,
+            embedding(
+              "Create",
+              "https://evil.example/users/eve",
+              "forged words",
+            ),
+          ),
+        ).rejects.toThrow("403");
         const post = quoting(ALICE_NOTE);
         await seedActivity(config, post);
         expect((await entryFor(config, post))?.quote).toBeUndefined();
@@ -1212,6 +1242,7 @@ describe("buildMastodonBackend", () => {
 
       it("attributes the quote to the author, not an earlier booster", async () => {
         const config = freshConfig();
+        await follow(config, QUOTER);
         await seedActivity(
           config,
           embedding("Announce", "https://booster.example/users/bo", "copy"),
@@ -1227,6 +1258,7 @@ describe("buildMastodonBackend", () => {
 
       it("shows the latest Update of the quoted post", async () => {
         const config = freshConfig();
+        await follow(config, QUOTER);
         await seedActivity(config, aliceCreate("before the edit"));
         await seedActivity(config, aliceCreate("after the edit", "Update"));
         const post = quoting(ALICE_NOTE);
@@ -1239,6 +1271,7 @@ describe("buildMastodonBackend", () => {
 
     it("leaves a quote of an unheld post absent", async () => {
       const config = freshConfig();
+      await follow(config, QUOTER);
       const post = quoting("https://elsewhere.example/notes/unheld");
       await seedActivity(config, post);
 
@@ -1276,6 +1309,7 @@ describe("buildMastodonBackend", () => {
 
     it("counts an EmojiReact as a favourite and notifies it", async () => {
       const config = freshConfig();
+      await follow(config);
       const post = createNote(config);
       const target = (post["object"] as { id: string }).id;
       await seedActivity(config, post);
@@ -1300,6 +1334,7 @@ describe("buildMastodonBackend", () => {
       "removes the reaction on Undo of %s",
       async (_label, type, embedded) => {
         const config = freshConfig();
+        await follow(config);
         const post = createNote(config);
         const target = (post["object"] as { id: string }).id;
         await seedActivity(config, post);
@@ -1320,6 +1355,7 @@ describe("buildMastodonBackend", () => {
 
     it("removes a reaction stored with an embedded actor object", async () => {
       const config = freshConfig();
+      await follow(config);
       const post = createNote(config);
       const target = (post["object"] as { id: string }).id;
       await seedActivity(config, post);
@@ -1342,6 +1378,7 @@ describe("buildMastodonBackend", () => {
 
     it("ignores an Undo of someone else's reaction", async () => {
       const config = freshConfig();
+      await follow(config);
       const post = createNote(config);
       const target = (post["object"] as { id: string }).id;
       await seedActivity(config, post);
@@ -1493,6 +1530,7 @@ describe("buildMastodonBackend", () => {
 
     it("counts one tag that is not in a list, and no tag for someone else", async () => {
       const config = freshConfig();
+      await follow(config, "accepted");
       const single = taggedNote(config, mentionTag(config.iris.id));
       await seedActivity(config, single);
       for (const tag of [
@@ -1507,7 +1545,7 @@ describe("buildMastodonBackend", () => {
       expect(idsOf(await backend.notifications({ limit: 10 }))).toEqual([
         single["id"],
       ]);
-      expect((await backend.timeline({ limit: 10 })).entries).toHaveLength(4);
+      expect((await backend.timeline({ limit: 10 })).entries).toHaveLength(5);
     });
 
     it("gives no second notification for an edit", async () => {
@@ -1612,6 +1650,7 @@ describe("buildMastodonBackend", () => {
 
   it("timeline() maxId cursor translates to max_received_at/tie_seq and excludes newer rows", async () => {
     const config = freshConfig();
+    await follow(config);
     const first = createNote(config);
     const second = createNote(config);
     const third = createNote(config);
@@ -1637,6 +1676,7 @@ describe("buildMastodonBackend", () => {
 
   it("timeline() minId cursor still returns entries newest-first (DO returns oldest-first for min_id-style queries; the adapter must normalize)", async () => {
     const config = freshConfig();
+    await follow(config);
     const first = createNote(config);
     const second = createNote(config);
     const third = createNote(config);
@@ -1700,6 +1740,7 @@ describe("buildMastodonBackend", () => {
 
   it("timeline() with an undecodable minId does NOT reverse the page (min_received_at never reached the DO request, so the DO's own default newest-first order must pass through unchanged)", async () => {
     const config = freshConfig();
+    await follow(config);
     const first = createNote(config);
     const second = createNote(config);
     await seedActivity(config, first);
@@ -1722,6 +1763,7 @@ describe("buildMastodonBackend", () => {
 
   it("entry() decodes a snowflake id and fetches the exact row by received_at + seq_low", async () => {
     const config = freshConfig();
+    await follow(config);
     await seedActivity(config, createNote(config));
     const target = createNote(config);
     await seedActivity(config, target);

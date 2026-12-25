@@ -32,6 +32,15 @@ describe("didWebToUrl", () => {
     expect(() => didWebToUrl("did:key:z6Mk")).toThrow(/not a did:web/);
   });
 
+  it("rejects an identifier with a URL delimiter in its host or path", () => {
+    for (const part of ["%2F", "%3F", "%23", "%40", "%5C", "%20", "/", "@"]) {
+      expect(() => didWebToUrl(`did:web:a.example${part}b.example`)).toThrow();
+    }
+    for (const part of ["%2F", "%3F", "%23", "%5C", "/", "?"]) {
+      expect(() => didWebToUrl(`did:web:a.example:users${part}bob`)).toThrow();
+    }
+  });
+
   it("rejects path-traversal segments", () => {
     expect(() => didWebToUrl("did:web:example.com:..:secret")).toThrow(
       /invalid path segment/,
@@ -113,6 +122,7 @@ describe("findVerificationMethod / createDidWebResolver", () => {
         publicKeyMultibase: "z6Mk",
       },
     ],
+    assertionMethod: ["did:web:example.com#key-0"],
   };
 
   it("finds a method by id", () => {
@@ -144,6 +154,28 @@ describe("findVerificationMethod / createDidWebResolver", () => {
     const vm = await resolve("did:web:example.com#key-0");
     expect(vm?.publicKeyMultibase).toBe("z6Mk");
     expect(await resolve("did:key:z6Mk#k")).toBeUndefined();
+  });
+
+  it("resolves only a method that the DID's own document lets sign credentials", async () => {
+    const id = "did:web:example.com#key-0";
+    const resolveIn = (document: JsonObject) =>
+      createDidWebResolver({
+        fetch: async () => new Response(JSON.stringify(document)),
+      })(id);
+    expect(await resolveIn({ ...didDoc, assertionMethod: ["#key-0"] })).toEqual(
+      expect.objectContaining({ id }),
+    );
+    expect(
+      await resolveIn({ ...didDoc, assertionMethod: [{ id }] }),
+    ).toBeDefined();
+    const { assertionMethod, ...none } = didDoc;
+    for (const document of [
+      { ...didDoc, id: "did:web:other.example" },
+      { ...none, authentication: assertionMethod! },
+      { ...didDoc, assertionMethod: ["#key-1", null, 1] },
+    ]) {
+      expect(await resolveIn(document)).toBeUndefined();
+    }
   });
 
   it("returns undefined on fetch failure", async () => {
@@ -197,6 +229,7 @@ describe("createDidWebResolver fetchAllowedHosts (local-dev opt-in, issue #257)"
         publicKeyMultibase: "z6Mk",
       },
     ],
+    assertionMethod: ["#key-0"],
   };
 
   it("resolves a loopback did:web when its host is allowlisted", async () => {

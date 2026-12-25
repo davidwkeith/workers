@@ -92,6 +92,16 @@ export class RemoteStorageObject extends DurableObject<RemoteStorageEnv> {
     return this.#store;
   }
 
+  /** Whether this account has the tables of `@dwk/store`. */
+  #hasStore(): boolean {
+    return (
+      this.#store !== null ||
+      this.ctx.storage.sql
+        .exec("SELECT 1 FROM sqlite_master WHERE name = 'resources'")
+        .toArray().length > 0
+    );
+  }
+
   /**
    * Rename the keys of an earlier version, which stored a path as it came. Runs
    * once for each account, before it serves a request. When two keys were
@@ -142,6 +152,16 @@ export class RemoteStorageObject extends DurableObject<RemoteStorageEnv> {
         return {};
       }
     })();
+
+    // Anyone can read `/public/` of any account name, so a read makes no tables
+    // for an account that never stored something.
+    if (
+      (request.method === "GET" || request.method === "HEAD") &&
+      !isFolderPath(new URL(request.url).pathname) &&
+      !this.#hasStore()
+    ) {
+      return text(404, "Not Found");
+    }
 
     const store = this.#getStore(config);
     // Every request waits for the same run. A run that failed starts again with

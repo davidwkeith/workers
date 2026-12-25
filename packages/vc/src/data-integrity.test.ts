@@ -198,6 +198,31 @@ describe("eddsa-jcs-2022", () => {
     });
     expect(result.verified).toBe(false);
     expect(result.errors[0]).toMatch(/is not the credential issuer/);
+
+    // The document of the method cannot vouch for itself.
+    const claimed = await verifyProof(secured, {
+      resolveVerificationMethod: () => ({
+        ...multikeyVm,
+        controller: "did:web:victim.example",
+      }),
+    });
+    expect(claimed.verified).toBe(false);
+  });
+
+  it("rejects a method that the issuer's document gives to another controller", async () => {
+    const { privateJwk, multikeyVm } = await ed25519Material();
+    const secured = await addProof(
+      sampleDoc(),
+      await importSigner(privateJwk),
+      { verificationMethod: VM_ID },
+    );
+    const result = await verifyProof(secured, {
+      resolveVerificationMethod: () => ({
+        ...multikeyVm,
+        controller: "did:web:other.example",
+      }),
+    });
+    expect(result.errors[0]).toMatch(/is not the credential issuer/);
   });
 
   it("accepts a verification method whose explicit controller is the issuer", async () => {
@@ -260,6 +285,29 @@ describe("ecdsa-jcs-2019", () => {
       expect(result.verified).toBe(true);
     });
   }
+
+  it("limits the proofs, and the length of a signature", async () => {
+    const { privateJwk, multikeyVm } = await ed25519Material();
+    const secured = await addProof(
+      sampleDoc(),
+      await importSigner(privateJwk),
+      { verificationMethod: VM_ID },
+    );
+    let resolved = 0;
+    const verify = (proof: JsonObject["proof"]) =>
+      verifyProof({ ...secured, proof } as JsonObject, {
+        resolveVerificationMethod: () => {
+          resolved += 1;
+          return multikeyVm;
+        },
+      });
+    const proof = secured.proof as JsonObject;
+    const many = await verify(Array.from({ length: 11 }, () => proof));
+    expect(many.errors).toEqual(["document has more than 10 proofs"]);
+    const long = await verify({ ...proof, proofValue: `z${"2".repeat(2000)}` });
+    expect(long.errors[0]).toMatch(/too long/);
+    expect(resolved).toBe(0);
+  });
 
   it("rejects an Ed25519 Multikey for an EC proof", async () => {
     const { privateJwk } = await ecMaterial("P-256");

@@ -266,8 +266,15 @@ the clients:
   actor's own outbox objects (the actor and outbox default from
   `publishUrl` = `<actor>/publish`; `actorUrl`/`outboxUrl` override them,
   and configuration fails when neither names the actor). Undelete does not
-  republish them, and a delete that races a create's background syndication
-  finds no copy recorded yet, so that copy is not retracted.
+  republish them. An entry gets a copy only when its `post-status` is
+  `published` (or absent) and its `visibility` is `public` (or absent) or
+  `unlisted`; an unlisted entry gives an unlisted copy. Any other value gets no
+  copy, with the log event `micropub.syndicate.rejected`, and there is no copy
+  later when the entry opens. An update after which the entry is not open
+  retracts the copies like a delete and takes them out of `syndication`; one that
+  failed stays there, and the next update tries again. A copy that was still on
+  its way during a delete or such an update is retracted when it is recorded. An
+  update from `public` to `unlisted` keeps the copy as it is.
 - **`@dwk/mcp`**: a v3 tool contribution `activitypub_publish` (write-scoped,
   distinct from the read-only `activitypub_list_inbox`) taking `PostInput`,
   plus `audience` listing folded into existing reads. Agent-operable posting

@@ -67,9 +67,18 @@ export function base58btcEncode(bytes: Uint8Array): string {
   return out;
 }
 
+/**
+ * The longest base58 value to decode: more than any key or signature here has.
+ * The time to decode one grows with the square of its length.
+ */
+const MAX_BASE58_LENGTH = 1024;
+
 /** Decode a base58-btc string (no multibase prefix) to raw bytes. */
 export function base58btcDecode(input: string): Uint8Array {
   if (input.length === 0) return new Uint8Array(0);
+  if (input.length > MAX_BASE58_LENGTH) {
+    throw new Error("@dwk/vc: base58 value is too long");
+  }
 
   let zeros = 0;
   while (zeros < input.length && input[zeros] === "1") zeros++;

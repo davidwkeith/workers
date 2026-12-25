@@ -236,8 +236,8 @@ or token format. Rationale:
   `client_secret` out) around `@dwk/oauth`'s metadata validation and
   credential minting. Registration is unauthenticated and rate-limit-free in
   Mastodon; records are inert until the owner approves an authorization, so
-  the only cost of an unwanted registration is a D1 row (bounded by a
-  periodic sweep of never-authorized apps).
+  the only cost of an unwanted registration is a D1 row (bounded by a limit for
+  the body, a limit for the number of rows, and a sweep of never-authorized apps).
   `GET /api/v1/apps/verify_credentials` validates a client-credentials token
   (see below).
 - **`GET /oauth/authorize`** — validates `client_id`, exact-match

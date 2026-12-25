@@ -115,8 +115,9 @@ export class PropertyStore {
     if (prefix === null || !deep) return;
     const descendants = this.#sql
       .exec<{ path: string }>(
-        "SELECT DISTINCT path FROM webdav_dead_props WHERE path LIKE ? ESCAPE '\\' AND path != ?",
-        `${likeEscape(prefix)}%`,
+        `SELECT DISTINCT path FROM webdav_dead_props
+         WHERE path >= ? AND path < ? AND path != ?`,
+        ...prefixRange(prefix),
         from,
       )
       .toArray();
@@ -134,14 +135,18 @@ export class PropertyStore {
     const prefix = subtreePrefix(path);
     if (prefix !== null) {
       this.#sql.exec(
-        "DELETE FROM webdav_dead_props WHERE path LIKE ? ESCAPE '\\'",
-        `${likeEscape(prefix)}%`,
+        "DELETE FROM webdav_dead_props WHERE path >= ? AND path < ?",
+        ...prefixRange(prefix),
       );
     }
   }
 }
 
-/** Escape SQL LIKE metacharacters in a literal prefix (`%`, `_`, `\`). */
-function likeEscape(literal: string): string {
-  return literal.replace(/[\\%_]/g, (c) => `\\${c}`);
+/**
+ * The first path that starts with `prefix`, and the bound after the last one.
+ * Not `LIKE`, which ignores the case of ASCII letters and has a limit of 50
+ * bytes in a Durable Object.
+ */
+function prefixRange(prefix: string): [string, string] {
+  return [prefix, `${prefix}\u{10ffff}`];
 }

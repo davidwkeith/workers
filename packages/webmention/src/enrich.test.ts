@@ -124,6 +124,35 @@ describe("extractEnrichment", () => {
     );
   });
 
+  it("limits what it takes of the author", async () => {
+    const page = (name: string, url: string, photo: string) =>
+      `<div class="h-entry"><a class="u-in-reply-to" href="${target}">re</a>
+        <div class="p-author h-card"><a class="p-name u-url" href="${url}">${name}</a>
+        <img class="u-photo" src="${photo}"></div></div>`;
+    const long = `/${"a".repeat(3000)}`;
+    expect(
+      (
+        await extractEnrichment(
+          page("😀".repeat(300), long, "/p"),
+          base,
+          target,
+        )
+      ).author,
+    ).toEqual({
+      name: "😀".repeat(200),
+      photo: "https://source.example/p",
+    });
+    expect(
+      (
+        await extractEnrichment(
+          page("", "javascript:alert(1)", "data:image/png;base64,AA"),
+          base,
+          target,
+        )
+      ).author,
+    ).toBeUndefined();
+  });
+
   it("truncates long content", async () => {
     const html =
       `<div class="h-entry"><a class="u-in-reply-to" href="${target}">re</a>` +

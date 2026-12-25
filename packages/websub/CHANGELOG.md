@@ -1,5 +1,16 @@
 # @dwk/websub
 
+## 1.0.0-beta.3
+
+### Patch Changes
+
+- 7a5e02a: Use the new versions of `@dwk/safe-fetch` and `@dwk/store`.
+- 410a42c: The hub sends less on behalf of strangers.
+
+  - A ping distributes the content of a topic only when it is not the same as last time.
+  - A delivery does not follow redirects.
+  - A topic can have 1000 subscriptions, and 100 with a callback on the same origin. Change this with `maxPerTopic` and `maxPerOrigin` of `createD1SubscriptionStore`.
+
 ## 1.0.0-beta.2
 
 ### Patch Changes

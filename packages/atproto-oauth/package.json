@@ -1,0 +1,56 @@
+{
+  "name": "@dwk/atproto-oauth",
+  "version": "0.0.0",
+  "description": "Sign in to a site with an Atmosphere (Bluesky) handle: an AT Protocol OAuth client with PAR, PKCE, and DPoP.",
+  "keywords": [
+    "atproto",
+    "bluesky",
+    "oauth2",
+    "dpop",
+    "pkce",
+    "sign-in",
+    "cloudflare-workers"
+  ],
+  "type": "module",
+  "license": "ISC",
+  "author": "David W. Keith <me@dwk.io>",
+  "homepage": "https://github.com/davidwkeith/workers/tree/main/packages/atproto-oauth#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/davidwkeith/workers.git",
+    "directory": "packages/atproto-oauth"
+  },
+  "bugs": {
+    "url": "https://github.com/davidwkeith/workers/issues"
+  },
+  "sideEffects": false,
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "src",
+    "!src/**/*.test.ts",
+    "!src/test-network.ts"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json",
+    "clean": "rm -rf dist"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "dependencies": {
+    "@dwk/log": "workspace:*",
+    "@dwk/safe-fetch": "workspace:*"
+  },
+  "devDependencies": {
+    "@dwk/dpop": "workspace:*"
+  }
+}

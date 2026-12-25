@@ -1,6 +1,6 @@
 {
   "name": "@dwk/conformance-target",
-  "version": "1.0.0-beta.17",
+  "version": "1.0.0-beta.18",
   "private": true,
   "description": "Conformance-target Worker: every @dwk endpoint package composed into one deployable Worker (conformance.dwk.io) that the hosted conformance suites run against. Never published.",
   "type": "module",
@@ -23,6 +23,7 @@
   },
   "dependencies": {
     "@dwk/activitypub": "workspace:*",
+    "@dwk/atproto-oauth": "workspace:*",
     "@dwk/atproto-pds": "workspace:*",
     "@dwk/host-meta": "workspace:*",
     "@dwk/indieauth": "workspace:*",

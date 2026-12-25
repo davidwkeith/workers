@@ -1,5 +1,12 @@
 # @dwk/remotestorage
 
+## 1.0.0-beta.6
+
+### Patch Changes
+
+- 4b44fbf: A read of a document makes no storage for an account that never stored something. A malformed account name gives `404`.
+- 7a5e02a: Use the new versions of `@dwk/safe-fetch` and `@dwk/store`.
+
 ## 1.0.0-beta.5
 
 ### Patch Changes

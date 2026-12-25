@@ -81,6 +81,21 @@ describe("validateWebmentionParams", () => {
     expect(result.ok).toBe(true);
   });
 
+  it("rejects a URL with more than 2048 characters", () => {
+    const long = `https://other.example/${"a".repeat(2048)}`;
+    const target = "https://example.com/article";
+    expect(validateWebmentionParams({ source: long, target, baseUrl })).toEqual(
+      { ok: false, error: "invalid_source" },
+    );
+    expect(
+      validateWebmentionParams({
+        source: "https://other.example/post",
+        target: `${target}?${"a".repeat(2048)}`,
+        baseUrl,
+      }),
+    ).toEqual({ ok: false, error: "invalid_target" });
+  });
+
   it("rejects every target when baseUrl is malformed", () => {
     const result = validateWebmentionParams({
       source: "https://other.example/post",

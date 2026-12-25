@@ -255,4 +255,50 @@ describe("parseHEntries", () => {
     expect(both?.content?.text).toBe("Short. Long.");
     expect(summary?.content).toEqual({ text: "Only this." });
   });
+
+  it("reads past self-closed SVG elements", async () => {
+    const html = `<div class="h-entry"><a class="u-url" href="/1"></a>
+      <div class="e-content">a<svg class="p-name"><path d="M0"/></svg>b</div>
+      <svg class="h-card"/><p class="p-name">T</p></div>`;
+    const [entry] = await parseHEntries(html, "https://x.example/");
+    expect(entry?.url).toBe("https://x.example/1");
+    expect(entry?.content?.text).toBe("ab");
+    expect(entry?.name).toBe("T");
+  });
+
+  it("limits the work for a page, whatever its markup", async () => {
+    const classes = Array.from({ length: 5000 }, (_, i) => `e-x${i} p-name`);
+    const entry = (inner: string) =>
+      `<div class="h-entry"><a class="u-url" href="/1"></a>${inner}</div>`;
+    const pages = [
+      entry(`<p class="${classes.join(" ")}">T${"a<i>".repeat(10_000)}</p>`),
+      entry(`<p class="p-name">T</p>${'<b class="p-x">'.repeat(50_000)}`),
+      entry(
+        `<p class="p-name">T</p>${'<b class="p-summary e-content">x'.repeat(50_000)}`,
+      ),
+      entry(`<p class="p-name">T</p>`) + "<div class=h-card>".repeat(50_000),
+    ];
+    for (const page of pages) {
+      const start = Date.now();
+      const entries = await parseHEntries(page, "https://x.example/");
+      expect(Date.now() - start).toBeLessThan(2000);
+      expect(JSON.stringify(entries).length).toBeLessThan(400_000);
+    }
+    const [first] = await parseHEntries(pages[3]!, "https://x.example/");
+    expect(first?.name).toBe("T");
+  });
+
+  it("limits each value of an entry", async () => {
+    const [entry] = await parseHEntries(
+      `<div class="h-entry"><a class="u-url" href="/${"a".repeat(9000)}"></a>
+        <p class="p-name">${"n".repeat(100_000)}</p>
+        ${'<i class="p-category">c</i>'.repeat(200)}
+        <div class="e-content"><b title="${"t".repeat(100_000)}">x</b><i>y</i></div></div>`,
+      "https://x.example/",
+    );
+    expect(entry?.url).toBeUndefined();
+    expect(entry?.name?.length).toBe(65_536);
+    expect(entry?.category?.length).toBe(100);
+    expect(entry?.content?.html).toBe("x<i>y</i>");
+  });
 });

@@ -155,9 +155,8 @@ export interface Store {
    * Callers layer their own hierarchy on top: a remoteStorage handler derives
    * folder listings and aggregate folder ETags from the returned descendants, and
    * an LDP container could enumerate its members the same way instead of
-   * maintaining `ldp:contains` triples. `%` and `_` in `prefix` are matched
-   * literally (escaped), so a key containing a SQL `LIKE` metacharacter cannot
-   * widen the scan.
+   * maintaining `ldp:contains` triples. `prefix` is matched exactly: letter case
+   * counts, no character is a wildcard, and its length has no limit of its own.
    */
   list(prefix: string): ResourceMeta[];
 
@@ -565,9 +564,9 @@ export function createStore(
     },
 
     list(prefix) {
-      // Escape `LIKE` metacharacters (`\`, `%`, `_`) so a key containing one is
-      // matched literally rather than as a wildcard; pair with `ESCAPE '\'`.
-      const escaped = prefix.replace(/[\\%_]/g, (c) => `\\${c}`);
+      // A key range, not `LIKE`: `LIKE` ignores the case of ASCII letters, and
+      // a Durable Object refuses a pattern of more than 50 bytes. The bound is
+      // the last code point, so the range has each key that starts with `prefix`.
       return sql
         .exec<{
           key: string;
@@ -578,8 +577,9 @@ export function createStore(
           updated_at: number;
         }>(
           `SELECT key, kind, etag, content_type, size, updated_at FROM resources
-           WHERE key LIKE ? ESCAPE '\\' ORDER BY key`,
-          `${escaped}%`,
+           WHERE key >= ? AND key < ? ORDER BY key`,
+          prefix,
+          `${prefix}\u{10ffff}`,
         )
         .toArray()
         .map((row) => ({

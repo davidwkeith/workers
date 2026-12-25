@@ -65,6 +65,8 @@ export interface FediversePost {
   }[];
   readonly audience?: string;
   readonly tags?: readonly string[];
+  /** Left out for a public post, which is the endpoint's default. */
+  readonly visibility?: "unlisted";
   /** The entry's permalink, which the fediverse copy links back to (AS2 `url`). */
   readonly url?: string;
 }
@@ -92,6 +94,27 @@ function contentOf(properties: Mf2Object["properties"]): string | undefined {
     }
   }
   return undefined;
+}
+
+/**
+ * Who a copy of the entry may go to: the public, or also the public but in no
+ * list. `undefined` for a draft, and for a `visibility` or `post-status` that is
+ * not known to be open: such an entry gets no copy.
+ */
+export function openVisibility(
+  properties: Mf2Object["properties"],
+): "public" | "unlisted" | undefined {
+  const statuses = properties["post-status"] ?? [];
+  if (!statuses.every((status) => status === "published")) return undefined;
+  const visibilities = properties.visibility ?? [];
+  if (visibilities.every((visibility) => visibility === "public")) {
+    return "public";
+  }
+  return visibilities.every(
+    (visibility) => visibility === "public" || visibility === "unlisted",
+  )
+    ? "unlisted"
+    : undefined;
 }
 
 /** Media attachments from `photo`/`video`/`audio` (string URL or `{value, alt}`). */
@@ -136,7 +159,8 @@ function attachmentsOf(
  * `page` (title required — falls back to nothing and errors); otherwise
  * `name` + `content` ⇒ `article`, plain `content` ⇒ `note` (with `photo`
  * attachments making it a Pixelfed-renderable media note). Returns a
- * client-facing error string when the entry cannot be mapped.
+ * client-facing error string when the entry cannot be mapped, or is not open
+ * to the public.
  */
 export function entryToFediversePost(
   mf2: Mf2Object,
@@ -146,6 +170,10 @@ export function entryToFediversePost(
     return "only h-entry posts syndicate to the fediverse";
   }
   const properties = mf2.properties;
+  const visibility = openVisibility(properties);
+  if (visibility === undefined) {
+    return "only a published post that is public or unlisted syndicates to the fediverse";
+  }
   const content = contentOf(properties);
   if (content === undefined) {
     return "an entry needs `content` to syndicate to the fediverse";
@@ -175,6 +203,7 @@ export function entryToFediversePost(
     ...(attachments !== undefined ? { attachments } : {}),
     ...(options.audience !== undefined ? { audience: options.audience } : {}),
     ...(tags.length > 0 ? { tags } : {}),
+    ...(visibility === "unlisted" ? { visibility } : {}),
     ...(options.url !== undefined ? { url: options.url } : {}),
   };
 }
@@ -340,7 +369,7 @@ export interface RetractionResult {
 }
 
 /**
- * Retract a deleted entry's fediverse copies: POST an AS2 `Delete` to the
+ * Retract the fediverse copies of an entry that is deleted or not open any more: POST an AS2 `Delete` to the
  * actor's outbox for each `syndication` URL that is one of the actor's own
  * outbox objects (other sites' copies are left to them). Addressed like the
  * copies (the public and the followers), so followers' servers drop them.

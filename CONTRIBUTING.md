@@ -225,7 +225,8 @@ the ones most often relevant to a PR:
 
 ## Releases
 
-You never publish from a laptop. Versioning is via Changesets **pre mode**
+You never publish from a laptop, with one exception: the
+[first version of a new package](./RELEASING.md#first-release-of-a-new-package). Versioning is via Changesets **pre mode**
 (tag `beta`), and publishing happens only through the gated **Release** GitHub
 Actions workflow. All you need to do in a PR is record a changeset; see
 [`RELEASING.md`](./RELEASING.md) for the full runbook, including the dist-tag

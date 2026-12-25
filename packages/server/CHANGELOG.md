@@ -1,5 +1,11 @@
 # @dwk/server
 
+## 1.0.0-beta.5
+
+### Patch Changes
+
+- 09de8b8: The server continues when a WebSocket upgrade request has a target that is not a URL (it answers `400`) and when a client disconnects during the upgrade.
+
 ## 1.0.0-beta.4
 
 ### Patch Changes

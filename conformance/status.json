@@ -308,6 +308,28 @@
         }
       }
     },
+    "@dwk/atproto-oauth": {
+      "standard": "AT Protocol OAuth",
+      "suites": {
+        "atproto-oauth-live": {
+          "status": "pending",
+          "report": null,
+          "lastRun": null
+        }
+      },
+      "integration": {
+        "status": "passing",
+        "cases": [
+          "signs a visitor in with a handle and reports the verified account",
+          "keeps no access to the account: the token is revoked",
+          "refuses another account than the one that was asked for",
+          "refuses a callback in a browser that did not start the sign-in",
+          "accepts each callback only once",
+          "refuses a handle that the account does not claim",
+          "ends on sign-out, also for a copy of the cookie"
+        ]
+      }
+    },
     "@dwk/atproto-pds": {
       "standard": "AT Protocol",
       "suites": {

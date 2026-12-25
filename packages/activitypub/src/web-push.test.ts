@@ -348,7 +348,11 @@ describe("Web Push", () => {
     await site.receive({
       type: "Create",
       actor: site.iri,
-      object: note({ inReplyTo: own, attributedTo: site.iri }),
+      object: note({
+        id: `${site.iri}/outbox/2`,
+        inReplyTo: own,
+        attributedTo: site.iri,
+      }),
     });
     await site.receive({ type: "Like", actor: site.iri, object: own });
     // Or it announces the whole activity, which is no boost of a post.

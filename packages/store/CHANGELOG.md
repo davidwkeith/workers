@@ -1,5 +1,14 @@
 # @dwk/store
 
+## 1.0.1
+
+### Patch Changes
+
+- 8a73a05: Folder operations over WebDAV touch only the folder that was named.
+
+  - `list(prefix)` and the dead properties match a path exactly. Letter case counts, and a long path is no longer an error.
+  - A `COPY` or `MOVE` onto a folder that contains the source gives `409` and changes nothing.
+
 ## 1.0.0
 
 ### Minor Changes
