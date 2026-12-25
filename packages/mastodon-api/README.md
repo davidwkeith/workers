@@ -135,6 +135,21 @@ does, and its README tells how to make the key. Set `webPush` there and not here
 A different backend can send with `createPushSender`. Messages are encrypted for
 the app, and an app that you sign out gets no more of them.
 
+## Live updates
+
+An open app shows new posts and notifications at once, without a refresh. It uses
+the [WebSocket address](https://docs.joinmastodon.org/methods/streaming/#websocket)
+`/api/v1/streaming`, which both instance documents give. The streams are `user` and
+`user:notification`.
+
+The backend must hold the connections. `@dwk/activitypub` does, with no
+configuration, in the Durable Object of the actor. A different backend needs the
+`streams` member of `MastodonBackend`, and sends with `sendStreamEvent`.
+
+If your Worker puts headers on each response, give a `101` response back as it is, or
+copy it with `new Response(null, response)`. A copy without the `webSocket` closes
+the connection.
+
 ## Spec
 
 `spec/packages/mastodon-api.md` — authoritative requirements. Design:

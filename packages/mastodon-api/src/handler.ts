@@ -77,6 +77,7 @@ import {
   handleStatuses,
 } from "./statuses-more.js";
 import { handleCreateStatus, handleDeleteStatus } from "./statuses-write.js";
+import { handleStreaming, handleStreamingHealth } from "./streaming.js";
 import { stubRouteEntries } from "./stubs.js";
 import {
   handleFollowedTags,
@@ -143,6 +144,8 @@ const ROUTES: ReadonlyMap<string, RouteHandler> = new Map<string, RouteHandler>(
     ["GET /api/v1/push/subscription", handleGetPush],
     ["PUT /api/v1/push/subscription", handleUpdatePush],
     ["DELETE /api/v1/push/subscription", handleDeletePush],
+    ["GET /api/v1/streaming", handleStreaming],
+    ["GET /api/v1/streaming/health", handleStreamingHealth],
     ["GET /oauth/authorize", handleAuthorize],
     ["POST /oauth/token", handleToken],
     ["POST /oauth/revoke", handleRevoke],

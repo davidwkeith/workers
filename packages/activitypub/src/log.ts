@@ -138,6 +138,11 @@ export const ActivityPubLogEvent = {
    */
   RemoteInteraction: "activitypub.remote_interaction",
   /**
+   * A live update did not go out to the open apps. Fields: `type` (the event)
+   * and `errorName`.
+   */
+  StreamFailed: "activitypub.stream.failed",
+  /**
    * A push service took a Web Push message. Fields: `targetHost`, `status`,
    * `type` (the notification type).
    */

@@ -45,7 +45,7 @@ const MAX_EXPIRES_IN_SECONDS = 100 * 366 * 24 * 60 * 60;
 /** The filters that a page of posts is compared with. */
 export async function statusFilters({
   env,
-}: RouteContext): Promise<readonly StatusFilter[]> {
+}: Pick<RouteContext, "env">): Promise<readonly StatusFilter[]> {
   return activeFilters(await createFilterStore(env).list(), Date.now());
 }
 

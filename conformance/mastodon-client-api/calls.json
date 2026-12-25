@@ -144,7 +144,6 @@
       "GET /api/v1/streaming/direct": "left out: apps use the WebSocket address, and an open HTTP stream keeps the Durable Object in memory",
       "GET /api/v1/streaming/hashtag": "left out: apps use the WebSocket address, and an open HTTP stream keeps the Durable Object in memory",
       "GET /api/v1/streaming/hashtag/local": "left out: apps use the WebSocket address, and an open HTTP stream keeps the Durable Object in memory",
-      "GET /api/v1/streaming/health": "planned",
       "GET /api/v1/streaming/list": "left out: apps use the WebSocket address, and an open HTTP stream keeps the Durable Object in memory",
       "GET /api/v1/streaming/public": "left out: apps use the WebSocket address, and an open HTTP stream keeps the Durable Object in memory",
       "GET /api/v1/streaming/public/local": "left out: apps use the WebSocket address, and an open HTTP stream keeps the Durable Object in memory",

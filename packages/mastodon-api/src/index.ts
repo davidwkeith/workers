@@ -78,6 +78,15 @@ export {
   type PushResult,
   type PushSender,
 } from "./push-send.js";
+export {
+  readStreamMessage,
+  sendStreamEvent,
+  type BackendStreams,
+  type StreamConnection,
+  type StreamEvent,
+  type StreamName,
+  type StreamSocket,
+} from "./streaming.js";
 export type { PushPolicy } from "./store.js";
 export { mastodonError, RetryLaterError } from "./errors.js";
 export {

@@ -74,6 +74,10 @@ removed from `conformance/mastodon-client-api/calls.json`; else CI fails. Run
   Cubes, which decodes all or nothing: see `pushMessage` before you change it.
   Tests use the fake push service in `test/push-app.ts` at the root, never a real
   one, and make a new key for each run: no key goes into the repository.
+- **Live updates (`streaming.ts`).** This package never holds a socket: the backend
+  does, through `streams`. A connection record holds the hash of the token, never the
+  token. `sendStreamEvent` must read each token again before it sends. Do not take a
+  token from the query: an address goes into logs.
 - **Lists (`lists.ts`).** Read each parameter of a write from the body and from the
   query: Ice Cubes sends no body. The backend decides who can be in a list.
 - **Public and hashtag timelines are for the owner alone**, unlike Mastodon's:
