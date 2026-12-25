@@ -187,6 +187,8 @@ describe("an edit", () => {
     await owner.sql(`INSERT INTO post_tag (source, seq, tag, at)
                        VALUES (1, 1, 'cats', 1), (1, 3, 'birds', 1)`);
     await owner.sql(`UPDATE kv SET v = '1' WHERE k = 'hashtagsIndexed'`);
+    // The posts of others are not read again.
+    await owner.hold(BOB, { tag: [{ type: "Hashtag", name: "#birds" }] });
     await owner.restart();
     await check();
   });
@@ -242,6 +244,33 @@ describe("an edit", () => {
     expect(await deliverAll(owner)).toMatchObject([
       { activity: { type: "Update", object: { content: "<p>three</p>" } } },
     ]);
+  });
+
+  it("puts the new text into a post that still waits for a server", async () => {
+    const owner = await makePoster();
+    const first = await owner.backend.publishStatus!({
+      status: "old #x @alice@a.friend.example",
+      spoilerText: "cw",
+    });
+    if ("refused" in first) throw new Error(first.message);
+    // Carol's server is down, and the inbox of Alice is not known yet.
+    await owner.sql(`UPDATE delivery SET attempts = 1`);
+    await edit(owner, first, { status: "new @alice@a.friend.example" });
+    const sent = await deliverAll(owner);
+    expect(
+      sent.map(({ inbox, activity }) => [inbox, activity.type]).sort(),
+    ).toEqual([
+      [`${ALICE}/in`, "Create"],
+      [`${ALICE}/in`, "Update"],
+      [`${FOLLOWER}/in`, "Create"],
+      [`${FOLLOWER}/in`, "Update"],
+    ]);
+    for (const { activity } of sent) {
+      expect(activity.object).toMatchObject({
+        content: expect.stringContaining("<p>new ") as string,
+        summary: null,
+      });
+    }
   });
 
   it("keeps the thread, and tells the author of the parent", async () => {

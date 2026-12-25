@@ -3109,6 +3109,33 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     }
   }
 
+  /**
+   * Put the text of an edit into each queued `Create` of the post. A peer that
+   * did not answer yet can get that one after the `Update`, and would then show
+   * the text from before the edit.
+   */
+  #renewQueuedPost(iri: string, object: Record<string, JsonValue>): void {
+    for (const table of ["pending_accept", "delivery"]) {
+      const rows = this.#sql
+        .exec<{ seq: number; json: string }>(
+          `SELECT seq, json FROM ${table} WHERE instr(json, ?)`,
+          JSON.stringify(iri),
+        )
+        .toArray();
+      for (const row of rows) {
+        const queued = JSON.parse(row.json) as Record<string, JsonValue>;
+        if (queued.type !== "Create" || objectId(queued.object) !== iri) {
+          continue;
+        }
+        this.#sql.exec(
+          `UPDATE ${table} SET json = ? WHERE seq = ?`,
+          JSON.stringify(withoutBlindAddressing({ ...queued, object })),
+          row.seq,
+        );
+      }
+    }
+  }
+
   /** Queue a delivery to one actor whose inbox resolves from the alarm. */
   #enqueuePendingDelivery(actor: string, body: string): void {
     this.#sql.exec(
@@ -3829,6 +3856,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       ({ type, object: queued }) =>
         type === "Update" && objectId(queued) === iri,
     );
+    this.#renewQueuedPost(iri, object);
     this.#insertOwnActivity(activityId, activity, !isForEveryone(activity));
     this.#keepTyped(activityId, body);
     this.#deliverAddressed(
@@ -4426,13 +4454,15 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
 
   /** Fill `post_tag` from the posts that an older version stored. Once. */
   #indexStoredHashtags(): void {
-    // "1" had the hashtags of an edit by the owner under the row of the edit.
-    if (this.#kvGet("hashtagsIndexed") === "2") return;
+    const indexed = this.#kvGet("hashtagsIndexed");
+    if (indexed === "2") return;
+    // "1" had the hashtags of an edit by the owner under the row of the edit. The
+    // hashtags of the inbox are right.
     this.#sql.exec(`DELETE FROM post_tag WHERE source = 1`);
     for (const [source, table, timestamp] of [
-      [0, "inbox", "received_at"],
-      [1, "outbox", "published_at"],
-    ] as const) {
+      ...(indexed === null ? [[0, "inbox", "received_at"] as const] : []),
+      [1, "outbox", "published_at"] as const,
+    ]) {
       // In parts, so that a large inbox is not in memory at once.
       let rows: { seq: number; at: number; json: string }[] = [];
       do {
