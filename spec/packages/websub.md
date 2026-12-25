@@ -50,6 +50,12 @@ cannot provide:
   re-enqueue deliver jobs for subscribers already reached. WebSub §7 requires
   subscribers to tolerate duplicate deliveries, so this is preferred over the
   alternative of silently dropping the unflushed subscribers' update.
+  A callback that answers with a redirect did not take the delivery: only the
+  callback itself confirmed the subscription.
+- **Limits:** the hub is open to all. A topic has at most 1000 subscriptions, and
+  100 with a callback on the same origin; a new one over that gets
+  `hub.mode=denied`. The hub keeps a digest of what it distributed last for a
+  topic, and a ping sends the same content one time only.
 - **Publish ping:** an entry point (called by the build / Micropub write path)
   that marks a topic changed and enqueues distribution.
 

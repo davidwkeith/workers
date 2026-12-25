@@ -27,7 +27,7 @@ class MemoryStore implements SubscriptionStore {
   private key(c: string, t: string) {
     return `${c}\n${t}`;
   }
-  async upsert(s: SubscriptionUpsert) {
+  async upsert(s: SubscriptionUpsert): Promise<void | boolean> {
     this.rows.set(this.key(s.callback, s.topic), {
       callback: s.callback,
       topic: s.topic,
@@ -58,6 +58,13 @@ class MemoryStore implements SubscriptionStore {
     }
     this.pruned += removed;
     return removed;
+  }
+  readonly digests = new Map<string, string>();
+  async getDigest(topic: string) {
+    return this.digests.get(topic) ?? null;
+  }
+  async setDigest(topic: string, digest: string) {
+    this.digests.set(topic, digest);
   }
 }
 
@@ -179,6 +186,35 @@ describe("createWebSubQueueConsumer — verify jobs", () => {
     );
     expect(got?.secret).toBe("sek");
     expect(got?.expiresAt).toBe(1000 + 600 * 1000);
+    expect(acks).toEqual([0]);
+  });
+
+  it("denies a subscription that the store has no room for", async () => {
+    const store = new MemoryStore();
+    store.upsert = async () => false;
+    const denied: string[] = [];
+    const fetchImpl: FetchLike = vi.fn(async (input) => {
+      const { searchParams } = new URL(String(input));
+      if (searchParams.get("hub.mode") === "denied") {
+        denied.push(searchParams.get("hub.reason") ?? "");
+      }
+      return new Response(searchParams.get("hub.challenge") ?? "");
+    });
+    const consumer = createWebSubQueueConsumer(
+      { ...config, fetch: fetchImpl },
+      { store },
+    );
+    const { batch, acks } = batchOf([
+      {
+        kind: "verify",
+        mode: "subscribe",
+        callback: "https://sub.example/cb",
+        topic: "https://example.com/feed",
+        leaseSeconds: 60,
+      },
+    ]);
+    await consumer(batch, {} as WebSubEnv, ctx);
+    expect(denied).toEqual(["too_many_subscriptions"]);
     expect(acks).toEqual([0]);
   });
 
@@ -385,6 +421,31 @@ describe("createWebSubQueueConsumer — distribute (fan-out planner)", () => {
       expect(serialized.length).toBeLessThan(300);
     }
     expect(acks).toEqual([0]);
+  });
+
+  it("distributes the same content one time only", async () => {
+    const store = new MemoryStore();
+    await store.upsert({
+      callback: "https://sub.example/cb",
+      topic,
+      leaseSeconds: 1000,
+      now: 0,
+    });
+    const queue = new MemoryQueue();
+    const publish = async (body: string) => {
+      const consumer = createWebSubQueueConsumer(
+        { ...config, fetch: distributingFetch(body, []) },
+        { store, now: () => 500 },
+      );
+      const { batch, acks } = batchOf([{ kind: "distribute", topic }]);
+      await consumer(batch, envWith(queue), ctx);
+      expect(acks).toEqual([0]);
+      return deliverJobs(queue).length;
+    };
+    expect(await publish("one")).toBe(1);
+    expect(await publish("one")).toBe(1);
+    expect(await publish("two")).toBe(2);
+    expect(await publish("one")).toBe(3);
   });
 
   it("chunks the fan-out into ≤100-message sendBatch calls for a large subscriber set", async () => {
