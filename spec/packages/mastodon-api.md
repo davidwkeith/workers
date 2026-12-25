@@ -111,7 +111,7 @@ routes are in the next section.
 | --- | --- |
 | `accounts/verify_credentials` | `read:accounts` or `profile` |
 | `accounts/:id`, `accounts/:id/followers`, `accounts/:id/following`, `accounts/search`, `accounts/lookup`, `preferences`, `suggestions` (v1 and v2) | `read:accounts` |
-| `timelines/home`, `timelines/public`, `timelines/tag/:hashtag`, `statuses/:id`, `statuses/:id/context`, `statuses/:id/source`, `statuses/:id/history`, `accounts/:id/statuses`, `conversations`, `markers` | `read:statuses` |
+| `timelines/home`, `timelines/public`, `timelines/tag/:hashtag`, `statuses` (several by id), `statuses/:id`, `statuses/:id/context`, `statuses/:id/source`, `statuses/:id/history`, `statuses/:id/favourited_by`, `statuses/:id/reblogged_by`, `accounts/:id/statuses`, `conversations`, `markers` | `read:statuses` |
 | `POST markers` | `write:statuses` |
 | `notifications` (v1 and v2), `notifications/:id`, `notifications/:group_key` (v2), `notifications/unread_count` (v1 and v2) | `read:notifications` |
 | `notifications/:group_key/accounts` (v2) | `read:notifications` or `write:notifications`: [Mastodon's documentation](https://docs.joinmastodon.org/methods/grouped_notifications/#get-group-accounts) has the second one, and [its code](https://github.com/mastodon/mastodon/blob/v4.3.0/app/controllers/api/v2/notifications/accounts_controller.rb) the first |
@@ -223,6 +223,9 @@ That extension is therefore **opt-in and owner-scoped**, not on by default:
   - `visibility` on a `reblog` is `public` (also when it is absent), `unlisted`
     or `private`. Any other value is `422`.
   - A bookmark MUST NOT be sent to anyone.
+- **`POST /api/v1/statuses/:id/pin`, `/mute`** and their undos (`/unpin`,
+  `/unmute`), with the scope `write:accounts` or `write:mutes`: see [Likes, boosts,
+  pins and muted threads](#likes-boosts-pins-and-muted-threads).
 - **`POST /api/v1/tags/:name/follow` and `/unfollow`**, with the scope
   `write:follows` (`MastodonBackend.setHashtagFollowing?`): see
   [Public and hashtag timelines](#public-and-hashtag-timelines).
@@ -583,6 +586,8 @@ entry endpoints) rather than erroring.
 | `GET /api/v1/notifications/:id` | account token | `MastodonBackend.notification(id)`: one entry of the list, or `404`; `404` without a backend member |
 | `GET /api/v1/notifications/unread_count` | account token | `MastodonBackend.unreadNotifications()` from the saved `notifications` marker; `404` without a backend member (see below) |
 | `GET /api/v1/statuses/:id` | account token | `MastodonBackend.entry(id)` |
+| `GET /api/v1/statuses` | account token | `MastodonBackend.entry(id)` for each `id[]` (at most 20, else `422`); a status that is not held is left out |
+| `GET /api/v1/statuses/:id/favourited_by`, `/reblogged_by` | account token | `MastodonBackend.interactedBy()`; `404` for a status that is not held (see [Likes, boosts, pins and muted threads](#likes-boosts-pins-and-muted-threads)) |
 | `GET /api/v1/statuses/:id/context` | account token | `MastodonBackend.context(id)`: the held posts above (at most 40) and below (at most 60) in the thread; what is not held is left out |
 | `GET /api/v1/accounts/:id` | bearer | owner (config) or reversibly-decoded remote id + `MastodonBackend.actorProfile()` (cached profile and counts) |
 | `GET /api/v1/accounts/:id/statuses` | account token | owner id → `MastodonBackend.ownStatuses()` (own outbox posts); remote ids → `MastodonBackend.accountStatuses()` (only the posts already held; nothing is fetched); undecodable ids → `404` |
@@ -611,7 +616,8 @@ when the account it asked for is not in the answer.
 
 `accounts/:id/statuses` applies `exclude_replies` (a reply to the author's own
 post stays, as in Mastodon, when its parent is held or under the actor's IRI), `exclude_reblogs` and `only_media` before paging.
-`pinned=true` answers `[]`, because pinned posts are not tracked. A remote
+`pinned=true` gives [the owner's pinned posts](#likes-boosts-pins-and-muted-threads),
+all on the first page and without the other filters, and `[]` for a remote account. A remote
 account's page leaves out a boost whose post is not held, and a group-relayed
 post until its origin confirmed it. On the group's own page, such a post is a
 boost by the group.
@@ -756,6 +762,33 @@ server knows almost nothing of it, so the backend asks the other server
 app-level one, this one gives the owner's account alone: the cached profile of
 another account would show that the owner has a tie to it. For the same reason,
 `accounts/:id` gives an app-level token a remote account without its profile.
+
+### Likes, boosts, pins and muted threads
+
+- **Who liked and boosted** (`favourited_by`, `reblogged_by`). The lists have the
+  accounts whose activity the backend holds, and the owner. For a post of the
+  owner that is everyone whose server told this one. For a post of someone else it
+  is only a part, as on a small Mastodon server: nothing is fetched. An account is
+  in a list once, also when it sent more than one reaction, so a list can be
+  shorter than the count. `limit` is 40 by default and 80 at most, and the cursors
+  belong to the list.
+- They are for the owner alone, as the status itself is. Mastodon shows them to
+  everyone for a public post.
+- **Pins** (`MastodonBackend.setPinned?`, `.pinnedStatuses?`). The owner can pin 5
+  of their own posts, as in Mastodon (`max_pinned_statuses`). Everyone can see a pin,
+  because other servers show it on the profile
+  ([how](activitypub.md#pinned-posts)). So a post that is not `public` or
+  `unlisted` MUST be refused with `422`, and so are a boost, a post of someone else
+  and a sixth one. Mastodon also permits a followers-only post. A second press
+  is no error. `pinned` is in a `Status` only when the owner can pin it.
+- The pinned posts of a remote account are not known, so that list is empty.
+- **A muted thread** (`MastodonBackend.setThreadMuted?`) gives no notifications and
+  no push: not for a reply, a mention, a like or a boost of a post in it. As in
+  Mastodon, what came before the mute stays in the list, and what came during it
+  does not come back afterwards. The posts still show in the timeline and in the
+  thread. `muted` is `true` in each `Status` of the thread. It MUST NOT be sent to
+  anyone. A thread is known as far as its posts are held
+  ([details](activitypub.md#muted-threads)).
 
 ### Search
 

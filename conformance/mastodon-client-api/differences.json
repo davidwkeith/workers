@@ -6,7 +6,6 @@
     "CredentialAccount.source.indexable (required)": "4.3.0",
     "CredentialApplication.client_secret_expires_at (required)": "4.4.0",
     "Instance.api_versions (required)": "4.3.0",
-    "Instance.configuration.accounts.max_pinned_statuses (required)": "4.3.0",
     "Instance.configuration.limited_federation (required)": "4.4.0",
     "Instance.icon (required)": "4.3.0",
     "MutedAccount.indexable (required)": "4.3.0",

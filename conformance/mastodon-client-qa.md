@@ -326,6 +326,22 @@ In Ice Cubes, and then in Tusky:
       the list of followed hashtags. The home timeline does not change.
 - [ ] Open the local and the federated timeline.
 
+## Likes, boosts, pins and muted threads (not run yet)
+
+The site needs `allowWrites`, a follower on a Mastodon server, and a public post
+that an account on that server liked and boosted.
+
+- [ ] Open the post and tap the count of likes, then the count of boosts: the
+      account is in both lists.
+- [ ] Pin the post: it is at the top of the owner's profile in the app, and after
+      some minutes at the top of the profile on the Mastodon server.
+- [ ] Pin a followers-only post: the app shows "Only a public or unlisted post can
+      be pinned", or has no button for it.
+- [ ] Unpin the post: it is no longer at the top of the two profiles.
+- [ ] Mute the thread of the post, and reply from the Mastodon server: the reply
+      is in the thread, with no notification and no alert.
+- [ ] End the mute and reply again: only the second reply gives a notification.
+
 ## Edit a post (not run yet)
 
 Use a post that you sent from an app. Another account on a Mastodon server follows

@@ -136,7 +136,14 @@ export interface BackendViewer {
   readonly favourited: boolean;
   readonly reblogged: boolean;
   readonly bookmarked: boolean;
+  /** The thread of the post gives no notifications. */
+  readonly muted?: boolean;
+  /** Only for the owner's own post. */
+  readonly pinned?: boolean;
 }
+
+/** Most posts that the owner can pin to the profile, as in Mastodon. */
+export const MAX_PINNED_STATUSES = 5;
 
 /** What the owner can do with a post, by the name Mastodon has for it. */
 export type BackendInteraction = "favourite" | "reblog" | "bookmark";
@@ -705,6 +712,39 @@ export interface MastodonBackend {
     kind: BackendInteraction,
     query: BackendPageQuery,
   ): Promise<BackendCursorPage<BackendEntry>>;
+  /**
+   * The accounts that did this with a held status, as far as the backend knows,
+   * the latest first; none for a status that is not held. Never a remote fetch.
+   * Optional: without it `GET /api/v1/statuses/:id/favourited_by` and
+   * `/reblogged_by` answer `[]`.
+   */
+  interactedBy?(
+    id: string,
+    kind: Exclude<BackendInteraction, "bookmark">,
+    query: BackendPageQuery,
+  ): Promise<BackendCursorPage<BackendListedAccount>>;
+  /**
+   * Pin one of the owner's own statuses to the profile, or take it off, and
+   * return it. It MUST refuse to pin a status that not everyone can read, and
+   * more than {@link MAX_PINNED_STATUSES}. Everyone can see what is pinned.
+   * Optional and `allowWrites`-gated.
+   */
+  setPinned?(
+    id: string,
+    pinned: boolean,
+  ): Promise<BackendEntry | BackendRefusal>;
+  /**
+   * All the pinned statuses, the latest pin first. Optional: without it
+   * `GET /api/v1/accounts/:id/statuses?pinned=true` answers `[]`.
+   */
+  pinnedStatuses?(): Promise<readonly BackendEntry[]>;
+  /**
+   * Mute the thread of a held status, or end that, and return the status;
+   * `null` when it is not held. While it is muted, nothing new in it becomes one
+   * of the {@link notifications}, also not later. It MUST NOT be sent to anyone.
+   * Optional and `allowWrites`-gated.
+   */
+  setThreadMuted?(id: string, muted: boolean): Promise<BackendEntry | null>;
   /**
    * Pending follow requests, oldest first (#473). Optional: absent backend ⇒
    * `GET /api/v1/follow_requests` answers `200 []`, matching every other

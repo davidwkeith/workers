@@ -250,7 +250,7 @@ describe("GET /api/v1/accounts/:id/statuses", () => {
     expect(await res.json()).toEqual([]);
   });
 
-  it("answers no pinned posts, not every post", async () => {
+  it("answers no pinned posts without a backend that has them, not every post", async () => {
     const token = await obtainAccessToken();
     const res = await api({
       ...testConfig,
