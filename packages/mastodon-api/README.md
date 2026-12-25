@@ -20,7 +20,7 @@ profile: see `editableProfile` in `@dwk/activitypub`).
 - `GET /api/v1/accounts/verify_credentials` — the owner account (live counts
   arrive with the phase-2 backend; zeros until then).
 - `GET`/`POST /api/v1/markers` — saved read positions, persisted in D1.
-- A data-driven roster of valid-but-empty stubs (`filters`, `lists`,
+- A data-driven roster of valid-but-empty stubs (`lists`, `conversations`,
   `custom_emojis`, …) that real clients call at startup.
 
 The read surface (timelines, notifications, statuses) arrives in phase 2 via
@@ -86,7 +86,10 @@ With `allowWrites: true` in the config, an app that the owner approved with the
   position and other data about the owner are taken out before a file is stored.
   Anyone who has the address of a picture can see it, also when the post is
   private, as in Mastodon
-- delete a post: `DELETE /api/v1/statuses/:id`
+- edit a post that came from an app: `PUT /api/v1/statuses/:id`. It cannot change
+  who sees the post
+- delete a post that came from an app: `DELETE /api/v1/statuses/:id`. An app can
+  neither edit nor delete a post that came from your site
 - like, boost and bookmark: `POST /api/v1/statuses/:id/favourite`, `/reblog` and
   `/bookmark`, and `/unfavourite`, `/unreblog` and `/unbookmark` to take them
   back
@@ -99,6 +102,9 @@ With `allowWrites: true` in the config, an app that the owner approved with the
 - keep a private note about an account: `POST /api/v1/accounts/:id/note`
 - answer follow requests: `POST /api/v1/follow_requests/:id/authorize` and
   `/reject`
+- filter posts by a keyword, or one by one: the calls under
+  [`/api/v2/filters`](https://docs.joinmastodon.org/methods/filters/). Your server
+  marks a post that matches, and the app hides it. Nothing is sent to anyone
 - dismiss notifications: `POST /api/v1/notifications/:id/dismiss`,
   `POST /api/v1/notifications/clear`, and `POST
   /api/v2/notifications/:group_key/dismiss` for a group. The replies, likes and

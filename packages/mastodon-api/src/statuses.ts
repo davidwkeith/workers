@@ -7,6 +7,7 @@ import {
   entryNeedsOwnerAccount,
 } from "./entities.js";
 import { recordNotFound } from "./errors.js";
+import { statusFilters } from "./filters.js";
 import type { RouteContext } from "./handler.js";
 
 export async function handleGetStatus(
@@ -25,7 +26,11 @@ export async function handleGetStatus(
     ? credentialAccountEntity(ctx.config, await ctx.config.backend.account())
     : undefined;
   return Response.json(
-    statusEntity(entry, { baseUrl: ctx.config.baseUrl, ownerAccount }),
+    statusEntity(entry, {
+      baseUrl: ctx.config.baseUrl,
+      ownerAccount,
+      filters: await statusFilters(ctx),
+    }),
   );
 }
 
@@ -53,7 +58,11 @@ export async function handleGetStatusContext(
   )
     ? credentialAccountEntity(ctx.config, await backend.account())
     : undefined;
-  const opts = { baseUrl: ctx.config.baseUrl, ownerAccount };
+  const opts = {
+    baseUrl: ctx.config.baseUrl,
+    ownerAccount,
+    filters: await statusFilters(ctx),
+  };
   return Response.json({
     ancestors: ancestors.map((entry) => statusEntity(entry, opts)),
     descendants: descendants.map((entry) => statusEntity(entry, opts)),

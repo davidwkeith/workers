@@ -73,21 +73,7 @@
       "POST /api/v1/filters": "planned",
       "GET /api/v1/filters/{id}": "planned",
       "PUT /api/v1/filters/{id}": "planned",
-      "DELETE /api/v1/filters/{id}": "planned",
-      "GET /api/v2/filters": "stub",
-      "POST /api/v2/filters": "planned",
-      "GET /api/v2/filters/{filter_id}/keywords": "planned",
-      "POST /api/v2/filters/{filter_id}/keywords": "planned",
-      "GET /api/v2/filters/{filter_id}/statuses": "planned",
-      "POST /api/v2/filters/{filter_id}/statuses": "planned",
-      "GET /api/v2/filters/{id}": "planned",
-      "PUT /api/v2/filters/{id}": "planned",
-      "DELETE /api/v2/filters/{id}": "planned",
-      "GET /api/v2/filters/keywords/{id}": "planned",
-      "PUT /api/v2/filters/keywords/{id}": "planned",
-      "DELETE /api/v2/filters/keywords/{id}": "planned",
-      "GET /api/v2/filters/statuses/{id}": "planned",
-      "DELETE /api/v2/filters/statuses/{id}": "planned"
+      "DELETE /api/v1/filters/{id}": "planned"
     },
     "health": {
       "GET /health": "left out: no app that we examined uses it"
@@ -155,16 +141,13 @@
     },
     "statuses": {
       "GET /api/v1/statuses": "planned (new in 4.3.0)",
-      "PUT /api/v1/statuses/{id}": "planned",
       "GET /api/v1/statuses/{id}/favourited_by": "planned",
-      "GET /api/v1/statuses/{id}/history": "planned",
       "PUT /api/v1/statuses/{id}/interaction_policy": "planned (new in 4.5.0)",
       "POST /api/v1/statuses/{id}/mute": "planned",
       "POST /api/v1/statuses/{id}/pin": "planned",
       "GET /api/v1/statuses/{id}/quotes": "planned (new in 4.5.0)",
       "POST /api/v1/statuses/{id}/quotes/{quoting_status_id}/revoke": "planned (new in 4.5.0)",
       "GET /api/v1/statuses/{id}/reblogged_by": "planned",
-      "GET /api/v1/statuses/{id}/source": "planned",
       "POST /api/v1/statuses/{id}/translate": "left out: it needs an external service; it can come later as an option",
       "POST /api/v1/statuses/{id}/unmute": "planned",
       "POST /api/v1/statuses/{id}/unpin": "planned"

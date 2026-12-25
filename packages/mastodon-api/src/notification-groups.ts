@@ -15,6 +15,7 @@ import {
 } from "./backend.js";
 import { decodeRemoteAccountId, remoteAccountEntity } from "./entities.js";
 import { recordNotFound } from "./errors.js";
+import { statusFilters } from "./filters.js";
 import type { RouteContext } from "./handler.js";
 import {
   idValue,
@@ -90,6 +91,7 @@ async function renderGroups(
     ctx,
     backend,
     groups.map(({ latest }) => latest),
+    await statusFilters(ctx),
   );
   return groups.flatMap(({ latest, accounts, ...group }) => {
     const notification = notifications.get(latest.id);

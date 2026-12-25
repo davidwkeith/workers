@@ -217,11 +217,14 @@ function bound(id: string | null | undefined, sign: "<" | ">"): RowFilter {
       };
 }
 
-/** The notifications between the bounds, in the order that they ask for. */
+/**
+ * The rows between the bounds that can be a notification, in the order that they
+ * ask for. One that is none is there too: the next page goes on after it.
+ */
 function* listedRows(
   source: NotificationSource,
   { maxId, sinceId, minId }: GroupBounds,
-): Generator<ListedRow> {
+): Generator<ListedRow & { readonly isShown: boolean }> {
   const isUpwards = timeOf(minId) !== null;
   const order = isUpwards ? "ASC" : "DESC";
   let from = isUpwards ? bound(minId, ">") : bound(maxId, "<");
@@ -240,7 +243,8 @@ function* listedRows(
       )
       .toArray();
     for (const row of rows) {
-      if (row.type !== "Create" || source.isNotification(row.seq)) yield row;
+      const isShown = row.type !== "Create" || source.isNotification(row.seq);
+      yield { ...row, isShown };
     }
     if (rows.length < BATCH) return;
     from = bound(rows.at(-1)!.id, isUpwards ? ">" : "<");
@@ -348,6 +352,7 @@ export function listGroups(
   for (const row of listedRows(source, query)) {
     first ??= row.id;
     last = row.id;
+    if (!row.isShown) continue;
     const group = groupOfRow(source, row, query.groupedTypes, ids);
     if (!newest.has(group.key)) {
       newest.set(group.key, newestIn(source, group));
@@ -383,6 +388,7 @@ export function countGroups(
   const keys = new Set<string>();
   for (const row of listedRows(source, { sinceId: query.sinceId })) {
     if (keys.size >= query.limit) break;
+    if (!row.isShown) continue;
     keys.add(groupOfRow(source, row, query.groupedTypes, ids).key);
   }
   return keys.size;

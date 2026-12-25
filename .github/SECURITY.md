@@ -16,11 +16,16 @@ to understand and address the issue before any public disclosure.
 
 ## Supported versions
 
-No `@dwk/*` package has reached a stable `1.0.0` yet (all are `1.0.0-beta.N`
-prereleases, see
-[`.changeset/pre.json`](../.changeset/pre.json)). Security fixes land on the
-latest prerelease of each affected package; there are no older maintained
-release lines yet.
+Only the newest version of each `@dwk/*` package gets security fixes, and that is
+the version on the `latest` dist-tag. There are no older maintained release
+lines.
+
+- **A stable package** (`1.0.0` or later) gets the fix in a stable release, for
+  example `1.0.1`.
+- **A package on `1.0.0-beta.N`** gets the fix in its next beta.
+
+[`scripts/release-group.mjs`](../scripts/release-group.mjs) lists the groups in
+which packages go stable. Group 1 is stable.
 
 ## Scope
 

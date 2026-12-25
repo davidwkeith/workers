@@ -144,6 +144,21 @@ describe("GET /api/v2/notifications, with groups", () => {
     expect(link).toContain(`min_id=${likes.latest.id}>`);
   });
 
+  it("marks the posts that match a filter", async () => {
+    const { send } = await site();
+    const filter = new URLSearchParams({
+      title: "Mine",
+      "context[]": "notifications",
+      "keywords_attributes[][keyword]": "post",
+    });
+    expect((await send("POST", "v2/filters", filter)).status).toBe(200);
+    const response = await send("GET", "v2/notifications");
+    const { statuses } = (await response.json()) as { statuses: unknown[] };
+    expect(statuses).toMatchObject([
+      { id: postId, filtered: [{ keyword_matches: ["post"] }] },
+    ]);
+  });
+
   it("passes on what the app asks for", async () => {
     const { send, calls } = await site();
     await send("GET", "v2/notifications");

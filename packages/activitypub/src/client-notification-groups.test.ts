@@ -225,6 +225,27 @@ describe("the groups of notifications", () => {
     expect(back!.entries.map(({ actor }) => actor)).toEqual(seen.slice(-6, -1));
   });
 
+  it("goes on after more rows than one page reads", async () => {
+    const owner = await makeAuthor();
+    await owner.receive("Follow", ALICE);
+    // Posts that name the owner's address, but are no reply and no mention.
+    await owner.sql(
+      `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 10001)
+       INSERT INTO inbox (id, json, received_at, type)
+         SELECT 'named-' || i, json_object('type', 'Create', 'actor', ?1,
+                  'object', json_object('type', 'Note', 'content', ?2)),
+                ?3 + i, 'Create' FROM n`,
+      BOB,
+      `See ${owner.me}`,
+      START + 60 * MINUTE,
+    );
+    const page = await owner.backend.notificationGroups!({ limit: 40 });
+    expect(page.entries).toEqual([]);
+    expect(await owner.shape({ maxId: page.lastCursor })).toEqual([
+      ["Follow", 1, ALICE],
+    ]);
+  });
+
   it("obeys the types, the account and the types to group", async () => {
     const owner = await makeAuthor();
     await owner.receive("Like", ALICE);

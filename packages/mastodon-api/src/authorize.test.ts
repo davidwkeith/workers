@@ -21,6 +21,8 @@ const SCOPED: readonly (readonly [string, string])[] = [
   ["/api/v1/followed_tags", "read:follows"],
   ["/api/v1/statuses/1", "read:statuses"],
   ["/api/v1/statuses/1/context", "read:statuses"],
+  ["/api/v1/statuses/1/source", "read:statuses"],
+  ["/api/v1/statuses/1/history", "read:statuses"],
   ["/api/v1/notifications", "read:notifications"],
   ["/api/v2/notifications", "read:notifications"],
   ["/api/v1/notifications/1", "read:notifications"],
@@ -78,6 +80,8 @@ const backend: MastodonBackend = {
     objectType: "Note",
     relayedBy: null,
   }),
+  statusSource: async () => ({ text: "", spoilerText: "" }),
+  statusHistory: async () => [],
   search: async () => ({ accounts: [], statuses: [] }),
 };
 

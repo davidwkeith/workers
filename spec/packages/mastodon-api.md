@@ -53,7 +53,7 @@ calls stay out and when the reported version goes up.
 | stub roster (below) | per-route | static bodies |
 
 **Stubs** (`200`, empty-but-valid, data-driven roster): `/api/v1/filters`,
-`/api/v2/filters`, `/api/v1/lists`, `/api/v1/custom_emojis` (public),
+`/api/v1/lists`, `/api/v1/custom_emojis` (public),
 `/api/v1/announcements`, `/api/v1/follow_requests`, `/api/v1/conversations`,
 `/api/v1/preferences` (defaults
 object), `/api/v1/trends/{tags,statuses,links}` (public, as in Mastodon), and
@@ -111,7 +111,7 @@ routes are in the next section.
 | --- | --- |
 | `accounts/verify_credentials` | `read:accounts` or `profile` |
 | `accounts/:id`, `accounts/:id/followers`, `accounts/:id/following`, `accounts/search`, `accounts/lookup`, `preferences`, `suggestions` (v1 and v2) | `read:accounts` |
-| `timelines/home`, `timelines/public`, `timelines/tag/:hashtag`, `statuses/:id`, `statuses/:id/context`, `accounts/:id/statuses`, `conversations`, `markers` | `read:statuses` |
+| `timelines/home`, `timelines/public`, `timelines/tag/:hashtag`, `statuses/:id`, `statuses/:id/context`, `statuses/:id/source`, `statuses/:id/history`, `accounts/:id/statuses`, `conversations`, `markers` | `read:statuses` |
 | `POST markers` | `write:statuses` |
 | `notifications` (v1 and v2), `notifications/:id`, `notifications/:group_key` (v2), `notifications/unread_count` (v1 and v2) | `read:notifications` |
 | `notifications/:group_key/accounts` (v2) | `read:notifications` or `write:notifications`: [Mastodon's documentation](https://docs.joinmastodon.org/methods/grouped_notifications/#get-group-accounts) has the second one, and [its code](https://github.com/mastodon/mastodon/blob/v4.3.0/app/controllers/api/v2/notifications/accounts_controller.rb) the first |
@@ -121,7 +121,7 @@ routes are in the next section.
 | `mutes` | `read:mutes` or `follow` |
 | `favourites` | `read:favourites` |
 | `bookmarks` | `read:bookmarks` |
-| `filters` (v1 and v2) | `read:filters` |
+| `filters` (v1 and v2), and each filter, keyword and post in it | `read:filters` |
 | `lists` | `read:lists` |
 | `push/subscription` (all methods) | `push` |
 | `apps/verify_credentials`, `accounts/:id/featured_tags`, `announcements` | any valid token |
@@ -185,9 +185,30 @@ That extension is therefore **opt-in and owner-scoped**, not on by default:
     answers the first post again.
 - **`DELETE /api/v1/statuses/:id`** deletes a post of the owner and answers it as
   it was. Each account that got the post gets a `Delete`. Any other id is `404`.
-  Its pictures stay for one more day (see [Pictures](#pictures)).
-  **Known gap:** it also deletes a post that came from the site, which an app MUST
-  NOT do (see [Full support](../mastodon-client-api.md#full-support), point 4).
+  Its pictures stay for one more day (see [Pictures](#pictures)). A post that did
+  not come from an app is `422`, and nothing is sent (see
+  [Full support](../mastodon-client-api.md#full-support), point 4).
+- **`PUT /api/v1/statuses/:id`** (edit) changes a post that came from an app, and
+  answers it with the same `id` and with `edited_at`. The limits of a new post
+  apply.
+  - As in Mastodon, the request has the whole post: a picture, a content warning or
+    `sensitive` that it leaves out goes away. `media_attributes` changes the
+    alternative text and the focus of a picture.
+  - Each account that got the post gets an `Update`. When nothing changes, nothing
+    is sent.
+  - **The readers stay the same.** A `visibility` that is not that of the post is
+    `422`; Mastodon ignores it. A `public` or `unlisted` post also goes to the
+    accounts that the new text names. In a `private` or `direct` post, a handle of
+    someone who did not get the post is `422`. An account that the new text does
+    not name any more gets the edit too, because it has the post.
+  - A post that did not come from an app is `422`, and nothing is sent, not even a
+    lookup of a handle. A post that is not the owner's is `404`.
+  - `in_reply_to_id` and `language` are ignored. A `poll` is `422`.
+- **`GET /api/v1/statuses/:id/source`** answers the text and the content warning as
+  the owner typed them, only for a post that the owner can edit. For a post from
+  before this was kept, they come from the HTML.
+- **`GET /api/v1/statuses/:id/history`** answers each version of a held post, oldest
+  first, also of someone else's post. Neither call needs `allowWrites`.
 - **`POST /api/v1/statuses/:id/favourite`, `/reblog`, `/bookmark`** and their
   undos (`/unfavourite`, `/unreblog`, `/unbookmark`), with the scope
   `write:favourites`, `write:statuses` or `write:bookmarks`. Backed by `MastodonBackend.setInteraction?`, which MUST send
@@ -232,12 +253,15 @@ That extension is therefore **opt-in and owner-scoped**, not on by default:
   same rules, for each notification that is in the group at that time
   (`MastodonBackend.dismissNotificationGroup?`). A new one makes the group again,
   without the old ones. A key that names no group is no error, as in Mastodon.
-- **Not yet:** an edit (`PUT /api/v1/statuses/:id`).
-- **Backend seam:** `MastodonBackend.publishStatus?` and `.deleteStatus?`
+- **`POST`, `PUT` and `DELETE` under `/api/v2/filters`**, with the scope
+  `write:filters`: see [Filters](#filters). They need no backend method.
+- **Backend seam:** `MastodonBackend.publishStatus?`, `.editStatus?`,
+  `.deleteStatus?`, `.statusSource?` and `.statusHistory?`
   (optional — a backend without one leaves its route `404` even when
-  `allowWrites` is set). `publishStatus` answers a `BackendRefusal` when it
-  publishes nothing. `@dwk/activitypub`'s adapter implements them over the
-  internal `POST <actor>/__client/publish` and `/__client/delete` DO routes.
+  `allowWrites` is set). Each but the last can answer a `BackendRefusal`,
+  and has then changed nothing. `@dwk/activitypub`'s adapter implements them over the
+  internal `__client/publish`, `/edit`, `/delete`, `/typed` and `/versions` DO
+  routes.
 - **`follow_requests` (#473):** `GET /api/v1/follow_requests` (read, not
   `allowWrites`-gated — matches the other read routes) lists pending
   followers as synthesized remote `Account`s. `POST
@@ -295,6 +319,51 @@ That extension is therefore **opt-in and owner-scoped**, not on by default:
   - Limits: name 100, note 2000, field label and value 255 characters each, 10
     fields. A field needs both parts, and a URL with credentials is refused.
 
+## Filters
+
+The owner can filter posts by a keyword, or one post by its id
+([Mastodon's documentation](https://docs.joinmastodon.org/methods/filters/)). The
+server marks a post, and **the app hides it**, as in Mastodon 4: no post is left
+out of an answer, and notifications, the unread count and push messages stay the
+same.
+
+| Endpoint under `/api/v2/filters` | Answer |
+| --- | --- |
+| `GET` and `POST` on the list; `GET`, `PUT` and `DELETE /:id` | `Filter` |
+| `GET` and `POST /:id/keywords`; `GET`, `PUT` and `DELETE /keywords/:id` | `FilterKeyword` |
+| `GET` and `POST /:id/statuses`; `GET` and `DELETE /statuses/:id` | `FilterStatus` |
+
+- A `DELETE` answers `{}`. An id that is not there is `404`.
+- **`Status.filtered`** has one `FilterResult` for each filter that matches, in
+  every answer that has a post. Its `Filter` has no `keywords` or `statuses`. The
+  result does not depend on the view: the app compares it with the `context` of
+  the filter (`home`, `notifications`, `public`, `thread` or `account`).
+- **Text:** the content warning, the text of the post and the alternative texts
+  of its media. `keyword_matches` has the first match only. Upper and lower case
+  are the same. A `whole_word` has no letter, digit or `_` beside it, in any
+  script; an end that is a sign, as in `#web`, needs nothing.
+- **Boosts:** the boost and the post in it have the same result. A quoted post
+  has its own, and it does not mark the post that quotes it.
+- **`expires_in`** is in seconds. An empty value or `null` is "never"; when it is
+  absent, the end stays as it is. An expired filter marks nothing, and stays in
+  the list, so that the owner can use it again.
+- **`keywords_attributes`** adds a keyword, changes the one with the `id`, or
+  removes it with `_destroy`. One request changes all that it names, or nothing.
+  `whole_word` is `true` when it is absent: that is what Mastodon does, although
+  its documentation gives no default.
+- **Actions:** `warn` (also when it is absent) and `hide`. `blur` is `422`:
+  Mastodon 4.4 added it, this package reports 4.2.0, and Ice Cubes drops a whole
+  page of posts for an action that it does not know.
+- **Limits:** a title has 256 characters at most and a keyword 512, as in
+  Mastodon. Extra spaces go: a phone adds one after a word that it suggests, and
+  the text of a post has none. Only a post that the backend holds can be added to a filter.
+- Parameters come from the query, a form or JSON. Ice Cubes puts a new keyword in
+  the query of its `POST`.
+
+A new route that answers with a post MUST give the filters to `statusEntity`
+(`statusFilters` in `filters.ts`). Without them, the app shows what the owner
+does not want to see.
+
 ## Pictures
 
 The owner's app can upload pictures, with an alternative text for each, and put
@@ -339,7 +408,8 @@ need the owner's token with `write` or `write:media`.
   its address answers `404` from then on, and the next upload or delete removes
   the file. The pictures of a deleted post get one more day, because "delete and
   redraft" in an app uses them again; `delete_media=true` on the delete removes
-  them at once.
+  them at once. A picture that an edit takes away also gets one more day. After
+  that, the history of the post does not show it.
 - **Known gap:** only a delete through this API lets go of the pictures. After a
   `Delete` that is sent straight to the actor's outbox, the files stay.
 
@@ -476,8 +546,10 @@ because other servers show it.
 `mastodon_codes` (single-use via conditional UPDATE, expiry-indexed,
 opportunistically pruned), `mastodon_tokens` (hash-keyed),
 `mastodon_markers` (≤2 rows), `mastodon_media` (one row for each uploaded
-picture, for as long as it is there), and `mastodon_push_subscriptions` (at most
-one row for each token, with the token [sealed](#access-tokens)). Strongly
+picture, for as long as it is there), `mastodon_push_subscriptions` (at most
+one row for each token, with the token [sealed](#access-tokens)), and
+`mastodon_filters`, `mastodon_filter_keywords` and `mastodon_filter_statuses`
+(see [Filters](#filters)). Strongly
 consistent reads on every request —
 **never KV**. No `requires` edge onto `indieauth`; the binding name is shared
 so composers deduplicate onto one auth database.
@@ -730,8 +802,10 @@ for the full cursor contract (`max_received_at`/`since_received_at`/
   as in the owner's own posts, gets `<baseUrl>/tags/<name>`, because apps need
   an address; this site has no page there. A tag with a different shape is left
   out. An app that opens a hashtag asks for its
-  [timeline](#public-and-hashtag-timelines)), `emojis: []`, `card: null`, `poll: null`, and `quote`
-  (Mastodon 4.5's `Quote`; see below).
+  [timeline](#public-and-hashtag-timelines)), `emojis: []`, `card: null`, `poll: null`,
+  `edited_at` (AS2 `updated`, when it is later than `published`),
+  `filtered` (see [Filters](#filters)), and `quote` (Mastodon 4.5's `Quote`; see
+  below).
 - **`quote`**: `null` unless the post quotes another post the backend holds
   locally (`BackendEntry.quote`, hydrated like a bare-IRI boost). The quoted
   post is recognized from FEP-044f `quote`, Pleroma/Akkoma `quoteUrl`,
