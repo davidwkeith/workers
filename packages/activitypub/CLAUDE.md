@@ -114,7 +114,13 @@ Also contributes a read-only `@dwk/mcp` tool (`createActivitypubMcpTools` →
   `#findNotification`); do not add a second rule. Code that stores, changes or
   removes a post must send its event too. Never `await` one in the path of a
   request, and read or cancel the body of each answer of the object, because an
-  open one keeps it in memory.
+  open one keeps it in memory. `#config` can be `null` in `#streamPublished`, as for
+  scheduled posts.
+- **Scheduled posts.** `client-scheduled.ts` has the posts from an app that go out
+  later; `#publishScheduled` publishes them from the alarm with the same
+  `#storePost` as `#clientPublish`. Its transaction must stay free of an `await`, or
+  a post can go out twice or not at all. `#config` can be `null` there: use
+  `#iris()` in `#storePost` and in what it calls.
 - **Lists of accounts.** `client-lists.ts` has the owner's lists. A member must be
   followed: the trigger `client_list_unfollow` removes it with its `following` row,
   so never replace that `DELETE` with an update of the row. Code that follows a new

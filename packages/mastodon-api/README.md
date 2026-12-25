@@ -90,6 +90,10 @@ With `allowWrites: true` in the config, an app that the owner approved with the
   position and other data about the owner are taken out before a file is stored.
   Anyone who has the address of a picture can see it, also when the post is
   private, as in Mastodon
+- write a post now that goes out later: `scheduled_at` in `POST /api/v1/statuses`,
+  at least 5 minutes ahead. `GET /api/v1/scheduled_statuses` lists the posts that
+  wait, `PUT /api/v1/scheduled_statuses/:id` changes the time and `DELETE` cancels
+  the post. Nobody else can see the post before its time
 - edit a post that came from an app: `PUT /api/v1/statuses/:id`. It cannot change
   who sees the post
 - delete a post that came from an app: `DELETE /api/v1/statuses/:id`. An app can
@@ -116,7 +120,8 @@ With `allowWrites: true` in the config, an app that the owner approved with the
   `/reject`
 - filter posts by a keyword, or one by one: the calls under
   [`/api/v2/filters`](https://docs.joinmastodon.org/methods/filters/). Your server
-  marks a post that matches, and the app hides it. Nothing is sent to anyone
+  marks a post that matches, and the app hides it. Nothing is sent to anyone.
+  Older apps can use `/api/v1/filters` for the same filters
 - dismiss notifications: `POST /api/v1/notifications/:id/dismiss` and
   `POST /api/v1/notifications/clear`. The replies, likes and boosts stay on the
   posts

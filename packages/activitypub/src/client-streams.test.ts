@@ -3,7 +3,12 @@
  * events go out, to whom, and that a connection stays while the object sleeps.
  * The protocol itself is tested in `@dwk/mastodon-api`.
  */
-import { env, evictDurableObject, runInDurableObject } from "cloudflare:test";
+import {
+  env,
+  evictDurableObject,
+  runDurableObjectAlarm,
+  runInDurableObject,
+} from "cloudflare:test";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -401,6 +406,34 @@ describe("live updates", () => {
     expect(edited.id).toBe(sent.id);
     await send("DELETE", `/${sent.id}`);
     expect(await app.nextIs("delete")).toEqual({ id: sent.id });
+  });
+
+  it("sends a scheduled post when it goes out, also after a sleep", async () => {
+    const { site, token, app } = await start(undefined, undefined, {
+      editableProfile: true,
+    });
+    const send = (body: Record<string, string>) =>
+      site.api("POST", "/api/v1/statuses", token, body);
+    const { id } = (await (await send({ status: "First" })).json()) as Json;
+    await app.nextIs("update");
+    const later = new Date(Date.now() + 3_600_000).toISOString();
+    const scheduled = await send({
+      status: "Later",
+      in_reply_to_id: String(id),
+      scheduled_at: later,
+    });
+    expect(scheduled.status).toBe(200);
+    await evictDurableObject(site.stub);
+    await site.sql(`UPDATE scheduled_post SET next_at = 1`);
+    // As at the hour itself: no request came before, so there is no config.
+    await runDurableObjectAlarm(site.stub);
+    const status = await app.nextIs("update");
+    expect(status).toMatchObject({
+      content: "<p>Later</p>",
+      in_reply_to_id: id,
+      account: { display_name: "The owner" },
+    });
+    expect(status).toEqual((await site.list(HOME, token))[0]);
   });
 
   it("waits for the name of an account that is new here", async () => {

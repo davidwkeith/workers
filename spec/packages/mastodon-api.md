@@ -52,7 +52,7 @@ calls stay out and when the reported version goes up.
 | `GET`/`POST /api/v1/markers` | account token | D1 `mastodon_markers` |
 | stub roster (below) | per-route | static bodies |
 
-**Stubs** (`200`, empty-but-valid, data-driven roster): `/api/v1/filters`,
+**Stubs** (`200`, empty-but-valid, data-driven roster):
 `/api/v1/custom_emojis` (public),
 `/api/v1/announcements`, `/api/v1/follow_requests`, `/api/v1/conversations`,
 `/api/v1/preferences` (defaults
@@ -111,7 +111,7 @@ routes are in the next section.
 | --- | --- |
 | `accounts/verify_credentials` | `read:accounts` or `profile` |
 | `accounts/:id`, `accounts/:id/followers`, `accounts/:id/following`, `accounts/search`, `accounts/lookup`, `preferences`, `suggestions` (v1 and v2) | `read:accounts` |
-| `timelines/home`, `timelines/public`, `timelines/tag/:hashtag`, `statuses` (several by id), `statuses/:id`, `statuses/:id/context`, `statuses/:id/source`, `statuses/:id/history`, `statuses/:id/favourited_by`, `statuses/:id/reblogged_by`, `accounts/:id/statuses`, `conversations`, `markers` | `read:statuses` |
+| `timelines/home`, `timelines/public`, `timelines/tag/:hashtag`, `statuses` (several by id), `statuses/:id`, `statuses/:id/context`, `statuses/:id/source`, `statuses/:id/history`, `statuses/:id/favourited_by`, `statuses/:id/reblogged_by`, `accounts/:id/statuses`, `scheduled_statuses`, `scheduled_statuses/:id`, `conversations`, `markers` | `read:statuses` |
 | `POST markers` | `write:statuses` |
 | `notifications` (v1 and v2), `notifications/:id`, `notifications/unread_count` | `read:notifications` |
 | `search` (v2) | `read:search` |
@@ -175,8 +175,9 @@ That extension is therefore **opt-in and owner-scoped**, not on by default:
     post. A `direct` post that names nobody is `422` too.
   - `media_ids` names at most 4 uploaded [pictures](#pictures), which show in
     that order.
-  - What the package cannot do yet is `422`, never a post without it: `poll`,
-    `quoted_status_id` and `scheduled_at`. `language` is ignored.
+  - `scheduled_at` keeps the post for later: see [Scheduled posts](#scheduled-posts).
+  - What the package cannot do yet is `422`, never a post without it: `poll` and
+    `quoted_status_id`. `language` is ignored.
   - A blank text without a picture is `422`, and so is one over 500 characters, counted [as
     Mastodon does](https://docs.joinmastodon.org/user/posting/#text): 23 for a
     web address, and a mention without its server.
@@ -209,6 +210,9 @@ That extension is therefore **opt-in and owner-scoped**, not on by default:
   before this was kept, they come from the HTML.
 - **`GET /api/v1/statuses/:id/history`** answers each version of a held post, oldest
   first, also of someone else's post. Neither call needs `allowWrites`.
+- **`PUT`** and **`DELETE /api/v1/scheduled_statuses/:id`**, with the scope
+  `write:statuses` (`MastodonBackend.scheduled?`): see
+  [Scheduled posts](#scheduled-posts).
 - **`POST /api/v1/statuses/:id/favourite`, `/reblog`, `/bookmark`** and their
   undos (`/unfavourite`, `/unreblog`, `/unbookmark`), with the scope
   `write:favourites`, `write:statuses` or `write:bookmarks`. Backed by `MastodonBackend.setInteraction?`, which MUST send
@@ -255,7 +259,7 @@ That extension is therefore **opt-in and owner-scoped**, not on by default:
   - The activity behind it MUST stay stored. The thread, the counts of the post
     and the backfeed still read it. Nothing is sent to anyone.
   - An id that the list does not show is `404`, also a second time.
-- **`POST`, `PUT` and `DELETE` under `/api/v2/filters`**, with the scope
+- **`POST`, `PUT` and `DELETE` under `/api/v2/filters` and `/api/v1/filters`**, with the scope
   `write:filters`: see [Filters](#filters). They need no backend method.
 - **Backend seam:** `MastodonBackend.publishStatus?`, `.editStatus?`,
   `.deleteStatus?`, `.statusSource?` and `.statusHistory?`
@@ -362,9 +366,71 @@ same.
 - Parameters come from the query, a form or JSON. Ice Cubes puts a new keyword in
   the query of its `POST`.
 
+**Older apps** use the
+[version 1 calls](https://docs.joinmastodon.org/methods/filters/#get-v1): `GET`
+and `POST /api/v1/filters`, and `GET`, `PUT` and `DELETE /api/v1/filters/:id`.
+They MUST show and change the same stored filters, and have the same scopes and
+opt-in. The entity is `V1::Filter`.
+
+- One keyword is one version 1 filter, with the id of the keyword. A filter that
+  has only posts does not show.
+- `POST` makes a filter with one keyword, and the `phrase` is its title too.
+  `irreversible` is the action `hide`. As in Mastodon 4, the server drops nothing
+  for it.
+- `PUT` on a keyword that has others beside it changes `phrase` and `whole_word`
+  only. A change of `context`, `irreversible` or `expires_in` is `422`, because it
+  would change the other keywords, which the app does not show there.
+- The title changes with the `phrase` only when both are the same and the filter
+  has no other keyword. Mastodon always replaces it, and a title that the owner
+  gave in a newer app would be lost.
+- `DELETE` removes the keyword. With the last one the filter goes too, when it has
+  no posts. Mastodon keeps an empty filter then.
+
 A new route that answers with a post MUST give the filters to `statusEntity`
 (`statusFilters` in `filters.ts`). Without them, the app shows what the owner
 does not want to see.
+
+## Scheduled posts
+
+The owner writes a post in an app and chooses when it goes out
+([Mastodon's documentation](https://docs.joinmastodon.org/methods/scheduled_statuses/)).
+`MastodonBackend.scheduled?` keeps the post and publishes it. Without it, a new
+post with a time is `422`, `GET /api/v1/scheduled_statuses` is `[]`, and the other
+three calls are `404`.
+
+| Endpoint | Answer |
+| --- | --- |
+| `POST /api/v1/statuses` with `scheduled_at` | the `ScheduledStatus`, not a `Status` |
+| `GET /api/v1/scheduled_statuses` | the posts that wait, the latest made first, in pages (20, at most 40) with a `Link` |
+| `GET /api/v1/scheduled_statuses/:id` | one of them; `404` once it is out |
+| `PUT /api/v1/scheduled_statuses/:id` | the same with a new `scheduled_at`. Nothing else can change: an app deletes the post and makes a new one |
+| `DELETE /api/v1/scheduled_statuses/:id` | `{}`. The post never goes out |
+
+- **The post goes out one time**, and the same people get it as without
+  `scheduled_at`. Before that, nobody else can see it or learn of it. Its id as a
+  `Status` is a new one, and `created_at` is the time when it went out.
+- **The time** MUST be more than 5 minutes from now, for a new post and for a change;
+  otherwise it is `422` with Mastodon's text. Mastodon publishes a new post at once
+  when its time is in the past. Here that is `422` too, because a post that goes out
+  cannot be taken back. A time without a zone is in UTC, as in Mastodon. A text that
+  is not an ISO 8601 date and time is `422`.
+- **What is wrong is refused at once:** a post that could not go out now is refused
+  when it is scheduled, because later nobody would learn of it. So the handles are
+  looked up then, and not when the post goes out. A reply goes out also when the
+  post that it answers was deleted in the meantime; Mastodon drops it without a word.
+- **Limit:** 300 posts wait at most, as in Mastodon. Mastodon's limit of 25 for one
+  day is against spam, and it has no use for one owner.
+- **Two presses make one post**, as for a post that goes out now. The time is part of
+  the request.
+- **Pictures** belong to the post from the start, so nothing deletes them. After a
+  `DELETE` they are free for one more day. Tusky changes a scheduled post by a
+  `DELETE` and a new post with the same pictures.
+- **`params`** has what the app sent. `visibility` always has a value, because Tusky
+  refuses `null`. `in_reply_to_id` is text and not a number: JavaScript would round a
+  number of this size. `application_id` is always 0; Mastodon's documentation says to
+  ignore it.
+- `allowWrites` stops a change, but not a post that waits already. To stop that one,
+  the owner cancels it before `allowWrites` goes off.
 
 ## Pictures
 
