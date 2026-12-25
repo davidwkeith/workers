@@ -620,8 +620,8 @@ function createdAt(published: unknown, fallback: number): string {
   return new Date(Number.isNaN(time) ? fallback : time).toISOString();
 }
 
-/** An AS2 time in ms since the epoch, or `NaN`. */
-function parseTime(value: unknown): number {
+/** An ISO 8601 time in ms since the epoch, or `NaN`; without an offset, in UTC. */
+export function parseTime(value: unknown): number {
   const match = typeof value === "string" && ISO_DATE_RE.exec(value);
   return match
     ? Date.parse(match[1] && !match[2] ? `${match[0]}Z` : match[0])

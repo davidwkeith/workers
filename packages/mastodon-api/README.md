@@ -72,7 +72,8 @@ instance: {
 }
 ```
 
-`content` is HTML. Without a privacy policy, its call answers `404`.
+`content` is HTML. Without a privacy policy, its call answers `404`. Phanpy and Elk
+offer the rules when you report an account.
 
 Everyone can ask for these, for the number of public posts in each of the last 12
 weeks, and for the directory, which has only you. The lists of servers that yours

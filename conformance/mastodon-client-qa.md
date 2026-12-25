@@ -362,7 +362,8 @@ The site needs `rules` in its `instance` config.
 
 - [ ] In Ice Cubes, open Settings, then the information about the server: the rules
       are there.
-- [ ] In Phanpy, open the form to report a post: it offers the rules.
+- [ ] In Phanpy, report a post of a test account for a rule: the form offers the rules,
+      and sends the report with no error.
 
 No app that we examined (Ice Cubes, Phanpy and Elk) shows the privacy policy, the
 extended description, the activity or the directory. Test those with a request.

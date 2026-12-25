@@ -9,8 +9,13 @@ import type { BackendLists } from "./backend-lists.js";
 import type { BackendStreams } from "./streaming.js";
 import type { BackendScheduled } from "./backend-scheduled.js";
 
-/** Why the owner reports an account. This server has no rules to break. */
-export const REPORT_CATEGORIES = ["other", "spam", "legal"] as const;
+/** Why the owner reports an account; `violation` is of a rule of this site. */
+export const REPORT_CATEGORIES = [
+  "other",
+  "spam",
+  "legal",
+  "violation",
+] as const;
 
 export interface BackendReportInput {
   /** The actor IRI of the reported account. */

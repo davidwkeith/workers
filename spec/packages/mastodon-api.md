@@ -970,8 +970,10 @@ only the moderators of the other server can act on a report.
 - Each of `status_ids` MUST be a held post of the account, or a post that the
   account relayed as a group; else the answer is `404` and nothing is kept or sent.
   At most 40 posts, and 1000 characters in the comment.
-- The server has no rules. So `category=violation` or a `rule_ids` is `422`, as in
-  Mastodon for a rule that is not there. `forward_to_domains`, which only Mastodon's
+- `rule_ids` are ids of the [rules of this site](#server-information). As in Mastodon,
+  they make the `category` `violation`, and that category without a rule, or with one
+  that is not there, is `422`. The other moderators do not get the rules, so the owner
+  says in the comment what is wrong. `forward_to_domains`, which only Mastodon's
   own web page sends, is ignored.
 - The parameters can be in a form, in JSON or in the query: Ice Cubes puts them in
   the query. It sends no `forward`, so its reports are only kept.

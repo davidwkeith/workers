@@ -14,6 +14,7 @@ import type { InstanceDocument, MastodonApiConfig } from "./config.js";
 import {
   instanceV1Entity,
   instanceV2Entity,
+  parseTime,
   ruleEntities,
 } from "./entities.js";
 import { recordNotFound } from "./errors.js";
@@ -53,7 +54,7 @@ export async function handleInstanceV2(ctx: RouteContext): Promise<Response> {
 export function assertInstanceMetadata({ instance }: MastodonApiConfig): void {
   for (const name of ["privacyPolicy", "extendedDescription"] as const) {
     const document = instance[name];
-    if (document && Number.isNaN(Date.parse(document.updatedAt))) {
+    if (document && Number.isNaN(parseTime(document.updatedAt))) {
       throw new Error(
         `@dwk/mastodon-api: \`instance.${name}.updatedAt\` is not an ISO 8601 date`,
       );
@@ -71,7 +72,7 @@ function documentEntity({
   content,
   updatedAt,
 }: InstanceDocument): Record<string, unknown> {
-  return { updated_at: new Date(updatedAt).toISOString(), content };
+  return { updated_at: new Date(parseTime(updatedAt)).toISOString(), content };
 }
 
 /**
@@ -117,7 +118,7 @@ export async function handleActivity(ctx: RouteContext): Promise<Response> {
   const thisWeek = now - ((now - FIRST_MONDAY) % WEEK_MS);
   const first = thisWeek - (WEEKS_OF_ACTIVITY - 1) * WEEK_MS;
   const posts = await backend.weeklyPosts(first);
-  const joined = Date.parse(account.createdAt ?? "") || 0;
+  const joined = parseTime(account.createdAt) || 0;
   return Response.json(
     Array.from({ length: WEEKS_OF_ACTIVITY }, (_, weeksAgo) => {
       const start = thisWeek - weeksAgo * WEEK_MS;

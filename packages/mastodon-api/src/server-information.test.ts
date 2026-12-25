@@ -82,16 +82,25 @@ describe("the texts about the server", () => {
     });
   });
 
-  it.each(["privacyPolicy", "extendedDescription"])(
-    "fails at startup for a %s with a wrong date",
-    (name) => {
-      expect(() =>
-        createMastodonApi(
-          instance({ [name]: { content: "", updatedAt: "last week" } }),
-        ),
-      ).toThrow(`instance.${name}.updatedAt`);
-    },
-  );
+  it("reads a time without an offset as UTC", async () => {
+    const privacyPolicy = { content: "", updatedAt: "2026-12-24T10:00" };
+    expect(
+      await json(
+        get("/api/v1/instance/privacy_policy", instance({ privacyPolicy })),
+      ),
+    ).toMatchObject({ updated_at: "2026-12-24T10:00:00.000Z" });
+  });
+
+  // `Date.parse` reads the last two.
+  it.each(
+    ["privacyPolicy", "extendedDescription"].flatMap((name) =>
+      ["last week", "1", "Dec 24, 2026"].map((date) => [name, date]),
+    ),
+  )("fails at startup for a %s of %j", (name, updatedAt) => {
+    expect(() =>
+      createMastodonApi(instance({ [name!]: { content: "", updatedAt } })),
+    ).toThrow(`instance.${name}.updatedAt`);
+  });
 });
 
 describe("GET /api/v1/instance/activity", () => {
@@ -145,6 +154,18 @@ describe("GET /api/v1/instance/activity", () => {
     const of = (name: string) => weeks.map((entry) => entry[name]).join("");
     expect(of("logins")).toBe("111000000000");
     expect(of("registrations")).toBe("001000000000");
+  });
+
+  it("reads the date of joining as the account does", async () => {
+    const weeks = await activity({
+      ...testConfig,
+      account: { username: "owner", createdAt: "Dec 10, 2026" },
+      backend,
+    });
+    // Not ISO 8601, so the account has the default date, 1970.
+    expect(weeks.every(({ registrations }) => registrations === "0")).toBe(
+      true,
+    );
   });
 
   it("is a 404 when the posts are not known", async () => {
