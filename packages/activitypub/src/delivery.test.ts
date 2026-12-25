@@ -102,17 +102,18 @@ describe("deliverActivity", () => {
     expect(result).toEqual<DeliveryResult>({
       ok: true,
       status: 202,
-      profile: "rfc9421",
+      profile: "cavage",
     });
+    // One knock, which a peer that answers 202 to everything can read too.
     expect(fetchImpl).toHaveBeenCalledOnce();
     const init = (fetchImpl as unknown as ReturnType<typeof vi.fn>).mock
       .calls[0]![1] as RequestInit;
     const headers = init.headers as Record<string, string>;
-    expect(headers["Signature-Input"]).toContain(
-      'keyid="https://example.com/users/bob#main-key"',
+    expect(headers["Signature-Input"]).toBeUndefined();
+    expect(headers.Signature).toContain(
+      'keyId="https://example.com/users/bob#main-key"',
     );
-    expect(headers.Signature).toMatch(/^sig1=:/);
-    expect(headers["Content-Digest"]).toMatch(/^sha-256=:/);
+    expect(headers.Digest).toMatch(/^SHA-256=/);
     expect(headers.Date).toBeTruthy();
   });
 
@@ -138,7 +139,7 @@ describe("deliverActivity", () => {
       .calls[0]![1] as RequestInit;
     const headers = init.headers as Record<string, string>;
     expect(headers["User-Agent"]).toBe(TEST_UA);
-    expect(headers["Signature-Input"]).toContain('keyid="');
+    expect(headers.Signature).toContain('keyId="');
   });
 
   it("releases its timeout after a successful delivery", async () => {
@@ -167,12 +168,12 @@ describe("deliverActivity", () => {
     }
   });
 
-  it("double-knocks with draft-cavage when RFC 9421 is rejected", async () => {
+  it("double-knocks with RFC 9421 when draft-cavage is rejected", async () => {
     const pem = await privateKeyPem();
     const fetchImpl = vi.fn(async (_url: string, init?: RequestInit) => {
       const headers = init?.headers as Record<string, string>;
       return new Response(null, {
-        status: headers["Signature-Input"] ? 401 : 202,
+        status: headers["Signature-Input"] ? 202 : 401,
       });
     }) as unknown as typeof fetch;
 
@@ -187,20 +188,20 @@ describe("deliverActivity", () => {
     expect(result).toEqual<DeliveryResult>({
       ok: true,
       status: 202,
-      profile: "cavage",
+      profile: "rfc9421",
     });
     const calls = (fetchImpl as unknown as ReturnType<typeof vi.fn>).mock
       .calls as [string, RequestInit][];
     expect(calls).toHaveLength(2);
     const second = calls[1]![1].headers as Record<string, string>;
-    expect(second["Signature-Input"]).toBeUndefined();
-    expect(second.Signature).toContain(
-      'keyId="https://example.com/users/bob#main-key"',
+    expect(second["Signature-Input"]).toContain(
+      'keyid="https://example.com/users/bob#main-key"',
     );
-    expect(second.Digest).toMatch(/^SHA-256=/);
+    expect(second.Signature).toMatch(/^sig1=:/);
+    expect(second["Content-Digest"]).toMatch(/^sha-256=:/);
   });
 
-  it("skips the RFC 9421 knock for a known draft-cavage peer", async () => {
+  it("skips the draft-cavage knock for a known RFC 9421 peer", async () => {
     const pem = await privateKeyPem();
     const fetchImpl = vi.fn(
       async () => new Response(null, { status: 202 }),
@@ -212,16 +213,15 @@ describe("deliverActivity", () => {
       { keyId: "k", privateKeyPem: pem },
       fetchImpl,
       TEST_UA,
-      { preference: "cavage" },
+      { preference: "rfc9421" },
     );
 
-    expect(result).toEqual({ ok: true, status: 202, profile: "cavage" });
+    expect(result).toEqual({ ok: true, status: 202, profile: "rfc9421" });
     expect(fetchImpl).toHaveBeenCalledOnce();
     const init = (fetchImpl as unknown as ReturnType<typeof vi.fn>).mock
       .calls[0]![1] as RequestInit;
     const headers = init.headers as Record<string, string>;
-    expect(headers["Signature-Input"]).toBeUndefined();
-    expect(headers.Signature).toContain('keyId="k"');
+    expect(headers["Signature-Input"]).toContain('keyid="k"');
   });
 
   it.each([404, 410, 422, 500])(
@@ -244,7 +244,7 @@ describe("deliverActivity", () => {
 
   it("classifies a 4xx as a permanent (non-retryable) failure", async () => {
     const pem = await privateKeyPem();
-    // Both knocks rejected: the draft-cavage answer is the one reported.
+    // Both knocks rejected: the RFC 9421 answer is the one reported.
     const fetchImpl = (async () =>
       new Response("bad", { status: 400 })) as unknown as typeof fetch;
     const result = await deliverActivity(

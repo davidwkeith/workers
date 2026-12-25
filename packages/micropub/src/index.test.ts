@@ -3133,7 +3133,7 @@ describe("@dwk/micropub fediverse syndication", () => {
         body: {
           "@context": "https://www.w3.org/ns/activitystreams",
           type: "Delete",
-          object: OBJECT,
+          object: { id: OBJECT, type: "Tombstone" },
           to: ["https://www.w3.org/ns/activitystreams#Public"],
           cc: ["https://social.example/users/alice/followers"],
         },
@@ -3236,7 +3236,9 @@ describe("@dwk/micropub fediverse syndication", () => {
       const res = await send("update", { action: "update", url, replace });
       expect(res.status).toBe(204);
       await Promise.all(waited);
-      expect(calls).toMatchObject([{ type: "Delete", object: OBJECT }]);
+      expect(calls).toMatchObject([
+        { type: "Delete", object: { id: OBJECT, type: "Tombstone" } },
+      ]);
       expect((await syndicationOf(url)) ?? []).toEqual([]);
     });
 
@@ -3257,7 +3259,9 @@ describe("@dwk/micropub fediverse syndication", () => {
       expect(await syndicationOf(url)).toEqual([OBJECT]);
       answer = created;
       await update({ content: ["Edited"] });
-      expect(calls).toMatchObject([{ type: "Delete", object: OBJECT }]);
+      expect(calls).toMatchObject([
+        { type: "Delete", object: { id: OBJECT, type: "Tombstone" } },
+      ]);
       expect(await syndicationOf(url)).toBeUndefined();
     });
 
@@ -3287,7 +3291,7 @@ describe("@dwk/micropub fediverse syndication", () => {
         await Promise.all(waited);
         expect(calls).toMatchObject([
           { kind: "note" },
-          { type: "Delete", object: OBJECT },
+          { type: "Delete", object: { id: OBJECT, type: "Tombstone" } },
         ]);
         expect(await syndicationOf(url)).toBeUndefined();
       },

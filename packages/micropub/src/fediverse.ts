@@ -397,7 +397,8 @@ export async function retractFediverseCopies(
           body: JSON.stringify({
             "@context": "https://www.w3.org/ns/activitystreams",
             type: "Delete",
-            object,
+            // Pixelfed takes a `Delete` only in this form.
+            object: { id: object, type: "Tombstone" },
             to: ["https://www.w3.org/ns/activitystreams#Public"],
             cc: [`${actor}/followers`],
           }),
