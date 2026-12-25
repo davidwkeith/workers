@@ -286,6 +286,29 @@ describe("ecdsa-jcs-2019", () => {
     });
   }
 
+  it("limits the proofs, and the length of a signature", async () => {
+    const { privateJwk, multikeyVm } = await ed25519Material();
+    const secured = await addProof(
+      sampleDoc(),
+      await importSigner(privateJwk),
+      { verificationMethod: VM_ID },
+    );
+    let resolved = 0;
+    const verify = (proof: JsonObject["proof"]) =>
+      verifyProof({ ...secured, proof } as JsonObject, {
+        resolveVerificationMethod: () => {
+          resolved += 1;
+          return multikeyVm;
+        },
+      });
+    const proof = secured.proof as JsonObject;
+    const many = await verify(Array.from({ length: 11 }, () => proof));
+    expect(many.errors).toEqual(["document has more than 10 proofs"]);
+    const long = await verify({ ...proof, proofValue: `z${"2".repeat(2000)}` });
+    expect(long.errors[0]).toMatch(/too long/);
+    expect(resolved).toBe(0);
+  });
+
   it("rejects an Ed25519 Multikey for an EC proof", async () => {
     const { privateJwk } = await ecMaterial("P-256");
     const { multikeyVm } = await ed25519Material();

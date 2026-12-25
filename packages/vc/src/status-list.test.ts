@@ -18,6 +18,17 @@ import {
 
 const storeEnv = env as unknown as VcStatusStoreEnv;
 
+describe("the size of a status list", () => {
+  it("decodes 1 MB, and refuses a list that is larger than 4 MB", async () => {
+    const bits = await decodeBitstring(
+      await encodeBitstring(new Uint8Array(1024 * 1024)),
+    );
+    expect(bits).toHaveLength(1024 * 1024);
+    const large = await encodeBitstring(new Uint8Array(4 * 1024 * 1024 + 1));
+    await expect(decodeBitstring(large)).rejects.toThrow(/too large/);
+  });
+});
+
 describe("bitstring bit operations", () => {
   it("is most-significant-bit-first within a byte", () => {
     const bits = new Uint8Array(1);

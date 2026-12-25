@@ -35,6 +35,9 @@ signature primitives, making this a low-marginal-cost capability.
   `proof.verificationMethod` is the issuer's, the `id` of the resolved DID
   document is that DID, and the document has the method in `assertionMethod`. The
   `controller` that a document states can refuse a method, never vouch for it.
+- **Limits of a check:** it is open to all. A request has at most 256 KB and a
+  credential 10 proofs, a base58 value 1024 characters and a status list 4 MB when
+  it is decoded. The status list is read only when the proof is correct.
 - Optionally manage a revocation status list (D1-backed) when revocation is in
   scope.
 

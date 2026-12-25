@@ -466,6 +466,9 @@ async function verifySingleProof(
   return ok ? null : "signature verification failed";
 }
 
+/** The most proofs to verify: each one can need a request for its key. */
+const MAX_PROOFS = 10;
+
 /**
  * Verify the Data Integrity proof(s) on `document`. A document with no proof, or
  * any proof that fails, yields `verified: false` with the reasons collected in
@@ -478,6 +481,12 @@ export async function verifyProof(
   const proofs = asProofArray(document.proof);
   if (proofs.length === 0) {
     return { verified: false, errors: ["document has no proof"] };
+  }
+  if (proofs.length > MAX_PROOFS) {
+    return {
+      verified: false,
+      errors: [`document has more than ${MAX_PROOFS} proofs`],
+    };
   }
   const errors: string[] = [];
   for (const proof of proofs) {
