@@ -117,7 +117,11 @@ export async function handleEditStatus(
   const raw = await readFields(ctx.request);
   const form = statusForm(raw);
   const { mediaIds, status, spoilerText, sensitive } = form;
-  const error = form.error ?? textError(form);
+  const error =
+    form.error ??
+    (form.scheduledAt
+      ? "A published post cannot be scheduled"
+      : textError(form));
   if (error) return invalid(error);
   const texts = readAttributes(raw["media_attributes"]);
   if (typeof texts === "string") return invalid(texts);

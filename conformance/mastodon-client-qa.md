@@ -255,6 +255,21 @@ reports. Never report a real person as a test. With `allowWrites` on:
       that.
 - [ ] Your outbox and your profile do not show a report.
 
+## Scheduled posts (not run yet)
+
+In Tusky and then in Phanpy, with `allowWrites` on. Ice Cubes cannot schedule a post
+on the server. Another account on a Mastodon server follows the owner.
+
+- [ ] Write a post with a picture, and schedule it for 10 minutes from now. It is in
+      the list of scheduled posts, and not on the profile.
+- [ ] After that time it is in the home timeline of the other account, one time, with
+      the picture. It is no longer in the list of scheduled posts.
+- [ ] Schedule a post, and change its text and its time in the app: only the new one
+      is in the list, and only that one goes out.
+- [ ] Schedule a post for 6 minutes from now, and delete it: it never goes out.
+- [ ] Schedule a post for 2 minutes from now: the app does not permit it, or shows
+      "The scheduled date must be in the future".
+
 ## Profile editing (not run yet)
 
 `conformance.dwk.io` sets `editableProfile`, so this can be tested there before
