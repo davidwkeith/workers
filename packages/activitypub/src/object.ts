@@ -186,6 +186,8 @@ import {
   type IntegritySigner,
 } from "./integrity.js";
 import { isForwardable } from "./forwarding.js";
+import { MAX_INBOX_BODY_BYTES } from "./body.js";
+import { InboxQuota } from "./inbox-quota.js";
 import type { ActivityPubEnv, WebPushEnv } from "./config.js";
 
 /**
@@ -650,6 +652,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
   readonly #sql: SqlStorage;
   /** The lists of accounts that the owner made in an app. */
   readonly #lists: ClientLists;
+  readonly #quota: InboxQuota;
   /** The accounts and hashtags on the owner's profile. */
   readonly #featured: ClientFeatured;
   /**
@@ -1034,6 +1037,18 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     // row out of the public outbox collection and the NodeInfo counts. NULL
     // (every pre-existing row) reads as public.
     this.#ensureColumn("outbox", "restricted", "INTEGER");
+    // The inbox row that a forward sends on. NULL for each other delivery, which
+    // has its text in `json`.
+    if (this.#ensureColumn("delivery", "inbox_seq", "INTEGER")) {
+      // One time: what is above the limit, from before there was one, is not
+      // shown any more, because a page of such rows can be too much for the
+      // memory. The rows stay. `1` tells them from what a moderator removed.
+      this.#sql.exec(
+        `UPDATE inbox SET removed_at = 1
+           WHERE removed_at IS NULL AND length(json) > ?`,
+        MAX_INBOX_BODY_BYTES,
+      );
+    }
     // What the owner typed in the app that sent this post or edit, as JSON
     // (`AppText`). NULL for what did not come from an app: the site has the
     // original of that, so an app MUST NOT change or delete it (#679).
@@ -1169,6 +1184,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       );
     }
     this.#lists = new ClientLists(this.#sql);
+    this.#quota = new InboxQuota(this.#sql);
     this.#featured = new ClientFeatured(this.#sql);
     this.#serverBlocks = new ServerBlocks(this.#sql);
     this.#polls = new ClientPolls(this.#sql);
@@ -1745,9 +1761,10 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
 
   async #handleInbox(request: Request): Promise<Response> {
     const config = this.#config!;
+    const body = await request.text();
     let activity: ActivityObject;
     try {
-      activity = (await request.json()) as ActivityObject;
+      activity = JSON.parse(body) as ActivityObject;
     } catch {
       return text(400, "Malformed activity JSON");
     }
@@ -1790,20 +1807,29 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     if (signerHost) this.#closeCircuit(signerHost);
 
     const id = activity.id;
-    if (typeof id === "string" && id.length > 0) {
-      if (this.#alreadySeen(id)) {
-        return new Response(null, {
-          status: 202,
-          headers: { [OUTCOME_HEADER]: ApOutcome.InboxDuplicate },
-        });
-      }
-      this.#recordSeen(id);
+    const hasId = typeof id === "string" && id.length > 0;
+    if (hasId && this.#alreadySeen(id)) {
+      return new Response(null, {
+        status: 202,
+        headers: { [OUTCOME_HEADER]: ApOutcome.InboxDuplicate },
+      });
     }
+    // Before the id is recorded, so that the peer can send it again later.
+    if (
+      !this.#isFollowed(author) &&
+      !this.#quota.take(signerHost ?? "unknown", body.length)
+    ) {
+      return new Response("Too many activities today", {
+        status: 429,
+        headers: { "retry-after": "3600" },
+      });
+    }
+    if (hasId) this.#recordSeen(id);
 
     // Reaching here means the activity id was not already seen (the dedup check
     // above returns 202 early for a duplicate). A truthy `firstSeen` is what
     // §7.1.2 requires before considering inbox forwarding.
-    const firstSeen = typeof id === "string" && id.length > 0;
+    const firstSeen = hasId;
 
     const type = typeof activity.type === "string" ? activity.type : "";
     switch (type) {
@@ -2663,19 +2689,48 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     if (!this.#referencesLocalObject(activity, config.iris)) return;
 
     // Re-deliver the activity exactly as received (verbatim) to our followers.
-    const body = JSON.stringify(activity);
-    let forwarded = false;
-    for (const row of this.#sql
-      .exec<{
-        inbox: string | null;
-      }>(`SELECT inbox FROM followers WHERE inbox IS NOT NULL`)
-      .toArray()) {
-      if (row.inbox) {
-        this.#enqueueDelivery(row.inbox, body);
-        forwarded = true;
-      }
-    }
-    if (forwarded) await this.#armAlarm();
+    // The inbox row has the text, so that not each delivery is a copy of it.
+    const row = this.#sql
+      .exec<{ seq: number }>(
+        `SELECT seq FROM inbox WHERE id = ? AND json = ?`,
+        activity.id as string,
+        JSON.stringify(activity),
+      )
+      .toArray()[0];
+    if (!row) return;
+    this.#sql.exec(
+      `INSERT INTO delivery (inbox, json, attempts, next_at, inbox_seq)
+         SELECT DISTINCT inbox, '', 0, ?, ? FROM followers
+           WHERE inbox IS NOT NULL AND inbox != ''`,
+      Date.now(),
+      row.seq,
+    );
+    await this.#armAlarm();
+  }
+
+  /** Whether the owner follows `actor`. */
+  #isFollowed(actor: string): boolean {
+    return (
+      this.#sql
+        .exec(
+          `SELECT 1 FROM following WHERE actor = ? AND state = 'accepted'`,
+          actor,
+        )
+        .toArray().length > 0
+    );
+  }
+
+  /** Whether `iri` is something that the owner published, and did not delete. */
+  #isOwnPublished(iri: string): boolean {
+    return (
+      this.#sql
+        .exec(
+          `SELECT 1 FROM outbox WHERE (id = ?1 OR json_extract(json, '$.object.id') = ?1)
+             AND COALESCE(restricted, 0) = 0 LIMIT 1`,
+          iri,
+        )
+        .toArray().length > 0 && !this.#ownPostDeleted(iri)
+    );
   }
 
   /**
@@ -2695,7 +2750,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
 
   /**
    * Whether the activity references — via `object`, `target`, `inReplyTo`, or
-   * `tag` — an object WE own, i.e. an IRI under this actor's resources. The
+   * `tag` — an object WE own, i.e. one that this actor published. The
    * `inReplyTo` may sit on the wrapped object (e.g. a `Create`'s `Note`), so we
    * inspect both the activity and its embedded object.
    */
@@ -2716,7 +2771,8 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     }
     for (const ref of refs) {
       for (const iri of referenceIris(ref)) {
-        if (isLocalResource(iri, iris)) return true;
+        if (isLocalResource(iri, iris) && this.#isOwnPublished(iri))
+          return true;
       }
     }
     return false;
@@ -6495,9 +6551,9 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       accounts: new Set<string | undefined>(),
     }));
     const since = (today - HASHTAG_HISTORY_DAYS + 1) * DAY_MS;
-    const rows = this.#sql
-      .exec<ClientRow>(
-        `SELECT * FROM (
+    // One row at a time: all of them can be too much for the memory.
+    const rows = this.#sql.exec<ClientRow & Record<string, SqlStorageValue>>(
+      `SELECT * FROM (
            SELECT 0 AS source, seq, json, received_at, relayed_by FROM inbox
              WHERE seq IN (SELECT seq FROM post_tag
                              WHERE tag = ?1 AND source = 0 AND at >= ?2)
@@ -6508,11 +6564,10 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
              WHERE seq IN (SELECT seq FROM post_tag
                              WHERE tag = ?1 AND source = 1 AND at >= ?2))
            ORDER BY received_at DESC LIMIT ?3`,
-        tag,
-        since,
-        MAX_COUNTED_POSTS,
-      )
-      .toArray();
+      tag,
+      since,
+      MAX_COUNTED_POSTS,
+    );
     for (const row of rows) {
       const activity = JSON.parse(row.json) as ActivityObject;
       const author = actorIri(activity.actor);
@@ -9003,15 +9058,13 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         params: [MAX_SEARCHED_ROWS, ...filter.params],
       });
     }
-    const rows = this.#sql
-      .exec<ClientRow & Record<string, SqlStorageValue>>(
-        `SELECT * FROM (${parts.map((part) => part.sql).join(" UNION ALL ")})
+    const rows = this.#sql.exec<ClientRow & Record<string, SqlStorageValue>>(
+      `SELECT * FROM (${parts.map((part) => part.sql).join(" UNION ALL ")})
            ORDER BY received_at DESC, source DESC, seq DESC LIMIT ?`,
-        ...parts.flatMap((part) => part.params),
-        MAX_SEARCH_CANDIDATES,
-      )
-      .toArray();
-    const found = rows.filter((row) => {
+      ...parts.flatMap((part) => part.params),
+      MAX_SEARCH_CANDIDATES,
+    );
+    const isFound = (row: ClientRow): boolean => {
       const { actor, object } = JSON.parse(row.json) as ActivityObject;
       const shape = objectType(object);
       const id = objectId(object);
@@ -9033,7 +9086,10 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       // replaced, and not a post that claims another author's id.
       const held = this.#resolveLocalObject(id);
       return held?.source === 0 && held.seq === row.seq;
-    });
+    };
+    // One row at a time: all of them can be too much for the memory.
+    const found: ClientRow[] = [];
+    for (const row of rows) if (isFound(row)) found.push(row);
     // The words are in the last edit, and the id of the post is that of the row
     // that published it.
     return found.map((row) => {
@@ -9464,11 +9520,16 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       .exec<{
         seq: number;
         inbox: string;
-        json: string;
+        json: string | null;
         attempts: number;
       }>(
-        `SELECT seq, inbox, json, attempts FROM delivery WHERE next_at <= ?
-           ORDER BY next_at ASC LIMIT ?`,
+        // The owner's own activities first. A forward whose activity is not
+        // there any more has no text.
+        `SELECT seq, inbox, attempts, CASE WHEN inbox_seq IS NULL THEN json ELSE
+             (SELECT i.json FROM inbox i WHERE i.seq = inbox_seq AND i.removed_at IS NULL)
+           END AS json
+           FROM delivery WHERE next_at <= ?
+           ORDER BY inbox_seq IS NOT NULL, next_at ASC LIMIT ?`,
         now,
         DELIVERY_BATCH,
       )
@@ -9481,8 +9542,9 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     }
 
     for (const row of due) {
-      if (!signer) {
-        // No signing key configured: we can never deliver. Drop the row.
+      const { json } = row;
+      if (!signer || json === null) {
+        // No signing key configured, or no text: we can never deliver.
         this.#sql.exec(`DELETE FROM delivery WHERE seq = ?`, row.seq);
         continue;
       }
@@ -9515,9 +9577,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       try {
         // FEP-8b32: this actor's own activities carry an integrity proof; a
         // forwarded/relayed one is left as-is (see `signOwnActivity`).
-        const body = integrity
-          ? await signOwnActivity(row.json, integrity)
-          : row.json;
+        const body = integrity ? await signOwnActivity(json, integrity) : json;
         const result = await deliverActivity(
           row.inbox,
           body,
@@ -9532,7 +9592,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         else this.#recordCircuitFailure(targetHost);
         if (result.ok) {
           this.#sql.exec(`DELETE FROM delivery WHERE seq = ?`, row.seq);
-          this.#recordFollowTry(row.json, result.status);
+          this.#recordFollowTry(json, result.status);
           if (result.profile === "cavage" && preference !== "cavage") {
             this.#sql.exec(
               `INSERT INTO sig_pref (host, profile, at) VALUES (?, 'cavage', ?)
@@ -9547,7 +9607,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
           });
         } else if (!result.retryable) {
           this.#sql.exec(`DELETE FROM delivery WHERE seq = ?`, row.seq);
-          this.#recordFollowTry(row.json, result.status);
+          this.#recordFollowTry(json, result.status);
           this.#logDelivery(ActivityPubLogEvent.DeliveryFailed, {
             targetHost,
             status: result.status,
@@ -9560,7 +9620,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
             row.seq,
             row.attempts,
           );
-          this.#recordFollowTry(row.json, result.status);
+          this.#recordFollowTry(json, result.status);
           this.#logDelivery(ActivityPubLogEvent.DeliveryFailed, {
             targetHost,
             status: result.status,
@@ -9582,7 +9642,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
             row.seq,
             row.attempts,
           );
-          this.#recordFollowTry(row.json, 0);
+          this.#recordFollowTry(json, 0);
           this.#logDelivery(ActivityPubLogEvent.DeliveryFailed, {
             targetHost,
             status: 0,
@@ -9805,6 +9865,14 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         continue;
       }
       const now = Date.now();
+      const profile = JSON.stringify(doc);
+      const isCached =
+        this.#sql
+          .exec(`SELECT 1 FROM actor_cache WHERE actor = ?`, row.actor)
+          .toArray().length > 0;
+      if (!isCached && !this.#isFollowed(row.actor)) {
+        this.#quota.add(hostFromUrl(row.actor) ?? "unknown", profile.length);
+      }
       // No longer only on a list: the owner opened it, or it was active here.
       this.#sql.exec(
         `INSERT INTO actor_cache (actor, json, fetched_at, first_seen_at)
@@ -9812,7 +9880,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
            ON CONFLICT(actor) DO UPDATE SET json = excluded.json,
              fetched_at = excluded.fetched_at, listed_at = NULL`,
         row.actor,
-        JSON.stringify(doc),
+        profile,
         now,
         this.#firstSeenAt(row.actor) ?? now,
       );

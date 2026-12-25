@@ -25,7 +25,7 @@ import {
   type JsonValue,
 } from "./as2.js";
 import { authorizationsIri } from "./featured-collections.js";
-import { readRequestBodyCapped } from "./body.js";
+import { MAX_INBOX_BODY_BYTES, readRequestBodyCapped } from "./body.js";
 import { buildAssertionMethod } from "./integrity.js";
 import {
   buildNodeInfo20,
@@ -535,7 +535,10 @@ export function createActivityPub(
         if (isSharedInbox) return text(405, "Method Not Allowed");
         return forwardToDo(resolved, env, request.url, { method });
       }
-      const bodyBytes = await readRequestBodyCapped(request);
+      const bodyBytes = await readRequestBodyCapped(
+        request,
+        MAX_INBOX_BODY_BYTES,
+      );
       if (bodyBytes === null) {
         emit(resolved, "warn", ActivityPubLogEvent.SignatureRejected, {
           reason: "body_too_large",

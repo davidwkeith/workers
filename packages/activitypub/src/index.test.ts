@@ -305,7 +305,7 @@ describe("inbox", () => {
       verifyInboxSignature: acceptAll,
     });
     const handler = createActivityPub(config);
-    const oversized = "x".repeat(3 * 1024 * 1024); // over the 2 MB cap
+    const oversized = "x".repeat(256 * 1024 + 1); // over the 256 KB cap
     const res = await handler(
       new Request(`${actorUrl(config)}/inbox`, {
         method: "POST",

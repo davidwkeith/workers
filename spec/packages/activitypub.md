@@ -284,6 +284,13 @@ calls under `/api/v1/profile`, `spec/packages/mastodon-api.md`).
   (`forwarding.ts`). It stores the others, and does not forward them. Thus it does
   not forward activities with the `@context` documents of Pleroma, Akkoma, Lemmy
   or GoToSocial, or with extension names at the top level (a Misskey reaction).
+- **Limits of the inbox.** An activity can have 256 KB (`413`). Larger ones from
+  before this limit stay stored with `removed_at = 1`, and no read shows them. Accounts that the
+  owner does not follow can store 10 MB per server and 100 MB together each day;
+  over that, the answer is `429` with `Retry-After`, and the activity is not
+  recorded, so that the peer can send it again (`inbox-quota.ts`). A forward needs
+  something that the owner published and did not delete. It refers to the stored
+  activity, goes one time to each inbox, and waits for the owner's own deliveries.
 - Inbound `POST /inbox`: verify the HTTP signature, dedup by activity `id`, and
   handle `Follow` / `Undo` / `Create` / `Update` / `Like` / `EmojiReact` /
   `Announce` / `Delete` / `Move`. A `Delete` removes a follower only when its

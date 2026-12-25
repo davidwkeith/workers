@@ -22,6 +22,12 @@
 export const MAX_BODY_BYTES = 2 * 1024 * 1024;
 
 /**
+ * Cap on an activity from another server (256 KB). The actor's object keeps it,
+ * and a list reads many of them at once.
+ */
+export const MAX_INBOX_BODY_BYTES = 256 * 1024;
+
+/**
  * Read a request body as a `Uint8Array`, refusing bodies larger than
  * `maxBytes`.
  *
