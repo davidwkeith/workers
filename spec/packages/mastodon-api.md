@@ -111,7 +111,7 @@ routes are in the next section.
 | --- | --- |
 | `accounts/verify_credentials` | `read:accounts` or `profile` |
 | `accounts/:id`, `accounts/:id/followers`, `accounts/:id/following`, `accounts/search`, `accounts/lookup`, `preferences`, `suggestions` (v1 and v2) | `read:accounts` |
-| `timelines/home`, `timelines/public`, `timelines/tag/:hashtag`, `timelines/direct`, `timelines/link`, `statuses` (several by id), `statuses/:id`, `statuses/:id/context`, `statuses/:id/source`, `statuses/:id/history`, `statuses/:id/favourited_by`, `statuses/:id/reblogged_by`, `accounts/:id/statuses`, `scheduled_statuses`, `scheduled_statuses/:id`, `conversations`, `markers` | `read:statuses` |
+| `timelines/home`, `timelines/public`, `timelines/tag/:hashtag`, `timelines/direct`, `timelines/link`, `statuses` (several by id), `statuses/:id`, `statuses/:id/context`, `statuses/:id/source`, `statuses/:id/history`, `statuses/:id/favourited_by`, `statuses/:id/reblogged_by`, `polls/:id`, `accounts/:id/statuses`, `scheduled_statuses`, `scheduled_statuses/:id`, `conversations`, `markers` | `read:statuses` |
 | `POST markers` | `write:statuses` |
 | `notifications` (v1 and v2), `notifications/:id`, `notifications/:group_key` (v2), `notifications/unread_count` (v1 and v2) | `read:notifications` |
 | `notifications/:group_key/accounts` (v2) | `read:notifications` or `write:notifications`: [Mastodon's documentation](https://docs.joinmastodon.org/methods/grouped_notifications/#get-group-accounts) has the second one, and [its code](https://github.com/mastodon/mastodon/blob/v4.3.0/app/controllers/api/v2/notifications/accounts_controller.rb) the first |
@@ -178,8 +178,9 @@ That extension is therefore **opt-in and owner-scoped**, not on by default:
     post. A `direct` post that names nobody is `422` too.
   - `media_ids` names at most 4 uploaded [pictures](#pictures), which show in
     that order.
+  - `poll` adds a [poll](#polls).
   - `scheduled_at` keeps the post for later: see [Scheduled posts](#scheduled-posts).
-  - What the package cannot do yet is `422`, never a post without it: `poll` and
+  - What the package cannot do yet is `422`, never a post without it:
     `quoted_status_id`. `language` is ignored.
   - A blank text without a picture is `422`, and so is one over 500 characters, counted [as
     Mastodon does](https://docs.joinmastodon.org/user/posting/#text): 23 for a
@@ -207,7 +208,8 @@ That extension is therefore **opt-in and owner-scoped**, not on by default:
     not name any more gets the edit too, because it has the post.
   - A post that did not come from an app is `422`, and nothing is sent, not even a
     lookup of a handle. A post that is not the owner's is `404`.
-  - `in_reply_to_id` and `language` are ignored. A `poll` is `422`.
+  - `in_reply_to_id` and `language` are ignored. The poll of a post stays as it is
+    (see [Polls](#polls)).
 - **`GET /api/v1/statuses/:id/source`** answers the text and the content warning as
   the owner typed them, only for a post that the owner can edit. For a post from
   before this was kept, they come from the HTML.
@@ -233,6 +235,8 @@ That extension is therefore **opt-in and owner-scoped**, not on by default:
 - **`POST /api/v1/statuses/:id/pin`, `/mute`** and their undos (`/unpin`,
   `/unmute`), with the scope `write:accounts` or `write:mutes`: see [Likes, boosts,
   pins and muted threads](#likes-boosts-pins-and-muted-threads).
+- **`POST /api/v1/polls/:id/votes`**, with the scope `write:statuses`
+  (`MastodonBackend.vote?`): see [Polls](#polls).
 - **`POST /api/v1/tags/:name/follow` and `/unfollow`**, with the scope
   `write:follows` (`MastodonBackend.setHashtagFollowing?`): see
   [Public and hashtag timelines](#public-and-hashtag-timelines).
@@ -446,6 +450,7 @@ three calls are `404`.
 - **Pictures** belong to the post from the start, so nothing deletes them. After a
   `DELETE` they are free for one more day. Tusky changes a scheduled post by a
   `DELETE` and a new post with the same pictures.
+- **A [poll](#polls)** opens when the post goes out, so `expires_in` counts from then.
 - **`params`** has what the app sent. `visibility` always has a value, because Tusky
   refuses `null`. `in_reply_to_id` is text and not a number: JavaScript would round a
   number of this size. `application_id` is always 0; Mastodon's documentation says to
@@ -717,6 +722,7 @@ entry endpoints) rather than erroring.
 | `GET /api/v1/statuses/:id` | account token | `MastodonBackend.entry(id)` |
 | `GET /api/v1/statuses` | account token | `MastodonBackend.entry(id)` for each `id[]` (at most 20, else `422`); a status that is not held is left out |
 | `GET /api/v1/statuses/:id/favourited_by`, `/reblogged_by` | account token | `MastodonBackend.interactedBy()`; `404` for a status that is not held (see [Likes, boosts, pins and muted threads](#likes-boosts-pins-and-muted-threads)) |
+| `GET /api/v1/polls/:id` | account token | the poll of `MastodonBackend.entry(id)`; `404` for a status that is not held or has no poll (see [Polls](#polls)) |
 | `GET /api/v1/statuses/:id/context` | account token | `MastodonBackend.context(id)`: the held posts above (at most 40) and below (at most 60) in the thread; what is not held is left out |
 | `GET /api/v1/accounts/:id` | bearer | owner (config) or reversibly-decoded remote id + `MastodonBackend.actorProfile()` (cached profile and counts) |
 | `GET /api/v1/accounts/:id/statuses` | account token | owner id → `MastodonBackend.ownStatuses()` (own outbox posts); remote ids → `MastodonBackend.accountStatuses()` (only the posts already held; nothing is fetched); undecodable ids → `404` |
@@ -1017,6 +1023,45 @@ another account would show that the owner has a tie to it. For the same reason,
   anyone. A thread is known as far as its posts are held
   ([details](activitypub.md#muted-threads)).
 
+### Polls
+
+A post has a poll when its AS2 object is a
+[`Question`](https://docs.joinmastodon.org/spec/activitypub/#Question) with options
+in `oneOf` or `anyOf`. Without options, it is a post and `poll` is `null`.
+
+- **`Status.poll`** and `GET /api/v1/polls/:id` give the
+  [`Poll`](https://docs.joinmastodon.org/entities/Poll/). A post has at most one
+  poll, so the `id` of the poll is that of the post. `expires_at` comes from
+  `closed`, or else from `endTime`, and `voters_count` from `votersCount`; each one
+  is `null` when the author's server does not give it. `votes_count` of an option is
+  `null` while the author hides the results. `voted` is `true` for the owner's own
+  poll, as in Mastodon, so that no app offers to vote in it.
+- **`POST /api/v1/polls/:id/votes`** takes `choices[]`, the positions of the options
+  from 0, from the body or the query: Ice Cubes sends them in the query. It answers
+  the poll with the vote in it.
+  - It is `422`, with the reason in Mastodon's words, for a poll that ended, an
+    option that is not there, the owner's own poll and a second vote. In a poll with
+    `multiple`, a later vote for one more option is permitted, and for the same
+    option it is refused.
+  - Only the author of the poll can learn of the vote
+    ([how](activitypub.md#polls)).
+- **`POST /api/v1/statuses`** takes `poll`, from JSON or a form: `options`,
+  `expires_in` (seconds), `multiple` and `hide_totals`. The limits are Mastodon's, and
+  `Instance` tells them to apps: 2 to 4 different options of at most 50 characters
+  each, and an end after 5 minutes to 1 month. The post needs a text, and cannot also
+  have a picture. A request that does not follow this is `422`. An empty `poll` is no
+  poll.
+- **An edit does not change the poll.** Mastodon deletes the poll when the edit leaves
+  it out, and Ice Cubes always leaves it out, so here no `poll` means that it stays. A
+  `poll` with the same options is accepted, and its `expires_in` is ignored: an app
+  sends the time that is left, or its default. Different options are `422`, and so
+  are a poll for a post without one, and a picture.
+- `statuses/:id/history` gives the options of each version. A
+  [filter](#filters) also finds a word in an option.
+- The results are those that the author's server sent last. Mastodon asks that server
+  again when a user opens a poll. This package does not.
+- There is no notification of the type `poll` when a poll ends.
+
 ### Reports
 
 `POST /api/v1/reports` [reports](https://docs.joinmastodon.org/methods/reports/) an
@@ -1129,7 +1174,8 @@ for the full cursor contract (`max_received_at`/`since_received_at`/
   as in the owner's own posts, gets `<baseUrl>/tags/<name>`, because apps need
   an address; this site has no page there. A tag with a different shape is left
   out. An app that opens a hashtag asks for its
-  [timeline](#public-and-hashtag-timelines)), `emojis: []`, `card: null`, `poll: null`,
+  [timeline](#public-and-hashtag-timelines)), `emojis: []`, `card: null`,
+  `poll` (see [Polls](#polls)),
   `edited_at` (AS2 `updated`, when it is later than `published`),
   `filtered` (see [Filters](#filters)), and `quote` (Mastodon 4.5's `Quote`; see
   below).

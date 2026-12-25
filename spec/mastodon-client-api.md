@@ -353,6 +353,7 @@ the binding acceptance test is real clients (see Conformance).
 | `/api/v1/conversations`, `/api/v1/conversations/:id`, `GET /api/v1/timelines/direct` | `__client/conversations`, `__client/direct`. `GET /api/v1/conversations` was a stub. |
 | `/api/v1/domain_blocks` | `__client/server_blocks` |
 | `GET /api/v1/tags/:name` (also `/follow`, `/unfollow`), `GET /api/v1/followed_tags` | `__client/hashtag`, `__client/followed_tags` |
+| `GET /api/v1/polls/:id`, `POST /api/v1/polls/:id/votes` | `entry(id)`, and `__client/vote` |
 | `POST /api/v1/reports` | `__client/report` |
 | `GET`/`POST /api/v1/markers` | D1 `mastodon_markers` (two rows: `home` + `notifications` read positions) |
 | `GET /api/v1/notifications` | `__client/notifications` |
@@ -409,7 +410,7 @@ headers, which is how every client pages.
 Pure functions in `@dwk/mastodon-api`, fixture-tested:
 
 - **Timeline** (`Status`): `Create` rows whose `object_type` is a post shape
-  (`Note`/`Article`/`Page`/`Video`) plus `Announce` rows. Object `content`
+  (`Note`/`Article`/`Page`/`Video`/`Question`) plus `Announce` rows. Object `content`
   passes through a small allowlist HTML sanitizer at read time (the stored
   JSON is attacker-supplied; budget-friendly — no heavy sanitizer deps).
   `attachment` → `media_attachments` (type, `url`, `description` ← `name`,

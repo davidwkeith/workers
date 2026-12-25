@@ -45,6 +45,7 @@ import {
   uploadStore,
 } from "./media.js";
 import { MAX_ATTACHMENTS } from "./media-limits.js";
+import { hasPoll, pollInput } from "./poll.js";
 import { createMediaStore } from "./media-store.js";
 import { readTime, scheduledStatusEntity } from "./scheduled-statuses.js";
 import { createMastodonStore } from "./store.js";
@@ -67,7 +68,7 @@ interface StatusForm extends Omit<BackendPublishInput, "pictures"> {
   readonly mediaIds: readonly string[];
   /** When the post goes out, as the app sent it. Absent: now. */
   readonly scheduledAt?: string;
-  /** Something in the request that would be lost, so it is refused. */
+  /** Something in the request that is wrong or would be lost. */
   readonly error?: string;
 }
 
@@ -85,11 +86,18 @@ function statusLength(text: string): number {
   ].length;
 }
 
+/** An object for names from a request: `__proto__` is a name like any other. */
+const noFields = (): Record<string, unknown> =>
+  Object.create(null) as Record<string, unknown>;
+
+const listOf = (value: unknown): unknown[] =>
+  Array.isArray(value) ? value : [];
+
 /** The fields of a JSON or form body; none when it is empty or malformed. */
 export async function readFields(
   request: Request,
 ): Promise<Record<string, unknown>> {
-  let raw: Record<string, unknown> = {};
+  let raw = noFields();
   const contentType = request.headers.get("content-type") ?? "";
   if (contentType.includes("application/json")) {
     try {
@@ -105,28 +113,33 @@ export async function readFields(
       const form = await request.formData();
       for (const [key, value] of form) {
         if (typeof value !== "string") continue;
-        // `media_ids[]` is a list. Of `poll[options][]` only its presence
-        // matters, because polls are refused.
+        // `media_ids[]` is a list, and so is `media_ids[0]`.
         const [name = key] = key.split("[");
         const before = raw[name];
+        // `poll[expires_in]` and `poll[options][]` are fields of one object.
+        const [, part, isList] =
+          /^\w+\[(?!\d+\])(\w+)\](\[\d*\])?$/.exec(key) ?? [];
+        if (part) {
+          const fields =
+            before && !Array.isArray(before) && typeof before === "object"
+              ? (before as Record<string, unknown>)
+              : noFields();
+          fields[part] = isList ? [...listOf(fields[part]), value] : value;
+          raw[name] = fields;
+          continue;
+        }
         // `media_attributes[][id]` is a list of objects. As in Rails, a field
         // that the last object has already begins the next one.
         const [, field] = /^\w+\[\]\[(\w+)\]$/.exec(key) ?? [];
         if (field) {
-          const items = (Array.isArray(before) ? before : []) as Record<
-            string,
-            unknown
-          >[];
+          const items = listOf(before) as Record<string, unknown>[];
           const last = items.at(-1);
           if (last && !(field in last)) last[field] = value;
           else items.push({ [field]: value });
           raw[name] = items;
           continue;
         }
-        raw[name] =
-          name === key
-            ? value
-            : [...(Array.isArray(before) ? (before as unknown[]) : []), value];
+        raw[name] = name === key ? value : [...listOf(before), value];
       }
     } catch {
       // Malformed body → empty fields, as above.
@@ -155,21 +168,25 @@ export function statusForm(
   const mediaIds = [
     ...new Set((Array.isArray(media) ? media : [media]).map(String)),
   ];
+  const poll = hasPoll(raw["poll"]) ? pollInput(raw["poll"]) : undefined;
   // Leaving one of these out without a word would publish something else than
   // the owner wrote, and an unknown visibility could show it to more people.
   const error =
     mediaIds.length > MAX_ATTACHMENTS
       ? `Cannot attach more than ${MAX_ATTACHMENTS} files`
-      : raw["poll"]
-        ? "Polls are not supported"
-        : string("quoted_status_id")
-          ? "Quote posts are not supported"
-          : raw["visibility"] && !visibility
-            ? "Visibility is not included in the list"
-            : undefined;
+      : typeof poll === "string"
+        ? poll
+        : poll && mediaIds.length > 0
+          ? "A post cannot have both a poll and media attachments"
+          : string("quoted_status_id")
+            ? "Quote posts are not supported"
+            : raw["visibility"] && !visibility
+              ? "Visibility is not included in the list"
+              : undefined;
   return {
     ...(error ? { error } : {}),
     ...(visibility ? { visibility } : {}),
+    ...(typeof poll === "object" ? { poll } : {}),
     ...(inReplyToId ? { inReplyToId } : {}),
     ...(idempotencyKey ? { idempotencyKey } : {}),
     ...(scheduledAt ? { scheduledAt } : {}),

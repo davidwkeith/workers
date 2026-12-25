@@ -30,6 +30,7 @@ import {
   uploadStore,
 } from "./media.js";
 import { pictureId } from "./media-limits.js";
+import { isPollOf, readPoll } from "./poll.js";
 import { createMediaStore, type PictureText } from "./media-store.js";
 import {
   ownStatus,
@@ -115,7 +116,8 @@ export async function handleEditStatus(
   if (refusal) return refusal;
 
   const raw = await readFields(ctx.request);
-  const form = statusForm(raw);
+  const { poll, ...fields } = raw;
+  const form = statusForm(fields);
   const { mediaIds, status, spoilerText, sensitive } = form;
   const error =
     form.error ??
@@ -134,6 +136,17 @@ export async function handleEditStatus(
     form.visibility !== visibility(current.activity, postObject(current))
   ) {
     return invalid("Visibility of a published post cannot change");
+  }
+  // Mastodon deletes the votes when the options change. An app that sends the poll
+  // back gives a new end too, so that is no sign that the owner wants to change it.
+  const before = readPoll(postObject(current));
+  if (!isPollOf(poll, before)) {
+    return invalid(
+      "The poll of a published post cannot change. Delete the post and write it again",
+    );
+  }
+  if (before && mediaIds.length > 0) {
+    return invalid("A post cannot have both a poll and media attachments");
   }
 
   const pictures = attachedPictures(ctx, current);

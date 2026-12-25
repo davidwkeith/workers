@@ -35,8 +35,11 @@ import { hostFromUrl } from "@dwk/log";
 import {
   createPushSender,
   encodeSnowflake,
+  isPollEnded,
+  isSamePoll,
   MAX_PINNED_STATUSES,
   MAX_SCHEDULED_STATUSES,
+  readPoll,
   type PushNotification,
   type PushPolicy,
   type PushSender,
@@ -71,6 +74,12 @@ import {
   notExclusive,
   type ListRefusal,
 } from "./client-lists.js";
+import {
+  ClientPolls,
+  isHidden as hidesResults,
+  readVote,
+  withResults,
+} from "./client-polls.js";
 import {
   ClientScheduled,
   refusedTime,
@@ -122,6 +131,7 @@ import {
   buildPostObject,
   classifyActivity,
   isValidPublished,
+  parseAppPost,
   parsePostInput,
   postAddressing,
   POST_CONTEXT,
@@ -176,6 +186,7 @@ export const ALARM_QUEUES = [
   "rejected_follow",
   "client_report",
   "push_queue",
+  "poll_update",
   "scheduled_post",
 ] as const;
 
@@ -414,6 +425,7 @@ const POST_SHAPES: readonly (string | undefined)[] = [
   "Article",
   "Page",
   "Video",
+  "Question",
 ];
 /**
  * The address of a list of followers, by its name: the author's document is not at
@@ -577,6 +589,8 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
   readonly #sql: SqlStorage;
   /** The lists of accounts that the owner made in an app. */
   readonly #lists: ClientLists;
+  /** The votes in polls. */
+  readonly #polls: ClientPolls;
   readonly #streams: ClientStreams;
   /** New activities whose live event waits for the profile of an actor. */
   #unnamed: { readonly seq: number; readonly actors: readonly string[] }[] = [];
@@ -1080,6 +1094,8 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     }
     this.#lists = new ClientLists(this.#sql);
     this.#serverBlocks = new ServerBlocks(this.#sql);
+    this.#polls = new ClientPolls(this.#sql);
+    this.#foldPollUpdates();
     this.#streams = new ClientStreams(this.ctx);
     this.#conversations = new ClientConversations(this.#sql);
     this.#scheduled = new ClientScheduled(this.#sql);
@@ -1147,6 +1163,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       // Resolve due auto-Accepts first so a newly-resolved inbox is attempted
       // in this same pass (see `alarm()`).
       const published = await this.#publishScheduled();
+      this.#processPollResults();
       const resolved = await this.#processPendingAccepts();
       this.#processProfileUpdate();
       const due = await this.#processDeliveries();
@@ -1397,6 +1414,12 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         return text(404, "not found");
       }
       return this.#clientPin(request);
+    }
+    if (path === `${pathOf(iris.id)}/__client/vote`) {
+      if (request.headers.get(INTERNAL_HEADERS.internal) !== "1") {
+        return text(404, "not found");
+      }
+      return this.#clientVote(request);
     }
     if (path === `${pathOf(iris.id)}/__client/mute_thread`) {
       if (request.headers.get(INTERNAL_HEADERS.internal) !== "1") {
@@ -1703,6 +1726,13 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         // another account's object and are exempt (handled below).
         if (!attributionMatches(activity)) {
           return text(403, "Embedded object attributedTo does not match actor");
+        }
+        // Neither a post nor for anyone else: a vote is a secret of the voter,
+        // and new results are part of the post that is stored already.
+        if (await this.#receiveVote(activity)) break;
+        if (this.#receivePollResults(activity)) {
+          this.#streamResults(activity.object, actorIri(activity.actor));
+          break;
         }
         await this.#storeInbox(activity);
         await this.#maybeForward(activity, firstSeen, config);
@@ -2125,6 +2155,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       object,
     );
     this.#sql.exec(`DELETE FROM client_interaction WHERE object = ?`, object);
+    this.#polls.forget(object);
   }
 
   /** Whether an actor is banned from this `Group` (#376). */
@@ -3720,6 +3751,9 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     // Only a post for the public is served to anyone who asks (`restricted`):
     // one for followers or for a few accounts reaches them by delivery alone.
     this.#insertOwnActivity(activityId, activity, !isForEveryone(activity));
+    if (input.poll) {
+      this.#schedulePollEnd(activity.object as Record<string, JsonValue>, iris);
+    }
 
     // Quiet-insert mode (#451, backfill): store the row and stop — no
     // follower fan-out, no community delivery, no alarm. `#clientPublish`
@@ -3733,6 +3767,274 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     return (
       this.#config?.iris ??
       (JSON.parse(this.#kvGet("iris")!) as ForwardedConfig["iris"])
+    );
+  }
+
+  /** The readers of one of the owner's polls get the results at its end. */
+  #schedulePollEnd(post: Record<string, JsonValue>, iris: ActorIris): void {
+    const { endsAt } = readPoll(post) ?? {};
+    this.#kvPut("iris", JSON.stringify(iris));
+    if (endsAt) this.#polls.schedule(post.id as string, endsAt);
+  }
+
+  /**
+   * Count a vote in one of the owner's polls. `true` when the activity is a vote,
+   * also one that does not count: a vote is not a post, and only the voter and
+   * this actor know of it.
+   *
+   * @see https://docs.joinmastodon.org/spec/activitypub/#Question
+   */
+  async #receiveVote(activity: ActivityObject): Promise<boolean> {
+    const vote = readVote(activity);
+    // It was on its way when the owner deleted the poll.
+    if (vote && this.#ownPostDeleted(vote.poll)) return true;
+    const post = vote ? this.#ownPost(vote.poll) : undefined;
+    const poll = readPoll(post);
+    if (!vote || !post || !poll) return false;
+    if (!poll.options.some(({ title }) => title === vote.choice)) return false;
+    const { iris } = this.#config!;
+    const voter = actorIri(activity.actor);
+    const readers = addressees({ to: post.to ?? null, cc: post.cc ?? null });
+    if (
+      voter === undefined ||
+      voter === iris.id ||
+      isPollEnded(poll) ||
+      !(
+        readers.has(PUBLIC_AUDIENCE) ||
+        readers.has(voter) ||
+        (readers.has(iris.followers) && this.#relationship(voter).followedBy)
+      ) ||
+      !this.#polls.cast(vote.poll, poll, voter, [vote.choice])
+    ) {
+      return true;
+    }
+    this.#storeResults(vote.poll, post, hidesResults(poll));
+    this.#schedulePollEnd(post, iris);
+    if (!hidesResults(poll)) this.#polls.scheduleResults(vote.poll);
+    // The results go to the voter too, and this finds the inbox.
+    if (isSafeTarget(voter)) this.#queueActorProfile(voter);
+    await this.#armAlarm();
+    return true;
+  }
+
+  /** Put the votes that this actor counted into one of the owner's polls. */
+  #storeResults(
+    iri: string,
+    post: Record<string, JsonValue>,
+    isHidden: boolean,
+    closed?: string,
+  ): void {
+    const votes = this.#polls.count(iri);
+    const results = withResults(
+      post,
+      (option) => (isHidden ? null : (votes.get(option) ?? 0)),
+      this.#polls.voters(iri).length,
+    );
+    this.#polls.store("outbox", iri, this.#iris().id, {
+      ...results,
+      type: "Question",
+      ...(closed ? { closed } : {}),
+    });
+  }
+
+  /**
+   * Send the results of the polls that are due: some time after a vote, and at the
+   * end, when nobody can vote any more. The `Update` goes to the readers of the
+   * post and to the voters. It is not in the outbox, where it would look like a
+   * post, and its number of rows would depend on the votes. `#config` can be `null`
+   * here (an alarm on a cold isolate).
+   */
+  #processPollResults(): void {
+    for (const iri of this.#polls.takeDue()) {
+      const before = this.#ownPost(iri);
+      const poll = readPoll(before);
+      if (!before || !poll) {
+        this.#polls.forget(iri);
+        continue;
+      }
+      const isEnded = isPollEnded(poll);
+      if (isEnded) {
+        const closed = new Date(poll.endsAt ?? Date.now()).toISOString();
+        this.#storeResults(iri, before, false, closed);
+      }
+      const { id } = this.#iris();
+      const post = this.#ownPost(iri)!;
+      const activity: Record<string, JsonValue> = {
+        "@context": POST_CONTEXT as JsonValue,
+        id: `${id}#updates/${crypto.randomUUID()}`,
+        type: "Update",
+        actor: id,
+        published: new Date().toISOString(),
+        ...(post.to === undefined ? {} : { to: post.to }),
+        ...(post.cc === undefined ? {} : { cc: post.cc }),
+        object: post,
+      };
+      // This one has the text of an edit that still waits, too.
+      this.#dropQueued(
+        iri,
+        ({ type, object: queued }) =>
+          type === "Update" && objectId(queued) === iri,
+      );
+      this.#deliverAddressed(
+        activity,
+        typeof post.audience === "string" ? post.audience : undefined,
+      );
+      this.#deliverToVoters(iri, activity);
+      this.#streamPublished(activity);
+      if (isEnded) this.#polls.forget(iri);
+      else if (poll.endsAt) this.#polls.schedule(iri, poll.endsAt);
+    }
+  }
+
+  /** Deliver news about a poll to the voters whom its addressing does not name. */
+  #deliverToVoters(iri: string, activity: Record<string, JsonValue>): void {
+    const voters = this.#polls.voters(iri);
+    if (voters.length === 0) return;
+    const iris = this.#iris();
+    const body = JSON.stringify(withoutBlindAddressing(activity));
+    const named = addressees(activity);
+    const toFollowers = isPubliclyAddressed(activity, iris);
+    const inboxes = new Set<string>();
+    for (const actor of voters) {
+      if (named.has(actor)) continue;
+      if (toFollowers && this.#hasFollowerInbox(actor)) continue;
+      const [known] = this.#sql
+        .exec<{ inbox: SqlStorageValue }>(
+          `SELECT COALESCE(json_extract(json, '$.endpoints.sharedInbox'),
+                           json_extract(json, '$.inbox')) AS inbox
+             FROM actor_cache WHERE actor = ?`,
+          actor,
+        )
+        .toArray();
+      if (typeof known?.inbox === "string") {
+        // The followers on the same server have it from there.
+        if (!toFollowers || !this.#isFollowerInbox(known.inbox)) {
+          inboxes.add(known.inbox);
+        }
+      } else if (isSafeTarget(actor)) this.#enqueuePendingDelivery(actor, body);
+    }
+    for (const inbox of inboxes) this.#enqueueDelivery(inbox, body);
+  }
+
+  /**
+   * New results of a poll that someone else published. Servers send them as an
+   * `Update` of the post, up to one every few minutes, so they go into the stored
+   * post and make no row of their own. `true` when there is nothing more to store:
+   * the text is the same, or the poll is not held. Of a real edit, only the
+   * results are taken here.
+   */
+  #receivePollResults(
+    { type, actor, object }: ActivityObject,
+    last?: number,
+  ): boolean {
+    const poll = readPoll(object);
+    const author = actorIri(actor);
+    const iri = objectId(object);
+    if (type !== "Update" || !poll || !author || !iri) return false;
+    if (!sameOrigin(author, iri)) return false;
+    const post = object as Record<string, JsonValue>;
+    const before = this.#polls.store("inbox", iri, author, post, last);
+    if (!before) return true;
+    if (!isSamePoll(readPoll(before), poll)) {
+      // Other options: as in Mastodon, the owner can vote again.
+      this.#polls.forget(iri);
+      return false;
+    }
+    return sameVersion(before, post);
+  }
+
+  /** Take the results that an older version stored as rows of their own. Once. */
+  #foldPollUpdates(): void {
+    if (this.#kvGet("pollUpdatesFolded")) return;
+    let rows: { seq: number; json: string }[] = [];
+    do {
+      rows = this.#sql
+        .exec<{ seq: number; json: string }>(
+          `SELECT seq, json FROM inbox
+             WHERE seq > ? AND object_type = 'Question' AND relayed_by IS NULL
+               AND ${INBOX_TYPE} = 'Update'
+             ORDER BY seq LIMIT 200`,
+          rows.at(-1)?.seq ?? 0,
+        )
+        .toArray();
+      for (const { seq, json } of rows) {
+        const activity = JSON.parse(json) as ActivityObject;
+        if (!this.#receivePollResults(activity, seq - 1)) continue;
+        this.#sql.exec(`DELETE FROM inbox WHERE seq = ?`, seq);
+        this.#forgetHashtags(seq);
+      }
+    } while (rows.length > 0);
+    this.#kvPut("pollUpdatesFolded", "1");
+  }
+
+  /**
+   * `__client/vote?received_at=…&seq_low=…&source=…&choice=0` — vote in the poll of
+   * a held post, once, with a `choice` for each option. Only the author gets the
+   * votes: nobody else can read them, not even in the outbox. Answers the post, or
+   * `422` with the reason in Mastodon's words.
+   */
+  async #clientVote(request: Request): Promise<Response> {
+    if (request.headers.get(INTERNAL_HEADERS.publish) !== "1") {
+      return text(403, "Publishing is not enabled");
+    }
+    const url = new URL(request.url);
+    const held = this.#heldPost(url);
+    const post = held && this.#resolveLocalObject(held.iri)?.object;
+    const poll = readPoll(post);
+    if (!held || !post || !poll) {
+      return json(404, { error: "not found" } as JsonValue);
+    }
+    const { iri, author, row } = held;
+    const { iris } = this.#config!;
+    const titles = url.searchParams
+      .getAll("choice")
+      .flatMap((choice) => poll.options[Number(choice)]?.title ?? []);
+    const refused =
+      author === iris.id
+        ? "You cannot vote in your own polls"
+        : isPollEnded(poll)
+          ? "The poll has already ended"
+          : titles.length < url.searchParams.getAll("choice").length
+            ? "The chosen vote option does not exist"
+            : !poll.multiple && titles.length > 1
+              ? "You can choose only one option"
+              : null;
+    const isNew = this.#polls.choices(iri, iris.id).length === 0;
+    // Until the author sends the new results, as in Mastodon.
+    const results = withResults(
+      post as Record<string, JsonValue>,
+      (option, votes) =>
+        votes === null ? null : votes + (titles.includes(option) ? 1 : 0),
+      poll.voters === null ? null : poll.voters + (isNew ? 1 : 0),
+    );
+    if (refused || !this.#polls.cast(iri, poll, iris.id, titles)) {
+      const reason = refused ?? "You have already voted on this poll";
+      return json(422, { error: `Validation failed: ${reason}` } as JsonValue);
+    }
+    this.#polls.store("inbox", iri, author, { ...results, type: "Question" });
+    this.#streamResults(iri, author);
+    for (const title of titles) {
+      const id = `${iris.id}#votes/${crypto.randomUUID()}`;
+      this.#deliverAddressed({
+        "@context": AS2_NS,
+        id: `${id}/activity`,
+        type: "Create",
+        actor: iris.id,
+        to: [author],
+        object: {
+          id,
+          type: "Note",
+          name: title,
+          attributedTo: iris.id,
+          inReplyTo: iri,
+          to: [author],
+        },
+      });
+    }
+    await this.#armAlarm();
+    return json(
+      200,
+      this.#renderClientRow(this.#clientRowBySeq(row.source, row.seq)!),
     );
   }
 
@@ -3836,6 +4138,17 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     }
   }
 
+  #isFollowerInbox(inbox: string): boolean {
+    return (
+      this.#sql
+        .exec<{ n: number }>(
+          `SELECT EXISTS (SELECT 1 FROM followers WHERE inbox = ?) AS n`,
+          inbox,
+        )
+        .one().n > 0
+    );
+  }
+
   #hasFollowerInbox(actor: string): boolean {
     return (
       this.#sql
@@ -3871,7 +4184,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     } catch {
       return text(400, "Malformed post JSON");
     }
-    const parsed = parsePostInput(body);
+    const parsed = parseAppPost(body);
     if (!parsed.ok) return text(400, parsed.error);
 
     const params = new URL(request.url).searchParams;
@@ -4026,7 +4339,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       try {
         const activity = this.ctx.storage.transactionSync(() => {
           const body = JSON.parse(post) as unknown;
-          const parsed = parsePostInput(body);
+          const parsed = parseAppPost(body);
           if (!parsed.ok) throw new Error(parsed.error);
           this.#scheduled.remove(seq);
           const stored = this.#storePost(parsed.input, { activityId });
@@ -4088,6 +4401,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       ({ type, object: queued }) =>
         (type === "Create" || type === "Update") && objectId(queued) === object,
     );
+    this.#deliverToVoters(object, activity);
     this.#forgetInteractions(object);
     // The owner can delete a post and send the same text again.
     this.#sql.exec(`DELETE FROM client_post WHERE outbox_id = ?`, post.id);
@@ -4270,6 +4584,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       activity,
       typeof activity.audience === "string" ? activity.audience : undefined,
     );
+    this.#deliverToVoters(iri, activity);
     await this.#armAlarm();
     return json(200, this.#renderClientRow(row));
   }
@@ -4334,7 +4649,13 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       if (actorIri(activity.actor) !== author) continue;
       const object = activity.object as Record<string, JsonValue>;
       // The same post again: also relayed by a group, or an edit of the votes.
-      if (before && sameVersion(before, object)) continue;
+      if (
+        before &&
+        sameVersion(before, object) &&
+        isSamePoll(readPoll(before), readPoll(object))
+      ) {
+        continue;
+      }
       before = object;
       versions.push(
         this.#renderClientEntry({
@@ -4820,6 +5141,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     bookmarked: boolean;
     pinned: boolean;
     muted: boolean;
+    pollVotes: string[];
   } {
     const iri = objectId((activity as Record<string, JsonValue>).object) ?? "";
     const kinds = this.#sql
@@ -4835,6 +5157,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       bookmarked: kinds.includes("Bookmark"),
       pinned: kinds.includes("Pin"),
       muted: this.#isThreadMuted(iri),
+      pollVotes: this.#polls.choices(iri, this.#iris().id),
     };
   }
 
@@ -6532,8 +6855,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         return "mention";
       }
       const objType = objectType(activity.object);
-      const postShapes = ["Note", "Article", "Page", "Video"];
-      if (objType !== undefined && postShapes.includes(objType)) {
+      if (POST_SHAPES.includes(objType)) {
         // A post that names this actor without a reply to it. The caller also
         // keeps it in the timeline when the owner follows its author.
         return mentionsActor(object, this.#config!.iris.id)
@@ -7332,10 +7654,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
           const shape = objectType(activity.object);
           const isPost =
             (type === "Create" || type === "Update") &&
-            (shape === "Note" ||
-              shape === "Article" ||
-              shape === "Page" ||
-              shape === "Video");
+            POST_SHAPES.includes(shape);
           // As on every profile, a boost of a post that is not held has nothing
           // to show.
           const isBoost =
@@ -8121,7 +8440,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       const shape = objectType(object);
       const id = objectId(object);
       if (!id || !shape) return false;
-      if (!["Note", "Article", "Page", "Video"].includes(shape)) return false;
+      if (!POST_SHAPES.includes(shape)) return false;
       if (
         !isAddress &&
         !postMatches(words, object as Record<string, unknown>)
@@ -9706,6 +10025,8 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     }
     // First, so that a post goes out in this same pass.
     await this.#publishScheduled();
+    // Before the deliveries too, because the inbox of a voter can be unknown.
+    this.#processPollResults();
     // Resolve any due auto-Accepts first so a newly-resolved inbox is attempted
     // in this same pass, not deferred to the next wake.
     await this.#processPendingAccepts();
@@ -9879,7 +10200,10 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
   }
 
   /** The row that has the post which this row edits, when it is held. */
-  #editedRow(row: ClientRow, activity: ActivityObject): ClientRow | null {
+  #editedRow(
+    row: Pick<ClientRow, "seq">,
+    activity: ActivityObject,
+  ): ClientRow | null {
     const [first] = this.#sql
       .exec<{ seq: number }>(
         `SELECT seq FROM inbox
@@ -9929,6 +10253,27 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
           source: 0,
         }),
       ),
+    });
+  }
+
+  /** Tell the open apps about new results in the poll of someone else. */
+  #streamResults(
+    poll: JsonValue | undefined,
+    author: string | null | undefined,
+  ): void {
+    const id = objectId(poll);
+    if (!id || !author) return;
+    this.#tellApps(() => {
+      const held = this.#resolveLocalObject(id, this.#trustedRow(), author);
+      const first = this.#editedRow({ seq: Number.MAX_SAFE_INTEGER }, {
+        actor: author,
+        object: id,
+      } as unknown as ActivityObject);
+      if (!held?.object || !first) return;
+      this.#streamEdit(first, {
+        ...(JSON.parse(first.json) as ActivityObject),
+        object: held.object,
+      } as ActivityObject);
     });
   }
 
