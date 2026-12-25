@@ -402,6 +402,52 @@ describe("live updates", () => {
     });
   });
 
+  it("sends a quote that an older version stored, when the alarm confirms it after a sleep", async () => {
+    const { site, token, app } = await start();
+    await site.follow(BOB);
+    const theirs = note("Quote me", { attributedTo: BOB });
+    await site.receive({ type: "Create", actor: BOB, object: theirs });
+    await app.nextIs("update");
+    const approval = `${BOB}/approvals/1`;
+    const post = note("Look", {
+      quote: theirs.id,
+      quoteAuthorization: approval,
+    });
+    await site.receive({ type: "Create", object: post });
+    await app.nextIs("update");
+    // The older version knew no quotes.
+    await site.sql(`DELETE FROM quote`);
+    await site.sql(`DELETE FROM kv WHERE k IN ('quotesIndexed', 'iris')`);
+    await evictDurableObject(site.stub);
+    // The new one finds the quote before it has a configuration.
+    await site.list(HOME, token);
+    expect(await site.sql(`SELECT state FROM quote`)).toEqual([
+      { state: "pending" },
+    ]);
+    await evictDurableObject(site.stub);
+    await site.sql(`UPDATE quote SET next_at = 1`);
+    vi.stubGlobal("fetch", async () =>
+      Response.json(
+        {
+          id: approval,
+          type: "QuoteAuthorization",
+          attributedTo: BOB,
+          interactingObject: post.id,
+          interactionTarget: theirs.id,
+        },
+        { headers: { "content-type": "application/activity+json" } },
+      ),
+    );
+    try {
+      await runDurableObjectAlarm(site.stub);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect((await app.nextIs("status.update")).quote).toMatchObject({
+      state: "accepted",
+    });
+  });
+
   it("keeps the connection while the object sleeps", async () => {
     const { site, app } = await start(undefined, "");
     await app.ask("subscribe", "user");

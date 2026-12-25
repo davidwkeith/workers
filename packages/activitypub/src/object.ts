@@ -2645,10 +2645,6 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       { ...quote, author, state: "pending", approval },
       { check: isReadable },
     );
-    // The alarm tells the open apps, and can wake without a config.
-    if (isReadable && this.#config) {
-      this.#kvPut("iris", JSON.stringify(this.#config.iris));
-    }
   }
 
   /** The quotes in the posts that an older version stored. Once. */
@@ -11966,6 +11962,10 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       this.#kvPut("keyId", config.keyId);
     }
     this.#kvPut("userAgent", config.userAgent);
+    // The addresses of the actor (`#iris`): the alarm tells the open apps about
+    // new posts and sends push alerts. They do not change, so one write is enough.
+    const iris = JSON.stringify(config.iris);
+    if (this.#kvGet("iris") !== iris) this.#kvPut("iris", iris);
     // The FEP-8b32 integrity key signs from the alarm too. Cleared when the
     // config drops it, so a retired key stops signing (its public half is no
     // longer published, so its proofs could no longer verify anyway).

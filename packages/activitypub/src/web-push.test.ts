@@ -3,7 +3,12 @@
  * to whom, and what happens when that does not work. The message itself is
  * tested in `@dwk/mastodon-api`.
  */
-import { env, runInDurableObject } from "cloudflare:test";
+import {
+  env,
+  evictDurableObject,
+  runDurableObjectAlarm,
+  runInDurableObject,
+} from "cloudflare:test";
 import type { WebPushConfig } from "@dwk/mastodon-api";
 import { decodeSnowflake } from "@dwk/mastodon-api";
 import {
@@ -234,6 +239,13 @@ class Site {
     }
   }
 
+  /** The same from an alarm that wakes the object, with no request before it. */
+  async workAfterSleep(): Promise<void> {
+    await evictDurableObject(this.#stub());
+    await this.sql(`UPDATE push_queue SET next_at = 1`);
+    await runDurableObjectAlarm(this.#stub());
+  }
+
   queue(): Promise<{ attempts: number; subscription: number | null }[]> {
     return this.sql(`SELECT attempts, subscription FROM push_queue`);
   }
@@ -327,6 +339,25 @@ describe("Web Push", () => {
     ]);
     expect(requests).toHaveLength(6);
     expect(await site.queue()).toEqual([]);
+  });
+
+  it("sends a quote also from an alarm that wakes the object", async () => {
+    const site = new Site(freshConfig());
+    await site.subscribe();
+    const requests = relay();
+    const post = `${site.iri}/outbox/1`;
+    await site.sql(
+      `INSERT INTO outbox (id, json, published_at) VALUES (?, ?, 1)`,
+      `${post}#create`,
+      JSON.stringify({ type: "Create", object: { id: post, type: "Note" } }),
+    );
+    await site.receive({
+      type: "Create",
+      object: note({ _misskey_quote: post }),
+    });
+    await site.workAfterSleep();
+    expect(await site.queue()).toEqual([]);
+    expect(requests).toHaveLength(1);
   });
 
   it("sends nothing for what is no notification", async () => {
