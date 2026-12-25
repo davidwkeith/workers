@@ -10,6 +10,7 @@ Polls work in Mastodon apps. An app shows the polls of others with their results
 - New results of a poll go into the post that you see already. The first start after the upgrade removes the stored copies that an older version made of them.
 - An edit keeps the poll of a post as it is. Different options are refused.
 - A scheduled post can have a poll. The time to vote starts when the post goes out.
+- An open app gets new results as a live update.
 - There is no notification when a poll ends.
 
 For authors of a `MastodonBackend`: new optional member `vote`, `pollVotes` in `BackendViewer`, and `poll` in `BackendPublishInput`. A backend with `publishStatus` now gets posts with a `poll`, and must publish the poll or refuse the post. `readPoll`, `isPollEnded` and `isSamePoll` read an ActivityStreams `Question`.
