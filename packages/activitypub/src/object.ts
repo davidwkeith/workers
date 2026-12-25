@@ -173,7 +173,7 @@ import {
   type PostQuote,
 } from "./objects.js";
 import { hasLink, linkText } from "./post-links.js";
-import { INTERNAL_HEADERS, type ForwardedConfig } from "./config.js";
+import { INTERNAL_HEADERS, irisOf, type ForwardedConfig } from "./config.js";
 import {
   assertPublicHttpsTarget,
   deliverActivity,
@@ -2649,10 +2649,6 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       { ...quote, author, state: "pending", approval },
       { check: isReadable },
     );
-    // The alarm tells the open apps, and can wake without a config.
-    if (isReadable && this.#config) {
-      this.#kvPut("iris", JSON.stringify(this.#config.iris));
-    }
   }
 
   /** The quotes in the posts that an older version stored. Once. */
@@ -4669,7 +4665,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     // one for followers or for a few accounts reaches them by delivery alone.
     this.#insertOwnActivity(activityId, activity, !isForEveryone(activity));
     if (input.poll) {
-      this.#schedulePollEnd(activity.object as Record<string, JsonValue>, iris);
+      this.#schedulePollEnd(activity.object as Record<string, JsonValue>);
     }
 
     // Quiet-insert mode (#451, backfill): store the row and stop — no
@@ -4687,16 +4683,17 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
 
   /** The actor's addresses, also in an alarm on a cold isolate (`#config`). */
   #iris(): ForwardedConfig["iris"] {
-    return (
-      this.#config?.iris ??
-      (JSON.parse(this.#kvGet("iris")!) as ForwardedConfig["iris"])
-    );
+    if (this.#config) return this.#config.iris;
+    const stored = this.#kvGet("iris");
+    if (stored) return JSON.parse(stored) as ForwardedConfig["iris"];
+    // An alarm before the first request after an upgrade: earlier versions did
+    // not always store the addresses, but they stored the one of the key.
+    return irisOf(this.#kvGet("keyId")!.replace(/#.*$/, ""));
   }
 
   /** The readers of one of the owner's polls get the results at its end. */
-  #schedulePollEnd(post: Record<string, JsonValue>, iris: ActorIris): void {
+  #schedulePollEnd(post: Record<string, JsonValue>): void {
     const { endsAt } = readPoll(post) ?? {};
-    this.#kvPut("iris", JSON.stringify(iris));
     if (endsAt) this.#polls.schedule(post.id as string, endsAt);
   }
 
@@ -4732,7 +4729,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       return true;
     }
     this.#storeResults(vote.poll, post, hidesResults(poll));
-    this.#schedulePollEnd(post, iris);
+    this.#schedulePollEnd(post);
     if (!hidesResults(poll)) this.#polls.scheduleResults(vote.poll);
     // The results go to the voter too, and this finds the inbox.
     if (isSafeTarget(voter)) this.#queueActorProfile(voter);
@@ -5249,7 +5246,6 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       now + Number(params.get("key_ttl")),
     );
     this.#scheduled.add(activityId, body);
-    this.#kvPut("iris", JSON.stringify(iris));
     await this.#armAlarm();
     return json(
       200,
@@ -6500,8 +6496,6 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     }
     const write = (await request.json()) as CollectionWrite;
     const config = this.#config!;
-    // An alarm on a cold isolate sends the answer to a request.
-    this.#kvPut("iris", JSON.stringify(config.iris));
     if (write.action === "leave") {
       if (!this.#exchange.leave(write.collection)) {
         return text(404, "Record not found");
@@ -6552,7 +6546,6 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     curator: string,
     config: ForwardedConfig,
   ): Promise<void> {
-    this.#kvPut("iris", JSON.stringify(config.iris));
     const isWelcome =
       !config.undiscoverable &&
       (!config.manuallyApprovesFollowers ||
@@ -11970,6 +11963,10 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       this.#kvPut("keyId", config.keyId);
     }
     this.#kvPut("userAgent", config.userAgent);
+    // The addresses of the actor, for `#iris` in the alarm. Written only when
+    // they changed, for example when a new version adds one.
+    const iris = JSON.stringify(config.iris);
+    if (this.#kvGet("iris") !== iris) this.#kvPut("iris", iris);
     // The FEP-8b32 integrity key signs from the alarm too. Cleared when the
     // config drops it, so a retired key stops signing (its public half is no
     // longer published, so its proofs could no longer verify anyway).

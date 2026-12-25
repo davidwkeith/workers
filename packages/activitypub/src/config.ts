@@ -410,7 +410,11 @@ function normalizeBaseUrl(baseUrl: string): string {
 
 /** Derive the actor + collection IRIs from a base URL and username. */
 export function deriveIris(baseUrl: string, username: string): ActorIris {
-  const id = `${baseUrl}/users/${encodeURIComponent(username)}`;
+  return irisOf(`${baseUrl}/users/${encodeURIComponent(username)}`);
+}
+
+/** The addresses that go with an actor's own address. */
+export function irisOf(id: string): ActorIris {
   return {
     id,
     inbox: `${id}/inbox`,
