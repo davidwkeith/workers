@@ -653,6 +653,32 @@ function mentions(tag: unknown, baseUrl: string): Record<string, unknown>[] {
 }
 
 /**
+ * The hashtags of a post, each one once. A tag of the owner's own post has no
+ * `href`, because this site has no page for it. It gets the address that
+ * Mastodon would use, because an app needs one: Ice Cubes drops the whole page
+ * of posts for a tag without a `url`.
+ */
+function hashtags(tag: unknown, baseUrl: string): Record<string, unknown>[] {
+  const seen = new Set<string>();
+  return (Array.isArray(tag) ? tag : [tag]).flatMap((item: unknown) => {
+    if (!item || typeof item !== "object") return [];
+    const { type, href, name: label } = item as Record<string, unknown>;
+    if (type !== "Hashtag" || typeof label !== "string") return [];
+    // Not only dots, which are steps in a path. `encodeURIComponent` throws for
+    // half of a surrogate pair (`Cs`).
+    const name = /^#?(?!\.+$)([^\s#\p{Cs}]+)$/u.exec(label.trim())?.[1];
+    if (!name || seen.has(name.toLowerCase())) return [];
+    const url =
+      href === undefined || href === null
+        ? new URL(`/tags/${encodeURIComponent(name)}`, baseUrl).href
+        : mediaUrl(href);
+    if (!url) return [];
+    seen.add(name.toLowerCase());
+    return [{ name, url }];
+  });
+}
+
+/**
  * `Create`/`Announce` row → `Status`. A `relayed_by` row is wrapped as a
  * reblog attributed to the relaying group's account (FEP-1b12 provenance —
  * spec/mastodon-client-api.md Decision 3's MCP-spec provenance requirement).
@@ -743,7 +769,7 @@ export function statusEntity(
           : remoteAccountEntity(opts.baseUrl),
     media_attachments: mediaAttachments(object.attachment, opts.baseUrl),
     mentions: mentions(object.tag, opts.baseUrl),
-    tags: [],
+    tags: hashtags(object.tag, opts.baseUrl),
     emojis: [],
     card: null,
     poll: null,
@@ -757,6 +783,7 @@ export function statusEntity(
       content: "",
       spoiler_text: "",
       media_attachments: [],
+      tags: [],
       // The quote belongs to the relayed post (`reblog`), not the group's
       // content-less wrapper — Mastodon's reblog shell carries `quote: null`.
       quote: null,
@@ -800,6 +827,7 @@ export function statusEntity(
       content: "",
       spoiler_text: "",
       media_attachments: [],
+      tags: [],
       quote: null,
       reblog: boostedStatus,
     };
