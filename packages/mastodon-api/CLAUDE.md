@@ -39,7 +39,8 @@ removed from `conformance/mastodon-client-api/calls.json`; else CI fails. Run
   boost and bookmark (`POST /api/v1/statuses/:id/favourite`/`reblog`/`bookmark`
   and their undos), pin a post and mute a thread
   (`POST /api/v1/statuses/:id/pin`/`mute` and their undos), block and mute
-  (`POST /api/v1/accounts/:id/block`/`mute` and their undos), change the
+  (`POST /api/v1/accounts/:id/block`/`mute` and their undos), block a server
+  (`POST`/`DELETE /api/v1/domain_blocks`), change the
   notification policy and answer its requests
   (`PATCH /api/v2/notifications/policy`,
   `POST /api/v1/notifications/requests/:id/accept`/`dismiss`),

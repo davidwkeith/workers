@@ -115,6 +115,11 @@ import {
   handleStatuses,
 } from "./statuses-more.js";
 import { handleCreateStatus, handleDeleteStatus } from "./statuses-write.js";
+import {
+  handleBlockServer,
+  handleServerBlocks,
+  handleUnblockServer,
+} from "./server-blocks.js";
 import { handleStreaming, handleStreamingHealth } from "./streaming.js";
 import { stubRouteEntries } from "./stubs.js";
 import {
@@ -199,6 +204,9 @@ const ROUTES: ReadonlyMap<string, RouteHandler> = new Map<string, RouteHandler>(
     ["GET /api/v1/bookmarks", (ctx) => handleInteractedWith(ctx, "bookmark")],
     ["GET /api/v1/blocks", (ctx) => handleHiddenAccounts(ctx, "blocked")],
     ["GET /api/v1/mutes", (ctx) => handleHiddenAccounts(ctx, "muted")],
+    ["GET /api/v1/domain_blocks", handleServerBlocks],
+    ["POST /api/v1/domain_blocks", handleBlockServer],
+    ["DELETE /api/v1/domain_blocks", handleUnblockServer],
     ["POST /api/v1/reports", handleCreateReport],
     ["GET /api/v1/lists", handleLists],
     ["POST /api/v1/lists", handleCreateList],

@@ -94,6 +94,7 @@ export {
   type BackendScheduled,
   type BackendScheduledStatus,
 } from "./backend-scheduled.js";
+export type { BackendServerBlocks } from "./backend-server-blocks.js";
 export { htmlToMarkdown, markdownToHtml } from "./markdown.js";
 export { assertWebPushConfig, type WebPushConfig } from "./web-push.js";
 export {

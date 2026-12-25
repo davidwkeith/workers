@@ -159,7 +159,7 @@ export async function handleSetFollowing(
 
   let state = await backend.setFollowing(actorIri, following);
   if (following) {
-    if (state.blocking) {
+    if (state.blocking || state.blockingServer) {
       return mastodonError(403, "This action is not allowed");
     }
     // The id does not name an account that can be followed.

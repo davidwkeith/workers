@@ -304,6 +304,19 @@ cannot change them. We found no such call in Tusky or Elk.
 - [ ] Tap it: only your posts with this hashtag show.
 - [ ] In Phanpy, take it off the profile: it is gone in both apps.
 
+## Block a server (not run yet)
+
+With `allowWrites` on, in Tusky (**Mute** and the name of the server, in the menu of
+a profile) or Elk. Use a second account on a server where you follow nobody that you
+want to keep: the follows with that server end, and do not come back.
+
+- [ ] Block the server of the second account. Its posts and notifications go, and it
+      is not a follower any more, here and on its own server.
+- [ ] Mention the owner from it: nothing comes.
+- [ ] Open its profile: the app shows that the server is blocked.
+- [ ] The app's list of blocked servers has the name. End the block there.
+- [ ] Mention the owner again: the notification comes. The account must follow again.
+
 ## Profile editing (not run yet)
 
 `conformance.dwk.io` sets `editableProfile`, so this can be tested there before
