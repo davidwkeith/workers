@@ -197,16 +197,20 @@ describe("POST /api/v1/statuses with scheduled_at", () => {
     expect(site.posts.get("1")?.scheduledAt).toBe(at);
   });
 
-  it.each(["soon", "1893553445", "2030-13-01", "2030-01-02T25:00Z"])(
-    "refuses the time %s",
-    async (scheduled_at) => {
-      expect(await schedule({ scheduled_at })).toMatchObject({
-        status: 422,
-        body: { error: "Validation failed: Scheduled at is invalid" },
-      });
-      expect(site.posts.size).toBe(0);
-    },
-  );
+  it.each([
+    "soon",
+    "1893553445",
+    "2030-13-01",
+    "2030-02-30",
+    "2030-04-31T10:00",
+    "2030-01-02T25:00Z",
+  ])("refuses the time %s", async (scheduled_at) => {
+    expect(await schedule({ scheduled_at })).toMatchObject({
+      status: 422,
+      body: { error: "Validation failed: Scheduled at is invalid" },
+    });
+    expect(site.posts.size).toBe(0);
+  });
 
   it("publishes now when the time is empty", async () => {
     await schedule({ scheduled_at: null });

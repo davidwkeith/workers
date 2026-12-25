@@ -28,14 +28,17 @@ const BAD_TIME = "Validation failed: Scheduled at is invalid";
  * As in Mastodon, a time without a zone is in UTC.
  */
 export function readTime(value: string): number | Response {
-  const [, day, clock = "00:00", zone = "Z"] =
+  const [, day = "", clock = "00:00", zone = "Z"] =
     /^(\d{4}-\d\d-\d\d)(?:[T ](\d\d:\d\d(?::\d\d(?:\.\d+)?)?)(Z|[+-]\d\d:?\d\d)?)?$/i.exec(
       value.trim(),
     ) ?? [];
   const time = Date.parse(
     `${day}T${clock}${zone.toUpperCase().replace(/(\d\d)(\d\d)$/, "$1:$2")}`,
   );
-  return Number.isNaN(time) ? unprocessable(BAD_TIME) : time;
+  // JavaScript reads February 30 as March 2, and the post would go out then.
+  const isDay =
+    !Number.isNaN(time) && new Date(day).toISOString().startsWith(day);
+  return isDay ? time : unprocessable(BAD_TIME);
 }
 
 /** The Mastodon `ScheduledStatus`. */
