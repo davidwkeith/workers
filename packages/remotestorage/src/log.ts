@@ -27,6 +27,9 @@ export const RemoteStorageLogEvent = {
   /** An unexpected error escaped the Durable Object's request handling.
    * Field: `method`. */
   StorageError: "remotestorage.storage.error",
+  /** `GC_DB` did not take the files to clean up; they are sent again later. The
+   * Durable Object writes it to the console itself. Field: `error`. */
+  OrphansNotForwarded: "remotestorage.gc.forward_failed",
 } as const;
 
 /** Union of the event-name string literals in {@link RemoteStorageLogEvent}. */

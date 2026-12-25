@@ -32,12 +32,12 @@ unit-testable.
     per-pod DO — orphaned keys are reported by the DO at delete time, not
     discovered by a full sweep.
   - reuse an existing object **only while a resource points at it**. An object
-    that no resource points at gets a new upload, because the GC Worker can see
-    only from the upload date that the object is in use again;
+    that no resource points at gets a new upload, with the time of the upload by
+    the DO's clock in its metadata (`stored-at`). The GC Worker compares that time
+    with the time of the orphan, and keeps an object that is in use again;
   - a write that is committed MUST NOT fail because the tracking store does not
-    take the displaced key. The key stays in the outbox for the next write. The
-    exception is a key that is in use again: the write fails until the tracking
-    store knows it, because the GC Worker could delete the object.
+    take the displaced key. The outbox keeps it, and an alarm of the DO sends it
+    again.
 - Treat any body over the ~2 MB DO-cell ceiling as an **opaque blob** routed to
   R2 rather than the quad store.
 - Support transactional writes so `solid-pod` can apply N3 Patch
