@@ -10,6 +10,7 @@ import type { ClientRecord } from "@dwk/oauth";
 
 import type { MastodonApiConfig } from "./config.js";
 import { OWNER_ACCOUNT_ID } from "./config.js";
+import { filterResults, type StatusFilter } from "./filter-match.js";
 import { IMAGE_TYPES } from "./images.js";
 import {
   MAX_ATTACHMENTS,
@@ -28,7 +29,7 @@ import type {
   BackendRelationship,
   Visibility,
 } from "./backend.js";
-import { htmlToMarkdown } from "./markdown.js";
+import { htmlToMarkdown, htmlToText } from "./markdown.js";
 import { sanitizeStatusHtml } from "./sanitize.js";
 import { vapidPublicKey, type WebPushConfig } from "./web-push.js";
 
@@ -707,6 +708,10 @@ export function statusEntity(
     readonly baseUrl: string;
     /** The configured local account, used for owner outbox statuses. */
     readonly ownerAccount?: Record<string, unknown>;
+    /** The owner's filters: those that match are in `filtered`. */
+    readonly filters?: readonly StatusFilter[];
+    /** The id of the boost that this post is in: a filter can name either. */
+    readonly boostId?: string;
   },
 ): Record<string, unknown> {
   // Every field below is attacker-controlled remote-server JSON (AS2 from
@@ -757,6 +762,7 @@ export function statusEntity(
         : null
     : null;
 
+  const media = mediaAttachments(object.attachment, opts.baseUrl);
   const inner: Record<string, unknown> = {
     id: entry.id,
     created_at: createdAt(object.published, entry.receivedAt),
@@ -785,13 +791,27 @@ export function statusEntity(
         : actorIri
           ? remoteAccountEntity(actorIri, entry.actorProfiles?.[actorIri])
           : remoteAccountEntity(opts.baseUrl),
-    media_attachments: mediaAttachments(object.attachment, opts.baseUrl),
+    media_attachments: media,
     mentions: mentions(object.tag, opts.baseUrl),
     tags: hashtags(object.tag, opts.baseUrl),
     emojis: [],
     card: null,
     poll: null,
     quote: entry.quote ? quoteEntity(entry, entry.quote, opts) : null,
+    // The same texts as in Mastodon, which also compares the owner's own posts.
+    filtered: filterResults(
+      opts.filters ?? [],
+      () =>
+        [
+          summary,
+          htmlToText(content),
+          ...media.map(({ description }) => description ?? ""),
+        ]
+          .join("\n\n")
+          // As in the keywords.
+          .replace(/[^\S\n]+/g, " "),
+      [...(opts.boostId ? [opts.boostId] : []), entry.id],
+    ),
   };
 
   if (entry.relayedBy) {
@@ -822,6 +842,10 @@ export function statusEntity(
     activity.type === "Announce" &&
     entry.boost
   ) {
+    const reblog = heldStatusEntity(entry, entry.boost, {
+      ...opts,
+      boostId: entry.id,
+    });
     return {
       ...inner,
       content: "",
@@ -829,7 +853,8 @@ export function statusEntity(
       media_attachments: [],
       tags: [],
       quote: null,
-      reblog: heldStatusEntity(entry, entry.boost, opts),
+      filtered: reblog["filtered"],
+      reblog,
     };
   }
   return inner;
@@ -850,6 +875,8 @@ export function notificationEntity(
     /** Passed through to the status: the owner's own post that was liked or
      * boosted, or a reply to one, names the real owner account. */
     readonly ownerAccount?: Record<string, unknown>;
+    /** Passed through to the status. */
+    readonly filters?: readonly StatusFilter[];
   },
 ): Record<string, unknown> | null {
   // Same discipline as statusEntity: every field read off entry.activity is

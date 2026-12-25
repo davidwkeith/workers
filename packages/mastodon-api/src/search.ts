@@ -19,6 +19,7 @@ import {
   statusEntity,
 } from "./entities.js";
 import { recordNotFound } from "./errors.js";
+import { statusFilters } from "./filters.js";
 import type { RouteContext } from "./handler.js";
 
 /** Longer than any handle or address; the rest is not a search. */
@@ -120,6 +121,7 @@ async function search(
     showOwner || found.statuses.some(entryNeedsOwnerAccount)
       ? credentialAccountEntity(ctx.config, await backend.account())
       : undefined;
+  const filters = found.statuses.length > 0 ? await statusFilters(ctx) : [];
   return {
     accounts: [
       ...(showOwner && ownerAccount ? [ownerAccount] : []),
@@ -128,7 +130,11 @@ async function search(
       ),
     ],
     statuses: found.statuses.map((entry) =>
-      statusEntity(entry, { baseUrl: ctx.config.baseUrl, ownerAccount }),
+      statusEntity(entry, {
+        baseUrl: ctx.config.baseUrl,
+        ownerAccount,
+        filters,
+      }),
     ),
   };
 }
