@@ -1255,6 +1255,11 @@ in the DO, with no fetch, and nothing is sent to anyone.
   that a member relayed. A row by a member that another group relayed MUST wait
   until its origin confirmed it, as on the profile of the account. A row that a
   member relayed shows at once, as in the home timeline.
+- The home timeline has a row only when the owner followed its author, or the group
+  that relayed it, when it came (`inbox.followed`), or follows one of them now. Any
+  server can send a public post to the inbox. A row from before the column shows as
+  before. The live stream has the same rule. Lists, profiles, notifications,
+  threads and the public timelines do not change.
 - The home timeline leaves out each row that a member of an exclusive list shows:
   its own, or what it relayed as a group. The profile of the account, the
   notifications and the public timelines do not change.

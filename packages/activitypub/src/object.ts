@@ -366,6 +366,14 @@ const REMOTE_LIST_KEPT_MS = 24 * 60 * 60 * 1000;
 const INBOX_ACTOR =
   "COALESCE(json_extract(json, '$.actor.id'), json_extract(json, '$.actor'))";
 /**
+ * SQL for an `inbox` row that the home timeline can show: from an account, or
+ * relayed by a group, that the owner followed when it came or follows now.
+ * `followed` is `NULL` in a row from before that was stored: such a row still
+ * shows.
+ */
+const HOME_ROW = `(followed IS NOT 0 OR EXISTS (SELECT 1 FROM following f
+   WHERE f.actor IN (${INBOX_ACTOR}, relayed_by) AND f.state = 'accepted'))`;
+/**
  * SQL for the earliest follow or activity between this actor and a remote one.
  * `actor` is a trusted SQL expression; `NULL` when there was none.
  */
@@ -1018,6 +1026,9 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
          END`,
       );
     }
+    // Whether the owner followed the author, or the group that relayed it, when it
+    // came (`HOME_ROW`). No backfill: nobody can tell for the older rows.
+    this.#ensureColumn("inbox", "followed", "INTEGER");
     this.#sql.exec(
       `CREATE INDEX IF NOT EXISTS idx_inbox_target_seq ON inbox (target, seq)`,
     );
@@ -2645,8 +2656,8 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     const [stored] = this.#sql
       .exec<{ seq: number }>(
         `INSERT OR IGNORE INTO inbox
-           (id, json, received_at, object_type, audience, relayed_by, verify_state, type, target, dismissed_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING seq`,
+           (id, json, received_at, object_type, audience, relayed_by, verify_state, type, target, dismissed_at, followed)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING seq`,
         id,
         JSON.stringify(activity),
         receivedAt,
@@ -2658,6 +2669,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         target ?? null,
         // As in Mastodon, it does not come back when the owner ends the mute.
         target && this.#isThreadMuted(target) ? receivedAt : null,
+        Number(this.#followsAny(actorIri(activity.actor), relay?.relayedBy)),
       )
       .toArray();
     if (stored) {
@@ -8080,7 +8092,8 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
           : {
               where: isPublicList
                 ? notHidden(kind)
-                : `${notHidden(kind)} AND ${notExclusive(INBOX_ACTOR)}`,
+                : `${notHidden(kind)} AND ${notExclusive(INBOX_ACTOR)}
+                     AND ${HOME_ROW}`,
               params: [Date.now()],
             };
     const where = `${boundWhere} AND ${shown.where}`;
@@ -10972,7 +10985,8 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       this.#sql
         .exec(
           `SELECT 1 FROM inbox WHERE seq = ? AND ${READABLE_ROW}
-             AND ${notHidden("timeline")} AND ${notExclusive(INBOX_ACTOR)}`,
+             AND ${notHidden("timeline")} AND ${notExclusive(INBOX_ACTOR)}
+             AND ${HOME_ROW}`,
           seq,
           Date.now(),
         )

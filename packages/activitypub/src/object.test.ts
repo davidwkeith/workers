@@ -5259,6 +5259,14 @@ function clientRequest(username: string, pathAndQuery: string): Request {
   });
 }
 
+/** Have the owner follow `REMOTE`: the home timeline has its posts. */
+function followRemote(state: DurableObjectState): void {
+  state.storage.sql.exec(
+    `INSERT INTO following (actor, state, added_at) VALUES (?, 'accepted', 0)`,
+    REMOTE,
+  );
+}
+
 describe("__client/timeline", () => {
   it("404s without the internal marker", async () => {
     const { username, iris, stub } = freshUser();
@@ -5274,7 +5282,8 @@ describe("__client/timeline", () => {
 
   it("returns Create/Note rows newest-first, excluding Like rows", async () => {
     const { username, stub } = freshUser();
-    await runInDurableObject(stub, async (instance) => {
+    await runInDurableObject(stub, async (instance, state) => {
+      followRemote(state);
       await instance.fetch(
         inboxRequest(
           username,
@@ -5306,9 +5315,43 @@ describe("__client/timeline", () => {
     });
   });
 
+  it("has only the posts of accounts that the owner followed at that time, or follows now", async () => {
+    const { username, stub } = freshUser();
+    await runInDurableObject(stub, async (instance, state) => {
+      const { sql } = state.storage;
+      const receive = async (id: string) => {
+        const activity = createNoteActivity(`${REMOTE}/${id}`);
+        const res = await instance.fetch(
+          inboxRequest(username, JSON.stringify(activity)),
+        );
+        expect(res.status).toBe(202);
+      };
+      const home = async () => {
+        const res = await instance.fetch(
+          clientRequest(username, "/__client/timeline?limit=10"),
+        );
+        const { items } = (await res.json()) as {
+          items: { activity: { id: string } }[];
+        };
+        return items.map(({ activity }) => activity.id.split("/").pop());
+      };
+      await receive("stranger");
+      expect(await home()).toEqual([]);
+      followRemote(state);
+      await receive("followed");
+      expect(await home()).toEqual(["followed", "stranger"]);
+      sql.exec(`DELETE FROM following`);
+      expect(await home()).toEqual(["followed"]);
+      // A row from before the column.
+      sql.exec(`UPDATE inbox SET followed = NULL`);
+      expect(await home()).toEqual(["followed", "stranger"]);
+    });
+  });
+
   it("paginates with max_received_at + tie_seq without skipping or duplicating", async () => {
     const { username, stub } = freshUser();
-    await runInDurableObject(stub, async (instance) => {
+    await runInDurableObject(stub, async (instance, state) => {
+      followRemote(state);
       const ids = [
         "https://remote.example/activities/page-1",
         "https://remote.example/activities/page-2",
@@ -5556,7 +5599,8 @@ describe("__client/notifications", () => {
 
   it("classifies a reply Create(Note) targeting this actor as mention, not timeline (regression: post-shape check must not shadow inReplyTo)", async () => {
     const { username, iris, stub } = freshUser();
-    await runInDurableObject(stub, async (instance) => {
+    await runInDurableObject(stub, async (instance, state) => {
+      followRemote(state);
       const mentionId = "https://remote.example/activities/notif-mention";
       const plainTimelineId =
         "https://remote.example/activities/notif-plain-timeline";
@@ -5619,7 +5663,8 @@ describe("__client/entry", () => {
 
   it("looks up a single row by received_at, 404s when there is none", async () => {
     const { username, stub } = freshUser();
-    await runInDurableObject(stub, async (instance) => {
+    await runInDurableObject(stub, async (instance, state) => {
+      followRemote(state);
       await instance.fetch(
         inboxRequest(
           username,
