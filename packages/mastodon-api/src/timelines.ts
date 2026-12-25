@@ -14,6 +14,7 @@ import type {
 import { statusEntity, entryNeedsOwnerAccount } from "./entities.js";
 import { credentialAccountEntity } from "./entities.js";
 import { recordNotFound } from "./errors.js";
+import { statusFilters } from "./filters.js";
 import type { RouteContext } from "./handler.js";
 import { buildLinkHeader, pageQuery } from "./pagination.js";
 import { hashtagName } from "./tags.js";
@@ -59,8 +60,9 @@ async function timeline(
   const ownerAccount = needsOwnerAccount
     ? credentialAccountEntity(ctx.config, await backend.account())
     : undefined;
+  const filters = await statusFilters(ctx);
   const statuses = page.entries.map((entry) =>
-    statusEntity(entry, { baseUrl, ownerAccount }),
+    statusEntity(entry, { baseUrl, ownerAccount, filters }),
   );
   const link = buildLinkHeader(ctx.url, {
     firstId: page.entries[0]?.id,

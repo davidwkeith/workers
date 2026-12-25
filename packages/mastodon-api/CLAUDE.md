@@ -78,6 +78,11 @@ removed from `conformance/mastodon-client-api/calls.json`; else CI fails. Run
   they show whom the owner reads. The backend decides what is public; never add a
   post there that it did not give. `GET /api/v1/tags/:name` is public, so it must
   say nothing about the owner without their token.
+- **Filters only mark a post.** `filter-match.ts` fills `Status.filtered`, and the
+  app hides the post. Each route that answers with a post gives
+  `await statusFilters(ctx)` to `statusEntity`; a route that forgets it shows what
+  the owner does not want to see. Never add an action that apps for the reported
+  version do not know: Ice Cubes drops the whole page.
 - **D1 for auth state** (`AUTH_DB`, shared binding name, `mastodon_`-prefixed
   tables) — never KV. Codes are single-use via conditional UPDATE.
 - **No login UI.** Owner authentication/consent is the config-injected

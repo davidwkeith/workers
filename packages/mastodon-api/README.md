@@ -20,7 +20,7 @@ profile: see `editableProfile` in `@dwk/activitypub`).
 - `GET /api/v1/accounts/verify_credentials` — the owner account (live counts
   arrive with the phase-2 backend; zeros until then).
 - `GET`/`POST /api/v1/markers` — saved read positions, persisted in D1.
-- A data-driven roster of valid-but-empty stubs (`filters`,
+- A data-driven roster of valid-but-empty stubs (`conversations`,
   `custom_emojis`, …) that real clients call at startup.
 
 The read surface (timelines, notifications, statuses) arrives in phase 2 via
@@ -103,6 +103,9 @@ With `allowWrites: true` in the config, an app that the owner approved with the
 - keep a private note about an account: `POST /api/v1/accounts/:id/note`
 - answer follow requests: `POST /api/v1/follow_requests/:id/authorize` and
   `/reject`
+- filter posts by a keyword, or one by one: the calls under
+  [`/api/v2/filters`](https://docs.joinmastodon.org/methods/filters/). Your server
+  marks a post that matches, and the app hides it. Nothing is sent to anyone
 - dismiss notifications: `POST /api/v1/notifications/:id/dismiss` and
   `POST /api/v1/notifications/clear`. The replies, likes and boosts stay on the
   posts
