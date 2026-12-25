@@ -31,6 +31,10 @@ signature primitives, making this a low-marginal-cost capability.
 - Issue and verify **Data Integrity** proofs over JSON-LD credentials via
   WebCrypto, reusing the `@dwk/dpop` / [`@dwk/http-signatures`](http-signatures.md)
   crypto posture (asymmetric, explicit `alg` allow-list).
+- Verify a proof only with a key of the credential's **issuer**: the DID of
+  `proof.verificationMethod` is the issuer's, the `id` of the resolved DID
+  document is that DID, and the document has the method in `assertionMethod`. The
+  `controller` that a document states can refuse a method, never vouch for it.
 - Optionally manage a revocation status list (D1-backed) when revocation is in
   scope.
 

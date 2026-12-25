@@ -198,6 +198,31 @@ describe("eddsa-jcs-2022", () => {
     });
     expect(result.verified).toBe(false);
     expect(result.errors[0]).toMatch(/is not the credential issuer/);
+
+    // The document of the method cannot vouch for itself.
+    const claimed = await verifyProof(secured, {
+      resolveVerificationMethod: () => ({
+        ...multikeyVm,
+        controller: "did:web:victim.example",
+      }),
+    });
+    expect(claimed.verified).toBe(false);
+  });
+
+  it("rejects a method that the issuer's document gives to another controller", async () => {
+    const { privateJwk, multikeyVm } = await ed25519Material();
+    const secured = await addProof(
+      sampleDoc(),
+      await importSigner(privateJwk),
+      { verificationMethod: VM_ID },
+    );
+    const result = await verifyProof(secured, {
+      resolveVerificationMethod: () => ({
+        ...multikeyVm,
+        controller: "did:web:other.example",
+      }),
+    });
+    expect(result.errors[0]).toMatch(/is not the credential issuer/);
   });
 
   it("accepts a verification method whose explicit controller is the issuer", async () => {

@@ -417,27 +417,24 @@ async function verifySingleProof(
   }
 
   // Bind the proof to the credential's issuer BEFORE trusting any resolved key:
-  // the verification method MUST be controlled by the issuer. Without this a
-  // proof naming `issuer: did:web:victim` can be signed by an attacker's own key
-  // under `verificationMethod: did:web:attacker#key-0`; the resolver would fetch
-  // the attacker's key, the signature would verify, and the forged credential
-  // would be accepted as the victim's. The controller is the method's declared
-  // `controller`, or — for foreign documents that omit it — the DID/URL portion
-  // of the verification method id (its fragment stripped).
+  // the method MUST be in the issuer's own document, so the DID (or URL) of its
+  // id is the issuer's. The `controller` that the resolved document states can
+  // only refuse, never vouch: another host can write any name there.
   const expectedController =
     options.expectedController ?? documentIssuerId(document);
   if (expectedController === undefined) {
     return "cannot bind proof: document has no issuer to bind the verification method to";
+  }
+  const methodOwner = controllerFromMethodId(proof.verificationMethod);
+  if (methodOwner !== expectedController) {
+    return `verification method controller "${methodOwner}" is not the credential issuer "${expectedController}"`;
   }
 
   const vm = await options.resolveVerificationMethod(proof.verificationMethod);
   if (vm === undefined) {
     return `could not resolve verification method "${proof.verificationMethod}"`;
   }
-  const controller =
-    typeof vm.controller === "string"
-      ? vm.controller
-      : controllerFromMethodId(proof.verificationMethod);
+  const controller = vm.controller ?? expectedController;
   if (controller !== expectedController) {
     return `verification method controller "${controller}" is not the credential issuer "${expectedController}"`;
   }
