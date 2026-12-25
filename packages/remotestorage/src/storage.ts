@@ -158,7 +158,7 @@ export class RemoteStorageObject extends DurableObject<RemoteStorageEnv> {
     if (ifNoneMatch && ifNoneMatchSatisfied(ifNoneMatch, meta.etag)) {
       return new Response(null, {
         status: 304,
-        headers: { etag: meta.etag, "cache-control": "no-cache" },
+        headers: { etag: meta.etag, "cache-control": CACHE_CONTROL },
       });
     }
 
@@ -194,14 +194,14 @@ export class RemoteStorageObject extends DurableObject<RemoteStorageEnv> {
     if (ifNoneMatch && ifNoneMatchSatisfied(ifNoneMatch, etag)) {
       return new Response(null, {
         status: 304,
-        headers: { etag, "cache-control": "no-cache" },
+        headers: { etag, "cache-control": CACHE_CONTROL },
       });
     }
 
     const headers = new Headers({
       etag,
       "content-type": FOLDER_DESCRIPTION_TYPE,
-      "cache-control": "no-cache",
+      "cache-control": CACHE_CONTROL,
       allow: ALLOW,
     });
     if (headOnly) return new Response(null, { status: 200, headers });
@@ -266,7 +266,12 @@ export class RemoteStorageObject extends DurableObject<RemoteStorageEnv> {
       return text(400, "Cannot DELETE a folder", { allow: ALLOW });
     }
     const meta = store.head(path);
-    if (!meta) return text(404, "Not Found");
+    if (!meta) {
+      // No document has any ETag, so an `If-Match` fails (RFC 9110 §13.1.1).
+      return ifMatchOf(request) === undefined
+        ? text(404, "Not Found")
+        : text(412, "Precondition Failed");
+    }
 
     const oldEtag = meta.etag;
     store.delete(path, { ifMatch: ifMatchOf(request) });
@@ -327,8 +332,7 @@ export class RemoteStorageObject extends DurableObject<RemoteStorageEnv> {
     preconditions: Pick<WriteOptions, "ifMatch" | "ifNoneMatch">,
   ): Promise<void> {
     const contentType =
-      request.headers.get("content-type")?.split(";")[0]?.trim() ||
-      "application/octet-stream";
+      request.headers.get("content-type")?.trim() || "application/octet-stream";
     const declared = parseContentLength(request.headers.get("content-length"));
 
     // Re-run the document↔folder collision check inside the write transaction:
@@ -366,12 +370,19 @@ export class RemoteStorageObject extends DurableObject<RemoteStorageEnv> {
 
 const ALLOW = "GET, HEAD, PUT, DELETE, OPTIONS";
 
+/**
+ * The draft (§6) wants `no-cache`. `no-transform` keeps Cloudflare from
+ * compressing the body: that turns the strong ETag into a weak one and takes
+ * `Content-Length` away, and with a weak ETag an app's `If-Match` never holds.
+ */
+const CACHE_CONTROL = "no-cache, no-transform";
+
 /** Headers common to document responses. */
 function documentHeaders(etag: string, contentType: string): Headers {
   return new Headers({
     etag,
     "content-type": contentType || "application/octet-stream",
-    "cache-control": "no-cache",
+    "cache-control": CACHE_CONTROL,
     allow: ALLOW,
     // User-supplied bytes served back with a user-supplied content type are a
     // stored-XSS vector on public/shared-origin deployments; nosniff stops the

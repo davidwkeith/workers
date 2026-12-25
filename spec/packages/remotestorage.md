@@ -79,10 +79,18 @@ in one DO offered as an opt-in for users who want a single unified vault.
 - Export `createRemoteStorage(config)` returning the handler, mountable under a
   path prefix; export the per-account DO class.
 - **Documents:** `GET` / `PUT` / `DELETE` on document paths; `PUT` records the
-  request `Content-Type`, returns the new ETag; honor `If-Match` / `If-None-Match`.
+  request `Content-Type` with its parameters, returns the new ETag; honor
+  `If-Match` / `If-None-Match` (a conditional `DELETE` of a missing document is
+  `412`). A `PUT` with `Content-Range` is `400`. Every percent-encoded spelling
+  of a name is one document.
+- **Strong ETags:** successful reads carry `Cache-Control: no-cache,
+  no-transform`. The draft requires `no-cache`; `no-transform` keeps Cloudflare
+  from compressing the body, which would make the ETag weak.
 - **Folders:** `GET <path>/` returns the `application/ld+json`
   (`http://remotestorage.io/spec/folder-description`) listing of immediate
-  children → `{ ETag }`, with the aggregate folder ETag.
+  children by their decoded names: `{ ETag }` for a folder, and also
+  `Content-Type`, `Content-Length` and `Last-Modified` for a document; with the
+  aggregate folder ETag.
 - **Auth:** OAuth 2.0 bearer tokens (via [`@dwk/oauth`](oauth.md)); enforce
   per-module read vs read-write **scopes**; allow unauthenticated reads under
   `/public/` and authenticated-only writes everywhere.

@@ -62,6 +62,15 @@ describe("buildFolderModel", () => {
     expect(model.signature).not.toContain("/photos/x.jpg");
   });
 
+  it("gives the names decoded", () => {
+    const model = buildFolderModel("/documents/", [
+      meta("/documents/d%27%C3%A9cran.jpg", '"e1"'),
+      meta("/documents/my%20folder/x", '"e2"'),
+    ]);
+    expect(model.documents[0]?.name).toBe("d'écran.jpg");
+    expect(model.subfolders[0]?.name).toBe("my folder");
+  });
+
   it("models an empty folder with an empty signature", () => {
     const model = buildFolderModel("/empty/", []);
     expect(model.documents).toEqual([]);
@@ -90,6 +99,8 @@ describe("renderFolderDescription", () => {
     expect(body.items["a.txt"]).toEqual({
       ETag: "e1",
       "Content-Type": "text/plain",
+      "Content-Length": 0,
+      "Last-Modified": "Thu, 01 Jan 1970 00:00:00 GMT",
     });
     // Subfolders carry a trailing slash and a bare aggregate ETag.
     const sub = body.items["sub/"];

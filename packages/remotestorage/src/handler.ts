@@ -21,6 +21,7 @@ import {
   type ResolvedConfig,
 } from "./config.js";
 import { ALLOWED_METHODS, preflightResponse, withCors } from "./cors.js";
+import { canonicalPath } from "./encoding.js";
 import { RemoteStorageLogEvent } from "./log.js";
 import { authorizeScopes, isPublicDocument } from "./scope.js";
 
@@ -213,11 +214,23 @@ export function createRemoteStorage(
       });
     }
 
+    const path = canonicalPath(parsed.path);
     const needWrite = method === "PUT" || method === "DELETE";
-    const denied = authorize(resolved, result, parsed.path, needWrite, method);
+    const denied = authorize(resolved, result, path, needWrite, method);
     if (denied) return respond(denied);
 
-    const forwarded = internalRequest(request, parsed.path, resolved);
+    // A partial PUT would replace the whole document with the part (RFC 9110
+    // §14.5), so refuse it.
+    if (method === "PUT" && request.headers.has("content-range")) {
+      return respond(
+        new Response("Content-Range is not supported", {
+          status: 400,
+          headers: { "content-type": "text/plain; charset=utf-8" },
+        }),
+      );
+    }
+
+    const forwarded = internalRequest(request, path, resolved);
     const id = env.STORAGE.idFromName(parsed.account);
     const response = await env.STORAGE.get(id).fetch(forwarded);
     return respond(response);
