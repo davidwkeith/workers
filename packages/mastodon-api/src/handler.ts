@@ -54,6 +54,11 @@ import {
 } from "./push.js";
 import { handleAccountSearch, handleSearch } from "./search.js";
 import { handleGetStatus, handleGetStatusContext } from "./statuses.js";
+import {
+  handleEditStatus,
+  handleStatusHistory,
+  handleStatusSource,
+} from "./statuses-edit.js";
 import { handleCreateStatus, handleDeleteStatus } from "./statuses-write.js";
 import { stubRouteEntries } from "./stubs.js";
 import {
@@ -138,6 +143,9 @@ const DYNAMIC_ROUTES: readonly [string, RegExp, DynamicRouteHandler][] = [
     /^\/api\/v1\/statuses\/([^/]+)$/,
     (ctx, id) => handleDeleteStatus(ctx, id),
   ],
+  ["PUT", /^\/api\/v1\/statuses\/([^/]+)$/, handleEditStatus],
+  ["GET", /^\/api\/v1\/statuses\/([^/]+)\/source$/, handleStatusSource],
+  ["GET", /^\/api\/v1\/statuses\/([^/]+)\/history$/, handleStatusHistory],
   ...(["favourite", "reblog", "bookmark"] as const).flatMap((kind) =>
     [true, false].map((active): (typeof DYNAMIC_ROUTES)[number] => [
       "POST",

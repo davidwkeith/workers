@@ -57,15 +57,18 @@ import {
   rankAccount,
   wordFilter,
 } from "./client-search.js";
+import { htmlToText } from "./compose.js";
 import { participationTarget } from "./events.js";
 import { hashtagKey, postHashtags } from "./hashtag.js";
 import {
   buildAnnounceActivity,
   buildPostActivity,
+  buildPostObject,
   classifyActivity,
   isValidPublished,
   parsePostInput,
   postAddressing,
+  POST_CONTEXT,
   type PostInput,
 } from "./objects.js";
 import { INTERNAL_HEADERS, type ForwardedConfig } from "./config.js";
@@ -814,6 +817,21 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     // row out of the public outbox collection and the NodeInfo counts. NULL
     // (every pre-existing row) reads as public.
     this.#ensureColumn("outbox", "restricted", "INTEGER");
+    // What the owner typed in the app that sent this post or edit, as JSON
+    // (`AppText`). NULL for what did not come from an app: the site has the
+    // original of that, so an app MUST NOT change or delete it (#679).
+    if (this.#ensureColumn("outbox", "app_text", "TEXT")) {
+      // An older row does not say where it came from. A post from the site gives
+      // its page in `url`; an app only ever sent a `Note` without one.
+      this.#sql.exec(
+        `UPDATE outbox SET app_text = '{}'
+           WHERE json_extract(json, '$.type') = 'Create'
+             AND json_extract(json, '$.object.type') = 'Note'
+             AND json_extract(json, '$.object.id') = id || '/object'
+             AND json_extract(json, '$.object.url') IS NULL
+             AND json_extract(json, '$.object.name') IS NULL`,
+      );
+    }
     // Posts for named readers that an older version stored as public. Once.
     if (this.#kvGet("namedReadersRestricted") === null) {
       for (const { seq, json } of this.#sql
@@ -1161,6 +1179,24 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         return text(404, "not found");
       }
       return this.#clientDelete(request);
+    }
+    if (path === `${pathOf(iris.id)}/__client/edit`) {
+      if (request.headers.get(INTERNAL_HEADERS.internal) !== "1") {
+        return text(404, "not found");
+      }
+      return this.#clientEdit(request);
+    }
+    if (path === `${pathOf(iris.id)}/__client/typed`) {
+      if (request.headers.get(INTERNAL_HEADERS.internal) !== "1") {
+        return text(404, "not found");
+      }
+      return this.#clientTyped(request);
+    }
+    if (path === `${pathOf(iris.id)}/__client/versions`) {
+      if (request.headers.get(INTERNAL_HEADERS.internal) !== "1") {
+        return text(404, "not found");
+      }
+      return this.#clientVersions(request);
     }
     if (path === `${pathOf(iris.id)}/__client/interact`) {
       if (request.headers.get(INTERNAL_HEADERS.internal) !== "1") {
@@ -3073,6 +3109,33 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     }
   }
 
+  /**
+   * Put the text of an edit into each queued `Create` of the post. A peer that
+   * did not answer yet can get that one after the `Update`, and would then show
+   * the text from before the edit.
+   */
+  #renewQueuedPost(iri: string, object: Record<string, JsonValue>): void {
+    for (const table of ["pending_accept", "delivery"]) {
+      const rows = this.#sql
+        .exec<{ seq: number; json: string }>(
+          `SELECT seq, json FROM ${table} WHERE instr(json, ?)`,
+          JSON.stringify(iri),
+        )
+        .toArray();
+      for (const row of rows) {
+        const queued = JSON.parse(row.json) as Record<string, JsonValue>;
+        if (queued.type !== "Create" || objectId(queued.object) !== iri) {
+          continue;
+        }
+        this.#sql.exec(
+          `UPDATE ${table} SET json = ? WHERE seq = ?`,
+          JSON.stringify(withoutBlindAddressing({ ...queued, object })),
+          row.seq,
+        );
+      }
+    }
+  }
+
   /** Queue a delivery to one actor whose inbox resolves from the alarm. */
   #enqueuePendingDelivery(actor: string, body: string): void {
     this.#sql.exec(
@@ -3529,7 +3592,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
    *
    * `key` and `key_ttl` in the query name the request: a second one with the
    * same key, within that many milliseconds, answers the first post and
-   * publishes nothing.
+   * publishes nothing. `typed` in the body is the {@link AppText}.
    */
   async #clientPublish(request: Request): Promise<Response> {
     if (request.headers.get(INTERNAL_HEADERS.publish) !== "1") {
@@ -3567,7 +3630,11 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
           now + Number(params.get("key_ttl")),
         );
       }
-      await this.#storePost(parsed.input, { activityId });
+      const stored = this.#storePost(parsed.input, { activityId });
+      // The row is there already: `#storePost` inserts it before its first
+      // `await`. So no post from an app is ever without its mark.
+      this.#keepTyped(activityId, body);
+      await stored;
     }
     const { seq } = this.#sql
       .exec<{ seq: number }>(`SELECT seq FROM outbox WHERE id = ?`, activityId)
@@ -3578,28 +3645,24 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
   /**
    * `__client/delete?received_at=…&seq_low=…&source=1` — delete one of the
    * owner's posts (`DELETE /api/v1/statuses/:id`): publish a `Delete` to
-   * everyone who got the post, and answer the post as it was. `404` when it is
-   * not the owner's, or is deleted already.
+   * everyone who got the post, and answer the post as it was. Refused as
+   * `#appPost` says.
    */
   async #clientDelete(request: Request): Promise<Response> {
     if (request.headers.get(INTERNAL_HEADERS.publish) !== "1") {
       return text(403, "Publishing is not enabled");
     }
     const { iris } = this.#config!;
-    const row = this.#findClientRow(new URL(request.url));
-    const post =
-      row?.source === 1
-        ? (JSON.parse(row.json) as Record<string, JsonValue>)
-        : null;
-    const object = post && objectId(post.object);
-    // Not a `Follow` row, say, whose object is someone's account.
-    if (
-      !row ||
-      !object ||
-      (post?.type !== "Create" && post?.type !== "Update")
-    ) {
-      return json(404, { error: "not found" } as JsonValue);
-    }
+    const found = this.#appPost(new URL(request.url));
+    if (found instanceof Response) return found;
+    const { row, post, object } = found;
+    // An edit can name more people than the post did.
+    const { to, cc } = this.#lastOwnVersion(object) ?? {};
+    const readers: Record<string, JsonValue> = {
+      ...post,
+      ...(to && { to }),
+      ...(cc && { cc }),
+    };
     const answer = this.#renderClientRow(row);
     const id = `${iris.outbox}/${crypto.randomUUID()}`;
     const published = new Date().toISOString();
@@ -3612,7 +3675,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       object: { id: object, type: "Tombstone" },
     };
     for (const field of ["to", "cc", "bto", "audience"] as const) {
-      const value = post[field];
+      const value = readers[field];
       if (value !== undefined) activity[field] = value;
     }
     this.#dropQueued(
@@ -3636,6 +3699,247 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     );
     await this.#armAlarm();
     return json(200, answer);
+  }
+
+  /**
+   * The owner's post that a cursor names, when an app may change it; or the
+   * answer that refuses. `404` when it is not the owner's, or is deleted
+   * already, and `422` when it did not come from an app.
+   */
+  #appPost(url: URL):
+    | {
+        readonly row: ClientRow;
+        readonly post: Record<string, JsonValue>;
+        /** The IRI of the AS2 object. */
+        readonly object: string;
+      }
+    | Response {
+    const row = this.#findClientRow(url);
+    const post =
+      row?.source === 1
+        ? (JSON.parse(row.json) as Record<string, JsonValue>)
+        : null;
+    const object = post && objectId(post.object);
+    // Not a `Follow` row, say, whose object is someone's account.
+    if (
+      !row ||
+      !object ||
+      (post?.type !== "Create" && post?.type !== "Update")
+    ) {
+      return json(404, { error: "not found" } as JsonValue);
+    }
+    const isFromApp =
+      this.#sql
+        .exec<{ n: number }>(
+          `SELECT COUNT(*) AS n FROM outbox
+             WHERE json_extract(json, '$.object.id') = ?
+               AND json_extract(json, '$.type') = 'Create'
+               AND app_text IS NOT NULL`,
+          object,
+        )
+        .one().n > 0;
+    return isFromApp
+      ? { row, post, object }
+      : json(422, { error: NOT_FROM_APP } as JsonValue);
+  }
+
+  /** Keep what the owner typed with the outbox row that was just stored. */
+  #keepTyped(activityId: string, body: unknown): void {
+    const { typed } = body as { typed?: AppText };
+    this.#sql.exec(
+      `UPDATE outbox SET app_text = ? WHERE id = ?`,
+      JSON.stringify(typed ?? {}),
+      activityId,
+    );
+  }
+
+  /**
+   * `__client/edit?received_at=…&seq_low=…&source=1` — change a post that came
+   * from an app (`PUT /api/v1/statuses/:id`): publish an `Update` to everyone
+   * who got the post, and answer the post. The body is that of
+   * `__client/publish`, of which only the text, the content warning, the
+   * pictures, the mentions and the hashtags count. The readers stay the same,
+   * except that an open post also goes to the accounts that it now names.
+   * Nothing is sent when that changes nothing.
+   *
+   * Refused as `#appPost` says, and with `422` when the text names someone who
+   * would not get it: `lost` are the handles that were not found.
+   */
+  async #clientEdit(request: Request): Promise<Response> {
+    if (request.headers.get(INTERNAL_HEADERS.publish) !== "1") {
+      return text(403, "Publishing is not enabled");
+    }
+    let body: unknown;
+    try {
+      body = await request.json();
+    } catch {
+      return text(400, "Malformed post JSON");
+    }
+    const parsed = parsePostInput(body);
+    if (!parsed.ok) return text(400, parsed.error);
+    const { input } = parsed;
+
+    // No `await` from here to the insert, so that two presses make one edit.
+    const found = this.#appPost(new URL(request.url));
+    if (found instanceof Response) return found;
+    const { row, post, object: iri } = found;
+    const { iris } = this.#config!;
+    const before = this.#lastOwnVersion(iri)!;
+    const readers = addressees(before);
+    const added = (input.mentions ?? []).filter(
+      ({ actor }) => actor !== iris.id && !readers.has(actor),
+    );
+    if (!isForEveryone(before)) {
+      const [lost] = (body as { lost?: string[] }).lost ?? [];
+      // A follower gets a post for the followers also without a mention.
+      const outsider = added.find(
+        ({ actor }) =>
+          !readers.has(iris.followers) || !this.#relationship(actor).followedBy,
+      );
+      const refused = lost
+        ? `@${lost} was not found`
+        : outsider &&
+          `${outsider.name} did not get this post. Write a new one to add someone`;
+      if (refused) {
+        return json(422, {
+          error: `Validation failed: ${refused}`,
+        } as JsonValue);
+      }
+    }
+
+    const activityId = `${iris.outbox}/${crypto.randomUUID()}`;
+    const now = new Date().toISOString();
+    const edited = buildPostObject(input, iris, {
+      activityId,
+      objectId: iri,
+      published: now,
+    });
+    // Each one is always there: whoever merges the edit into the post would keep
+    // the content warning, say, that the owner took away.
+    const changes: Record<string, JsonValue> = {
+      content: edited.content!,
+      summary: edited.summary ?? null,
+      sensitive: edited.sensitive ?? false,
+      attachment: edited.attachment ?? [],
+      tag: edited.tag ?? [],
+    };
+    if (sameVersion(before, changes)) {
+      return json(200, this.#renderClientRow(row));
+    }
+    const object: Record<string, JsonValue> = {
+      ...before,
+      ...changes,
+      ...(added.length > 0
+        ? {
+            cc: [...asArray(before.cc), ...added.map(({ actor }) => actor)],
+          }
+        : {}),
+      updated: now,
+    };
+    const activity: Record<string, JsonValue> = {
+      "@context": POST_CONTEXT as JsonValue,
+      id: activityId,
+      type: "Update",
+      actor: iris.id,
+      published: now,
+      object,
+    };
+    for (const field of ["to", "cc"] as const) {
+      if (object[field] !== undefined) activity[field] = object[field];
+    }
+    for (const field of ["bto", "audience"] as const) {
+      if (post[field] !== undefined) activity[field] = post[field];
+    }
+    // An older edit that still waits would bring the older text back.
+    this.#dropQueued(
+      iri,
+      ({ type, object: queued }) =>
+        type === "Update" && objectId(queued) === iri,
+    );
+    this.#renewQueuedPost(iri, object);
+    this.#insertOwnActivity(activityId, activity, !isForEveryone(activity));
+    this.#keepTyped(activityId, body);
+    this.#deliverAddressed(
+      activity,
+      typeof activity.audience === "string" ? activity.audience : undefined,
+    );
+    await this.#armAlarm();
+    return json(200, this.#renderClientRow(row));
+  }
+
+  /**
+   * `__client/typed?received_at=…&seq_low=…&source=1` — the {@link AppText} of a
+   * post that came from an app, as it is now. Refused as `#appPost` says.
+   */
+  #clientTyped(request: Request): Response {
+    const found = this.#appPost(new URL(request.url));
+    if (found instanceof Response) return found;
+    const [last] = this.#sql
+      .exec<{ app_text: string | null }>(
+        `SELECT app_text FROM outbox
+           WHERE json_extract(json, '$.object.id') = ?
+             AND json_extract(json, '$.type') IN ('Create', 'Update')
+           ORDER BY seq DESC LIMIT 1`,
+        found.object,
+      )
+      .toArray();
+    const typed = JSON.parse(last?.app_text ?? "{}") as AppText;
+    const { content, summary, tag } = this.#lastOwnVersion(found.object) ?? {};
+    const html = (value: JsonValue | undefined) =>
+      typeof value === "string" ? htmlToText(value, tag) : "";
+    return json(200, {
+      // Nobody kept the text of an older post, so it comes from the HTML.
+      text: typed.text ?? html(content),
+      spoilerText: typed.spoilerText ?? (typed.text ? "" : html(summary)),
+    });
+  }
+
+  /**
+   * `__client/versions?received_at=…&seq_low=…&source=…` — a held post as it was
+   * published and after each edit that is held, oldest first, for
+   * `statuses/:id/history`. For a boost, those of the boosted post.
+   */
+  #clientVersions(request: Request): Response {
+    const post = this.#heldPost(new URL(request.url));
+    if (!post) return json(404, { error: "not found" } as JsonValue);
+    const { iri, author, row } = post;
+    const rows = this.#sql
+      .exec<Omit<ClientRow, "source">>(
+        row.source === 1
+          ? `SELECT seq, json, published_at AS received_at, NULL AS relayed_by
+               FROM outbox
+               WHERE json_extract(json, '$.object.id') = ?
+                 AND json_extract(json, '$.type') IN ('Create', 'Update')
+               ORDER BY seq`
+          : `SELECT seq, json, received_at, NULL AS relayed_by FROM inbox
+               WHERE json_extract(json, '$.object.id') = ?
+                 AND COALESCE(type, json_extract(json, '$.type')) IN ('Create', 'Update')
+                 AND ${READABLE_ROW}
+               ORDER BY seq`,
+        iri,
+      )
+      .toArray();
+    const versions: JsonValue[] = [];
+    let before: Record<string, JsonValue> | undefined;
+    for (const { seq, json: stored, received_at: receivedAt } of rows) {
+      const activity = JSON.parse(stored) as Record<string, JsonValue>;
+      // Someone else's copy of a post is not a version of it.
+      if (actorIri(activity.actor) !== author) continue;
+      const object = activity.object as Record<string, JsonValue>;
+      // The same post again: also relayed by a group, or an edit of the votes.
+      if (before && sameVersion(before, object)) continue;
+      before = object;
+      versions.push(
+        this.#renderClientEntry({
+          seq,
+          receivedAt,
+          activity,
+          relayedBy: null,
+          source: row.source,
+        }),
+      );
+    }
+    return json(200, { items: versions });
   }
 
   /**
@@ -4111,14 +4415,34 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     { type, object }: Readonly<Record<string, JsonValue>> | ActivityObject,
   ): void {
     if (type !== "Create" && type !== "Update") return;
+    let row = { seq, at };
+    if (source === 1) {
+      // The row that published the post has the hashtags of the last edit.
+      const [first] = this.#sql
+        .exec<{ seq: number; at: number }>(
+          `SELECT seq, published_at AS at FROM outbox
+             WHERE json_extract(json, '$.object.id') = ?
+               AND json_extract(json, '$.type') IN ('Create', 'Update')
+             ORDER BY seq LIMIT 1`,
+          objectId(object) ?? "",
+        )
+        .toArray();
+      if (first && first.seq !== seq) {
+        this.#sql.exec(
+          `DELETE FROM post_tag WHERE source = 1 AND seq = ?`,
+          first.seq,
+        );
+        row = first;
+      }
+    }
     for (const tag of postHashtags(object)) {
       this.#sql.exec(
         `INSERT OR IGNORE INTO post_tag (source, seq, tag, at)
            VALUES (?, ?, ?, ?)`,
         source,
-        seq,
+        row.seq,
         tag,
-        at,
+        row.at,
       );
     }
   }
@@ -4130,18 +4454,24 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
 
   /** Fill `post_tag` from the posts that an older version stored. Once. */
   #indexStoredHashtags(): void {
-    if (this.#kvGet("hashtagsIndexed") !== null) return;
+    const indexed = this.#kvGet("hashtagsIndexed");
+    if (indexed === "2") return;
+    // "1" had the hashtags of an edit by the owner under the row of the edit. The
+    // hashtags of the inbox are right.
+    this.#sql.exec(`DELETE FROM post_tag WHERE source = 1`);
     for (const [source, table, timestamp] of [
-      [0, "inbox", "received_at"],
-      [1, "outbox", "published_at"],
-    ] as const) {
+      ...(indexed === null ? [[0, "inbox", "received_at"] as const] : []),
+      [1, "outbox", "published_at"] as const,
+    ]) {
       // In parts, so that a large inbox is not in memory at once.
       let rows: { seq: number; at: number; json: string }[] = [];
       do {
         rows = this.#sql
           .exec<{ seq: number; at: number; json: string }>(
             `SELECT seq, ${timestamp} AS at, json FROM ${table}
-               WHERE seq > ? AND json_extract(json, '$.object.tag') IS NOT NULL
+               WHERE seq > ?
+                 AND (json_extract(json, '$.object.tag') IS NOT NULL
+                   OR json_extract(json, '$.type') = 'Update')
                ORDER BY seq LIMIT 200`,
             rows.at(-1)?.seq ?? 0,
           )
@@ -4152,7 +4482,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         }
       } while (rows.length > 0);
     }
-    this.#kvPut("hashtagsIndexed", "1");
+    this.#kvPut("hashtagsIndexed", "2");
   }
 
   /**
@@ -4280,11 +4610,11 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     const id = objectId(activity.object);
     if (!id || !POST_SHAPES.includes(objectType(activity.object))) return null;
     if (source === 1) {
-      if (!this.#isOwnLastVersion(id, seq)) return null;
-      // With the addressing that an edit left out.
-      const object = this.#lastOwnVersion(id);
-      const post = { ...activity, object } as Record<string, JsonValue>;
-      return isListedPublicly(post) ? post : null;
+      const post = this.#ownPostOfRow(seq, activity);
+      // Also when only an edit says who can read the post.
+      const { to, cc } = (post?.object ?? {}) as Record<string, JsonValue>;
+      const current = { ...post, to, cc } as Record<string, JsonValue>;
+      return post && isListedPublicly(current) ? post : null;
     }
     if (!isListedPublicly(activity as Record<string, JsonValue>)) return null;
     // An edit that a group relayed must not hide the post while it is in doubt.
@@ -5582,7 +5912,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
           const stored = JSON.parse(row.json) as ActivityObject;
           const activity = isPublicList
             ? this.#publicPost({ source: 1, seq: row.seq }, stored)
-            : stored;
+            : this.#ownPostOfRow(row.seq, stored);
           if (!activity) continue;
           const type = activity.type;
           const shape = objectType(activity.object);
@@ -5591,8 +5921,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
             (shape === "Note" ||
               shape === "Article" ||
               shape === "Page" ||
-              shape === "Video") &&
-            !this.#ownPostDeleted(objectId(activity.object) ?? "");
+              shape === "Video");
           // As on every profile, a boost of a post that is not held has nothing
           // to show.
           const isBoost =
@@ -6372,7 +6701,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         MAX_SEARCH_CANDIDATES,
       )
       .toArray();
-    return rows.filter((row) => {
+    const found = rows.filter((row) => {
       const { object } = JSON.parse(row.json) as ActivityObject;
       const shape = objectType(object);
       const id = objectId(object);
@@ -6393,6 +6722,30 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       const held = this.#resolveLocalObject(id);
       return held?.source === 0 && held.seq === row.seq;
     });
+    // The words are in the last edit, and the id of the post is that of the row
+    // that published it.
+    return found.map((row) => {
+      if (row.source !== 1) return row;
+      const id = objectId((JSON.parse(row.json) as ActivityObject).object);
+      const post = this.#resolveLocalObject(id ?? "");
+      return (post && this.#clientRowBySeq(1, post.seq)) ?? row;
+    });
+  }
+
+  /**
+   * What an outbox row stands for in a list: for the row that published a post,
+   * the post as it is now, and `null` when it is deleted. An edit is a row of its
+   * own, so that is `null` too: the post keeps its id and its place. Any other
+   * activity stays as it is.
+   */
+  #ownPostOfRow(seq: number, activity: ActivityObject): ActivityObject | null {
+    if (activity.type !== "Create" && activity.type !== "Update") {
+      return activity;
+    }
+    const post = this.#resolveLocalObject(objectId(activity.object) ?? "");
+    return post?.source === 1 && post.seq === seq && post.object !== null
+      ? { ...activity, object: post.object }
+      : null;
   }
 
   /** Whether an outbox row holds the owner's post as it is now. */
@@ -7500,8 +7853,13 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     const inReplyTo = versions
       .map(({ object }) => (object as Record<string, JsonValue>).inReplyTo)
       .find((parent) => parent !== undefined);
+    const last = versions[0]!;
     return {
       ...post,
+      // An edit that does not say when it was made.
+      ...(last.type === "Update" && !post.updated && last.published
+        ? { updated: last.published }
+        : {}),
       ...(inReplyTo === undefined ? {} : { inReplyTo }),
       ...(addressed?.to === undefined ? {} : { to: addressed.to }),
       ...(addressed?.cc === undefined ? {} : { cc: addressed.cc }),
@@ -8306,6 +8664,42 @@ function attributionMatches(activity: ActivityObject): boolean {
 function asArray(value: JsonValue | undefined): readonly JsonValue[] {
   if (value === undefined || value === null) return [];
   return Array.isArray(value) ? value : [value];
+}
+
+/** What the owner typed in an app; each one absent when that was not kept. */
+interface AppText {
+  readonly text?: string;
+  readonly spoilerText?: string;
+}
+
+/** Why an app cannot change or delete a post. The owner reads this. */
+const NOT_FROM_APP =
+  "This post did not come from an app. Change or delete it where you published it";
+
+/** What a reader sees of a post. */
+const VISIBLE = [
+  "name",
+  "content",
+  "summary",
+  "sensitive",
+  "attachment",
+  "tag",
+] as const;
+
+/** Whether two versions of a post say the same. */
+function sameVersion(
+  a: Readonly<Record<string, JsonValue>>,
+  b: Readonly<Record<string, JsonValue>>,
+): boolean {
+  return VISIBLE.every((field) => {
+    const [before, after] = [a[field], b[field]].map((value) =>
+      // Absent, `null`, `false` and an empty list all stand for "none".
+      !value || (Array.isArray(value) && value.length === 0)
+        ? null
+        : JSON.stringify(value),
+    );
+    return before === after;
+  });
 }
 
 /** The fields that say who gets an activity. `audience` names a community. */

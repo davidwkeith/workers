@@ -111,7 +111,7 @@ routes are in the next section.
 | --- | --- |
 | `accounts/verify_credentials` | `read:accounts` or `profile` |
 | `accounts/:id`, `accounts/:id/followers`, `accounts/:id/following`, `accounts/search`, `accounts/lookup`, `preferences`, `suggestions` (v1 and v2) | `read:accounts` |
-| `timelines/home`, `timelines/public`, `timelines/tag/:hashtag`, `statuses/:id`, `statuses/:id/context`, `accounts/:id/statuses`, `conversations`, `markers` | `read:statuses` |
+| `timelines/home`, `timelines/public`, `timelines/tag/:hashtag`, `statuses/:id`, `statuses/:id/context`, `statuses/:id/source`, `statuses/:id/history`, `accounts/:id/statuses`, `conversations`, `markers` | `read:statuses` |
 | `POST markers` | `write:statuses` |
 | `notifications` (v1 and v2), `notifications/:id`, `notifications/unread_count` | `read:notifications` |
 | `search` (v2) | `read:search` |
@@ -184,9 +184,30 @@ That extension is therefore **opt-in and owner-scoped**, not on by default:
     answers the first post again.
 - **`DELETE /api/v1/statuses/:id`** deletes a post of the owner and answers it as
   it was. Each account that got the post gets a `Delete`. Any other id is `404`.
-  Its pictures stay for one more day (see [Pictures](#pictures)).
-  **Known gap:** it also deletes a post that came from the site, which an app MUST
-  NOT do (see [Full support](../mastodon-client-api.md#full-support), point 4).
+  Its pictures stay for one more day (see [Pictures](#pictures)). A post that did
+  not come from an app is `422`, and nothing is sent (see
+  [Full support](../mastodon-client-api.md#full-support), point 4).
+- **`PUT /api/v1/statuses/:id`** (edit) changes a post that came from an app, and
+  answers it with the same `id` and with `edited_at`. The limits of a new post
+  apply.
+  - As in Mastodon, the request has the whole post: a picture, a content warning or
+    `sensitive` that it leaves out goes away. `media_attributes` changes the
+    alternative text and the focus of a picture.
+  - Each account that got the post gets an `Update`. When nothing changes, nothing
+    is sent.
+  - **The readers stay the same.** A `visibility` that is not that of the post is
+    `422`; Mastodon ignores it. A `public` or `unlisted` post also goes to the
+    accounts that the new text names. In a `private` or `direct` post, a handle of
+    someone who did not get the post is `422`. An account that the new text does
+    not name any more gets the edit too, because it has the post.
+  - A post that did not come from an app is `422`, and nothing is sent, not even a
+    lookup of a handle. A post that is not the owner's is `404`.
+  - `in_reply_to_id` and `language` are ignored. A `poll` is `422`.
+- **`GET /api/v1/statuses/:id/source`** answers the text and the content warning as
+  the owner typed them, only for a post that the owner can edit. For a post from
+  before this was kept, they come from the HTML.
+- **`GET /api/v1/statuses/:id/history`** answers each version of a held post, oldest
+  first, also of someone else's post. Neither call needs `allowWrites`.
 - **`POST /api/v1/statuses/:id/favourite`, `/reblog`, `/bookmark`** and their
   undos (`/unfavourite`, `/unreblog`, `/unbookmark`), with the scope
   `write:favourites`, `write:statuses` or `write:bookmarks`. Backed by `MastodonBackend.setInteraction?`, which MUST send
@@ -229,12 +250,13 @@ That extension is therefore **opt-in and owner-scoped**, not on by default:
   - An id that the list does not show is `404`, also a second time.
 - **`POST`, `PUT` and `DELETE` under `/api/v2/filters`**, with the scope
   `write:filters`: see [Filters](#filters). They need no backend method.
-- **Not yet:** an edit (`PUT /api/v1/statuses/:id`).
-- **Backend seam:** `MastodonBackend.publishStatus?` and `.deleteStatus?`
+- **Backend seam:** `MastodonBackend.publishStatus?`, `.editStatus?`,
+  `.deleteStatus?`, `.statusSource?` and `.statusHistory?`
   (optional — a backend without one leaves its route `404` even when
-  `allowWrites` is set). `publishStatus` answers a `BackendRefusal` when it
-  publishes nothing. `@dwk/activitypub`'s adapter implements them over the
-  internal `POST <actor>/__client/publish` and `/__client/delete` DO routes.
+  `allowWrites` is set). Each but the last can answer a `BackendRefusal`,
+  and has then changed nothing. `@dwk/activitypub`'s adapter implements them over the
+  internal `__client/publish`, `/edit`, `/delete`, `/typed` and `/versions` DO
+  routes.
 - **`follow_requests` (#473):** `GET /api/v1/follow_requests` (read, not
   `allowWrites`-gated — matches the other read routes) lists pending
   followers as synthesized remote `Account`s. `POST
@@ -381,7 +403,8 @@ need the owner's token with `write` or `write:media`.
   its address answers `404` from then on, and the next upload or delete removes
   the file. The pictures of a deleted post get one more day, because "delete and
   redraft" in an app uses them again; `delete_media=true` on the delete removes
-  them at once.
+  them at once. A picture that an edit takes away also gets one more day. After
+  that, the history of the post does not show it.
 - **Known gap:** only a delete through this API lets go of the pictures. After a
   `Delete` that is sent straight to the actor's outbox, the files stay.
 
@@ -752,6 +775,7 @@ for the full cursor contract (`max_received_at`/`since_received_at`/
   an address; this site has no page there. A tag with a different shape is left
   out. An app that opens a hashtag asks for its
   [timeline](#public-and-hashtag-timelines)), `emojis: []`, `card: null`, `poll: null`,
+  `edited_at` (AS2 `updated`, when it is later than `published`),
   `filtered` (see [Filters](#filters)), and `quote` (Mastodon 4.5's `Quote`; see
   below).
 - **`quote`**: `null` unless the post quotes another post the backend holds

@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 
-import { hashtags, mentionedHandles, textToHtml } from "./compose.js";
+import {
+  hashtags,
+  htmlToText,
+  mentionedHandles,
+  textToHtml,
+} from "./compose.js";
 
 const none = new Map();
 const mentions = new Map([
@@ -59,5 +64,31 @@ describe("mentionedHandles and hashtags", () => {
 
   it("finds each hashtag once, but no number or fragment", () => {
     expect(hashtags(text)).toEqual(["Web", "a1"]);
+  });
+});
+
+describe("htmlToText", () => {
+  const tag = (name: string) => ({ type: "Mention", href: "x", name });
+
+  it("gives back the text that the HTML was made from", () => {
+    const text =
+      'a <b> &amp; & "c"\nd\n\n@alice@friend.example #x https://a.example/?b&c.';
+    expect(
+      htmlToText(textToHtml(text, mentions), [
+        tag("@alice@friend.example"),
+        { type: "Hashtag", name: "#x" },
+      ]),
+    ).toBe(text);
+  });
+
+  it("takes the server of a mention from the tags, by the link", () => {
+    const html = `<p>${ALICE}</p>`;
+    const other = tag("@alice@other.example");
+    expect(htmlToText(html, [other, tag("@alice@friend.example")])).toBe(
+      "@alice@friend.example",
+    );
+    // A profile page can be on another host than the handle.
+    expect(htmlToText(html, other)).toBe("@alice@other.example");
+    expect(htmlToText(html)).toBe("@Alice");
   });
 });

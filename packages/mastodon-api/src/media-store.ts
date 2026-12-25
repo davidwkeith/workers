@@ -45,11 +45,15 @@ export interface MediaStore {
   ): Promise<StoredPicture>;
   /** A picture that no post uses, or `null`. */
   get(id: string, now: number): Promise<StoredPicture | null>;
-  /** Change a picture that no post uses. `null` when there is none. */
+  /**
+   * Change a picture that no post uses, or with `used` one that a post has. The
+   * post itself does not change. `null` when there is none.
+   */
   describe(
     id: string,
     text: Partial<PictureText>,
     now: number,
+    options?: { readonly used?: boolean },
   ): Promise<StoredPicture | null>;
   /** Delete a picture that no post uses. `false` when there is none. */
   discard(id: string): Promise<boolean>;
@@ -193,16 +197,20 @@ export function createMediaStore(env: MastodonHandlerEnv): MediaStore | null {
       return row ? fromRow(row) : null;
     },
 
-    async describe(id, { description, focus }, now) {
+    async describe(id, { description, focus }, now, { used = false } = {}) {
       const [row] = await run<MediaRow>(
         `UPDATE mastodon_media
             SET description = CASE WHEN ? THEN ? ELSE description END,
                 focus = CASE WHEN ? THEN ? ELSE focus END
-          WHERE id = ? AND claim IS NULL AND created_at > ?
+          WHERE id = ? AND ${
+            used
+              ? "claim IS NOT NULL AND claim <> ?"
+              : "claim IS NULL AND created_at > ?"
+          }
           RETURNING ${COLUMNS}`,
         ...[description === undefined ? 0 : 1, description ?? null],
         ...[focus === undefined ? 0 : 1, focusText(focus ?? null)],
-        ...[id, now - UNUSED_SECONDS],
+        ...[id, used ? DELETING : now - UNUSED_SECONDS],
       );
       return row ? fromRow(row) : null;
     },

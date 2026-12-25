@@ -291,6 +291,21 @@ In Ice Cubes, and then in Tusky:
       the list of followed hashtags. The home timeline does not change.
 - [ ] Open the local and the federated timeline.
 
+## Edit a post (not run yet)
+
+Use a post that you sent from an app. Another account on a Mastodon server follows
+the owner.
+
+- [ ] Edit the text. The app shows the post once, at its place, marked as edited.
+- [ ] The other server shows the new text and the history.
+- [ ] Open the history in the app: each version is there.
+- [ ] Edit a post with a content warning and two pictures: the editor shows all of
+      them. Take one picture away and change the alternative text of the other.
+- [ ] Name an account in the new text of a public post: it gets the edit.
+- [ ] Edit a followers-only post: it stays followers-only on the other server.
+- [ ] Try to edit and to delete a post that came from the site. The app shows an
+      error, and the post stays on the other server.
+
 ## Quirks surfaced (2026-12-24 Ice Cubes on iPhone, dwk.io)
 
 Not a full run of this procedure: the owner used the app on a live site. Sign-in
