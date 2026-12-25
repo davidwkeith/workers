@@ -306,7 +306,8 @@ a release. In Ice Cubes: open your own profile, then **Edit profile**.
       [Flare](https://github.com/flaresocialapp/Flare) has it), remove the avatar and
       then the header. The configured picture shows again, or none. After 5 minutes
       the other server shows the same.
-- [ ] Privacy, sensitive, private, bot and discoverable do not change. **Expected, not a bug**: this server does not have these settings.
+- [ ] Privacy, sensitive, private, bot and discoverable do not change. **Expected, not a bug**: an app cannot change these settings here. Private and
+      discoverable show what the configuration says.
 
 ### Pictures
 

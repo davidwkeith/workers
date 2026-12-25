@@ -250,6 +250,13 @@ async function changeProfile(
   }
   const { update, pictureIds } = change;
   if (Object.keys(update).length > 0) {
+    // Read before the save: a picture that another request stores after this one
+    // must stay.
+    const replaced: string[] = [];
+    for (const name of PICTURES) {
+      if (update[name] === undefined) continue;
+      replaced.push(...((await store?.claimed(name)) ?? []));
+    }
     try {
       await backend.updateProfile(update);
     } catch (error) {
@@ -261,11 +268,13 @@ async function changeProfile(
       throw error;
     }
     // The profile has the new pictures or none, so nothing needs the ones before.
-    const changed = PICTURES.filter((name) => update[name] !== undefined);
-    for (const name of changed) {
-      await store?.releaseClaim(name, nowSeconds(), pictureIds);
+    if (store && (update.avatar !== undefined || update.header !== undefined)) {
+      await store.release(
+        replaced.filter((id) => !pictureIds.includes(id)),
+        nowSeconds(),
+      );
+      await sweep(store);
     }
-    if (store && changed.length > 0) await sweep(store);
   }
   return Response.json(await entity(ctx));
 }

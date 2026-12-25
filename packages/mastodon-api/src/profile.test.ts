@@ -281,6 +281,31 @@ describe("DELETE /api/v1/profile/avatar and /header", () => {
     expect(await status(body.header)).toBe(200);
   });
 
+  it("keeps a picture that another request stores before the removal ends", async () => {
+    const editable = editableBackend();
+    let upload: (() => Promise<unknown>) | undefined;
+    const backend: MastodonBackend = {
+      ...editable,
+      updateProfile: async (update) => {
+        await editable.updateProfile!(update);
+        const next = upload;
+        upload = undefined;
+        await next?.();
+      },
+    };
+    const site = { ...testConfig, backend };
+    const send = client(site, await ownerToken());
+    const first = await send(`PATCH ${PROFILE}`, pictures("avatar"));
+    upload = () => send(`PATCH ${PROFILE}`, pictures("avatar"));
+    const { body } = await send(`DELETE ${PROFILE}/avatar`);
+    expect(body.avatar).not.toBe(first.body.avatar);
+    vi.spyOn(Date, "now").mockReturnValue(Date.now() + 2 * 86_400_000);
+    const status = async (url: unknown) =>
+      (await api(site)(new Request(String(url)))).status;
+    expect(await status(body.avatar)).toBe(200);
+    expect(await status(first.body.avatar)).toBe(404);
+  });
+
   it("keeps the picture when the save must be tried again", async () => {
     const editable = editableBackend();
     let busy = false;
