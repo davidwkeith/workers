@@ -245,6 +245,30 @@ describe("someone quotes a post of the owner", () => {
     expect(await owner.notifications()).toEqual([]);
   });
 
+  it("must come from the account that signed it, as each answer must", async () => {
+    const owner = await makeQuoter();
+    const { iri } = await owner.post();
+    await owner.deliver();
+    const post = owner.note(ALICE, { quote: iri });
+    for (const type of ["QuoteRequest", "Accept", "Reject", "Delete"]) {
+      for (const actor of [undefined, [ALICE], BOB]) {
+        const response = await owner.receive(
+          {
+            id: `${ALICE}#${crypto.randomUUID()}`,
+            type,
+            ...(actor === undefined ? {} : { actor }),
+            object: iri,
+            instrument: post,
+          },
+          ALICE,
+        );
+        expect([type, actor, response.status]).toEqual([type, actor, 403]);
+      }
+    }
+    expect(await owner.deliver()).toEqual([]);
+    expect(await owner.sql(`SELECT * FROM quote`)).toEqual([]);
+  });
+
   it("is a notification, and not in the home timeline of who does not follow", async () => {
     const owner = await makeQuoter();
     const { iri } = await owner.post();
