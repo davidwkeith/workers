@@ -108,15 +108,15 @@ Also contributes a read-only `@dwk/mcp` tool (`createActivitypubMcpTools` →
   again before each try. The encryption, the message and the D1 table are
   `@dwk/mastodon-api`'s (`createPushSender`). Never log a push address: it names
   the owner's device. Log only the host.
+- **Lists of accounts.** `client-lists.ts` has the owner's lists. A member must be
+  followed: the trigger `client_list_unfollow` removes it with its `following` row,
+  so never replace that `DELETE` with an update of the row. Code that follows a new
+  address in place of an old one calls `#lists.move` first.
 - **Public and hashtag timelines.** `post_tag` is an index of the hashtags of all
   stored posts, private ones too. Never answer from it alone: `#publicPost` decides
   what is public. Write to it wherever a `Create` or `Update` is stored
   (`#storeInbox`, `#insertOwnActivity`), and call `#forgetHashtags` where an inbox
   row with a post is deleted.
-- **Lists of accounts.** `client-lists.ts` has the owner's lists. A member must be
-  followed: the trigger `client_list_unfollow` removes it with its `following` row,
-  so never replace that `DELETE` with an update of the row. Code that follows a new
-  address in place of an old one calls `#lists.move` first.
 - **Remote interactions.** `createRemoteInteraction` (`remote-interaction.ts`) is
   the `/authorize_interaction` page that other fediverse sites open for the
   owner. `uri` is a stranger's choice: call `authenticateOwner` before any

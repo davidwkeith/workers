@@ -34,12 +34,12 @@ import { hostFromUrl } from "@dwk/log";
 import {
   createPushSender,
   encodeSnowflake,
-  type BackendList,
-  type BackendListSettings,
   type PushNotification,
   type PushPolicy,
   type PushSender,
   type WebPushConfig,
+  type BackendList,
+  type BackendListSettings,
 } from "@dwk/mastodon-api";
 import { readBodyCapped, safeFetch } from "@dwk/safe-fetch";
 import type { SignatureProfile } from "@dwk/http-signatures";
@@ -3998,30 +3998,28 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
    * `__client/follows?kind=followers|following&limit=…` — the accounts that
    * follow the owner, or that the owner follows, the latest first, with the
    * cursors of `__client/interacted`. One that still waits for an answer is in
-   * neither. A profile that is not cached is queued for the alarm.
+   * neither.
    */
   #clientFollows(request: Request): Promise<Response> {
     const { searchParams } = new URL(request.url);
     return this.#accountPage(
-      searchParams.get("kind") === "following"
-        ? `(SELECT rowid AS seq, actor FROM following WHERE state = 'accepted')`
-        : `(SELECT rowid AS seq, actor FROM followers
-              WHERE accepted_at IS NOT NULL)`,
-      searchParams,
+      this.#cursorPage<{ actor: string }>(
+        searchParams.get("kind") === "following"
+          ? `(SELECT rowid AS seq, actor FROM following WHERE state = 'accepted')`
+          : `(SELECT rowid AS seq, actor FROM followers
+                WHERE accepted_at IS NOT NULL)`,
+        searchParams,
+      ),
     );
   }
 
-  /** A `#cursorPage` of the profiles of the accounts in `source`. */
+  /**
+   * The answer for a page of accounts. A profile that is not cached is queued for
+   * the alarm.
+   */
   async #accountPage(
-    source: string,
-    searchParams: URLSearchParams,
-    ...bound: string[]
+    rows: readonly { actor: string; seq: number }[],
   ): Promise<Response> {
-    const rows = this.#cursorPage<{ actor: string }>(
-      source,
-      searchParams,
-      ...bound,
-    );
     let isQueued = false;
     const items = rows.map(({ actor }) => {
       const profile = this.#cachedActorProfile(actor);
@@ -4156,9 +4154,11 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     const { searchParams } = new URL(request.url);
     if (request.method === "GET") {
       return this.#accountPage(
-        `(SELECT seq, actor FROM client_list_member WHERE list = ?4)`,
-        searchParams,
-        searchParams.get("kind") ?? "",
+        this.#cursorPage<{ actor: string }>(
+          `(SELECT seq, actor FROM client_list_member WHERE list = ?4)`,
+          searchParams,
+          searchParams.get("kind") ?? "",
+        ),
       );
     }
     if (request.headers.get(INTERNAL_HEADERS.publish) !== "1") {

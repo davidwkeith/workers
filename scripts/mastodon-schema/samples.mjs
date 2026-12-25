@@ -652,6 +652,9 @@ export const ANSWER_SCHEMAS = {
   "GET /api/v1/filters": { type: "array", items: ref("V1Filter") },
   // The schema gives no shape. Mastodon answers an empty object.
   "DELETE /api/v1/media/{id}": { type: "object" },
+  "DELETE /api/v1/lists/{id}": { type: "object", maxProperties: 0 },
+  "POST /api/v1/lists/{id}/accounts": { type: "object", maxProperties: 0 },
+  "DELETE /api/v1/lists/{id}/accounts": { type: "object", maxProperties: 0 },
   // The schema also permits a ScheduledStatus, which no sample asks for.
   "POST /api/v1/statuses": ref("Status"),
   // The schema gives no shape; the documentation says an empty object.
@@ -661,7 +664,4 @@ export const ANSWER_SCHEMAS = {
     maxProperties: 0,
   },
   "POST /api/v1/notifications/clear": { type: "object", maxProperties: 0 },
-  "DELETE /api/v1/lists/{id}": { type: "object", maxProperties: 0 },
-  "POST /api/v1/lists/{id}/accounts": { type: "object", maxProperties: 0 },
-  "DELETE /api/v1/lists/{id}/accounts": { type: "object", maxProperties: 0 },
 };
