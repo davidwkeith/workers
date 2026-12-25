@@ -96,6 +96,15 @@ import {
 import { ClientStreams } from "./client-streams.js";
 import { htmlToText } from "./compose.js";
 import { participationTarget } from "./events.js";
+import {
+  countGroups,
+  dismissGroup,
+  listGroupActors,
+  listGroups,
+  readGroup,
+  type NotificationGroup,
+  type NotificationSource,
+} from "./notification-groups.js";
 import { hashtagKey, postHashtags } from "./hashtag.js";
 import {
   buildAnnounceActivity,
@@ -648,6 +657,10 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
          seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE, json TEXT NOT NULL,
          received_at INTEGER NOT NULL, object_type TEXT, audience TEXT,
          relayed_by TEXT, verify_state TEXT)`,
+    );
+    // The lists of an app read by time. Without it, each page sorts the inbox.
+    this.#sql.exec(
+      `CREATE INDEX IF NOT EXISTS idx_inbox_received_at ON inbox (received_at, seq)`,
     );
     this.#sql.exec(
       `CREATE TABLE IF NOT EXISTS outbox (
@@ -1238,6 +1251,12 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         return text(404, "not found");
       }
       return this.#clientDismiss(request);
+    }
+    if (path === `${pathOf(iris.id)}/__client/notification_groups`) {
+      if (request.headers.get(INTERNAL_HEADERS.internal) !== "1") {
+        return text(404, "not found");
+      }
+      return this.#clientNotificationGroups(request);
     }
     if (path === `${pathOf(iris.id)}/__client/entry`) {
       if (request.headers.get(INTERNAL_HEADERS.internal) !== "1") {
@@ -6764,18 +6783,24 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
 
   /**
    * The notifications of these types (`activityTypesOf`) that the owner's apps
-   * show, as SQL for a query on `inbox`. Check each row with `#isNotification`.
+   * show, as SQL for a query on `inbox`; with `actor`, only those that it caused.
+   * Check each row with `#isNotification`.
    */
-  #shownNotifications(types: string | null): {
+  #shownNotifications(
+    types: string | null,
+    actor: string | null = null,
+  ): {
     where: string;
     params: (string | number)[];
   } {
     const activityTypes = activityTypesOf(types);
     return {
-      where: `${notHidden("notifications")} AND ${notificationRows(activityTypes)}`,
+      where: `${notHidden("notifications")} AND ${notificationRows(activityTypes)}
+        ${actor === null ? "" : `AND ${INBOX_ACTOR} = ?`}`,
       params: [
         Date.now(),
         ...notificationParams(activityTypes, this.#config!.iris.id),
+        ...(actor === null ? [] : [actor]),
       ],
     };
   }
@@ -6823,15 +6848,16 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     const { searchParams } = new URL(request.url);
     const limit = Number(searchParams.get("limit")) || 0;
     const since = searchParams.get("since_received_at");
-    const actor = searchParams.get("actor");
-    const shown = this.#shownNotifications(searchParams.get("types"));
+    const shown = this.#shownNotifications(
+      searchParams.get("types"),
+      searchParams.get("actor"),
+    );
     const rows = this.#sql.exec<{ json: string }>(
       // The cursor first: SQLite then does the costly checks only on what is
       // newer. An app asks for this number again and again.
       `SELECT json FROM inbox WHERE ${READABLE_ROW}
          ${since === null ? "" : "AND (received_at > ? OR (received_at = ? AND seq % 32768 > ?))"}
-         AND ${shown.where}
-         ${actor === null ? "" : `AND ${INBOX_ACTOR} = ?`}`,
+         AND ${shown.where}`,
       ...(since === null
         ? []
         : [
@@ -6840,7 +6866,6 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
             Number(searchParams.get("tie_seq") ?? 0),
           ]),
       ...shown.params,
-      ...(actor === null ? [] : [actor]),
     );
     let count = 0;
     // Row by row, so that a long list is not in memory at once.
@@ -6878,6 +6903,78 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       row.seq,
     );
     return json(200, {});
+  }
+
+  /**
+   * `__client/notification_groups?limit=…` — one page of the groups
+   * (`notification-groups.ts`), with `max_id`, `since_id` and `min_id` as the app
+   * sends them, and `types`, `actor` and `grouped_types` like `__client/unread`.
+   * `count=1` answers only how many there are. With `key`, one group, or a page
+   * of its accounts (`accounts=1`); a `POST` dismisses it.
+   */
+  #clientNotificationGroups(request: Request): Response {
+    const { searchParams } = new URL(request.url);
+    const shown = this.#shownNotifications(
+      searchParams.get("types"),
+      searchParams.get("actor"),
+    );
+    const source: NotificationSource = {
+      sql: this.#sql,
+      shown: { ...shown, where: `${READABLE_ROW} AND ${shown.where}` },
+      type: INBOX_TYPE,
+      actor: INBOX_ACTOR,
+      isNotification: (seq) =>
+        this.#isNotification(
+          JSON.parse(this.#clientRowBySeq(0, seq)!.json) as ActivityObject,
+        ),
+      isDeleted: (post) => this.#ownPostDeleted(post),
+    };
+    const page = {
+      limit: Number(searchParams.get("limit")) || 20,
+      maxId: searchParams.get("max_id"),
+      sinceId: searchParams.get("since_id"),
+      minId: searchParams.get("min_id"),
+      groupedTypes: (
+        searchParams.get("grouped_types") ?? "favourite,reblog,follow"
+      ).split(","),
+    };
+    const render = ({ latest, actors, ...group }: NotificationGroup) => ({
+      ...group,
+      latest: this.#renderClientRow(this.#clientRowBySeq(0, latest)!),
+      accounts: actors.map((actor) => this.#actorProfile(actor)),
+    });
+    const key = searchParams.get("key");
+    if (request.method.toUpperCase() === "POST") {
+      if (request.headers.get(INTERNAL_HEADERS.publish) !== "1") {
+        return text(403, "Publishing is not enabled");
+      }
+      dismissGroup(source, key ?? "");
+      return json(200, {});
+    }
+    if (searchParams.get("count") === "1") {
+      return json(200, { count: countGroups(source, page) });
+    }
+    if (key === null) {
+      const { groups, first, last } = listGroups(source, page);
+      return json(200, {
+        items: groups.map(render),
+        first,
+        last,
+      } as unknown as JsonValue);
+    }
+    if (searchParams.get("accounts") === "1") {
+      const actors = listGroupActors(source, key, page);
+      if (!actors) return json(404, { error: "not found" } as JsonValue);
+      return json(200, {
+        items: actors.map(({ actor }) => this.#actorProfile(actor)),
+        first: actors[0]?.id ?? null,
+        last: actors.at(-1)?.id ?? null,
+      } as unknown as JsonValue);
+    }
+    const group = readGroup(source, key);
+    return group
+      ? json(200, render(group) as unknown as JsonValue)
+      : json(404, { error: "not found" } as JsonValue);
   }
 
   /** Whether the owner follows one of these accounts, and it accepted. */

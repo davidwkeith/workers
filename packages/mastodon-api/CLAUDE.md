@@ -40,7 +40,7 @@ removed from `conformance/mastodon-client-api/calls.json`; else CI fails. Run
   and their undos), pin a post and mute a thread
   (`POST /api/v1/statuses/:id/pin`/`mute` and their undos), block and mute (`POST /api/v1/accounts/:id/block`/`mute` and
   their undos), dismiss notifications (`POST /api/v1/notifications/:id/dismiss`
-  and `/clear`),
+  and `/clear`, `POST /api/v2/notifications/:group_key/dismiss`),
   follow and unfollow (`POST /api/v1/accounts/:id/follow`/`unfollow`) and
   manage pending follow requests
   (`POST /api/v1/follow_requests/:id/authorize`/`reject`). See

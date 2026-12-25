@@ -24,10 +24,12 @@ import {
   type BackendEditInput,
   type BackendEntry,
   type BackendCursorPage,
+  type BackendGroupQuery,
   type BackendHashtag,
   type BackendHiddenAccount,
   type BackendInteraction,
   type BackendListedAccount,
+  type BackendNotificationGroup,
   type BackendPage,
   type BackendPageQuery,
   type BackendProfileUpdate,
@@ -248,6 +250,20 @@ export function toBackendEntry(row: ClientEntryRow): BackendEntry {
     ...toViewer(row.viewer),
   };
 }
+
+/** Wire shape of one group from `__client/notification_groups`. */
+interface ClientGroupRow {
+  readonly key: string;
+  readonly count: number;
+  readonly pageMinId: string;
+  readonly latest: ClientEntryRow;
+  readonly accounts: readonly BackendActorProfile[];
+}
+
+const toBackendGroup = (row: ClientGroupRow): BackendNotificationGroup => ({
+  ...row,
+  latest: toBackendEntry(row.latest),
+});
 
 /**
  * Translate a Mastodon-shaped page query (snowflake cursors) into the DO's
@@ -486,6 +502,42 @@ export function buildMastodonBackend(options: {
       throw new Error(`__client/dismiss failed (${response.status})`);
     }
     return response.ok;
+  };
+
+  /**
+   * Ask `__client/notification_groups`; `null` when there is no such group. The
+   * ids go as they are: only that route compares them.
+   */
+  const askGroups = async <T>(
+    query: Partial<BackendGroupQuery>,
+    extraParams: Readonly<Record<string, string>> = {},
+    init: RequestInit = { headers: internalHeaders() },
+  ): Promise<T | null> => {
+    const url = new URL(`${config.iris.id}/__client/notification_groups`);
+    const params = {
+      limit: query.limit,
+      max_id: query.maxId,
+      since_id: query.sinceId,
+      min_id: query.minId,
+      types: query.types?.join(","),
+      grouped_types: query.groupedTypes?.join(","),
+      actor: query.actor,
+      ...extraParams,
+    };
+    for (const [name, value] of Object.entries(params)) {
+      if (value !== undefined) url.searchParams.set(name, String(value));
+    }
+    const response = await stub().fetch(new Request(url.toString(), init));
+    if (response.status === 404) {
+      await response.body?.cancel();
+      return null;
+    }
+    if (!response.ok) {
+      throw new Error(
+        `__client/notification_groups failed (${response.status})`,
+      );
+    }
+    return (await response.json()) as T;
   };
 
   /** The post that a reply answers, or `null` when it is not a held post. */
@@ -1067,6 +1119,52 @@ export function buildMastodonBackend(options: {
 
     async clearNotifications(): Promise<void> {
       await dismiss(new URL(`${config.iris.id}/__client/dismiss?all=1`));
+    },
+
+    async notificationGroups(query) {
+      const page = await askGroups<{
+        items: ClientGroupRow[];
+        first: string | null;
+        last: string | null;
+      }>(query);
+      return {
+        entries: page!.items.map(toBackendGroup),
+        firstCursor: page!.first ?? undefined,
+        lastCursor: page!.last ?? undefined,
+      };
+    },
+
+    async notificationGroup(key) {
+      const group = await askGroups<ClientGroupRow>({}, { key });
+      return group && toBackendGroup(group);
+    },
+
+    async notificationGroupAccounts(key, query) {
+      const page = await askGroups<{
+        items: BackendActorProfile[];
+        first: string | null;
+        last: string | null;
+      }>(query, { key, accounts: "1" });
+      return (
+        page && {
+          entries: page.items,
+          firstCursor: page.first ?? undefined,
+          lastCursor: page.last ?? undefined,
+        }
+      );
+    },
+
+    async unreadNotificationGroups(query) {
+      const answer = await askGroups<{ count: number }>(query, { count: "1" });
+      return answer!.count;
+    },
+
+    async dismissNotificationGroup(key) {
+      await askGroups(
+        {},
+        { key },
+        { method: "POST", headers: publishHeaders() },
+      );
     },
 
     entry,

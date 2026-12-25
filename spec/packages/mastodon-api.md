@@ -113,7 +113,8 @@ routes are in the next section.
 | `accounts/:id`, `accounts/:id/followers`, `accounts/:id/following`, `accounts/search`, `accounts/lookup`, `preferences`, `suggestions` (v1 and v2) | `read:accounts` |
 | `timelines/home`, `timelines/public`, `timelines/tag/:hashtag`, `timelines/direct`, `statuses` (several by id), `statuses/:id`, `statuses/:id/context`, `statuses/:id/source`, `statuses/:id/history`, `statuses/:id/favourited_by`, `statuses/:id/reblogged_by`, `polls/:id`, `accounts/:id/statuses`, `scheduled_statuses`, `scheduled_statuses/:id`, `conversations`, `markers` | `read:statuses` |
 | `POST markers` | `write:statuses` |
-| `notifications` (v1 and v2), `notifications/:id`, `notifications/unread_count` | `read:notifications` |
+| `notifications` (v1 and v2), `notifications/:id`, `notifications/:group_key` (v2), `notifications/unread_count` (v1 and v2) | `read:notifications` |
+| `notifications/:group_key/accounts` (v2) | `read:notifications` or `write:notifications`: [Mastodon's documentation](https://docs.joinmastodon.org/methods/grouped_notifications/#get-group-accounts) has the second one, and [its code](https://github.com/mastodon/mastodon/blob/v4.3.0/app/controllers/api/v2/notifications/accounts_controller.rb) the first |
 | `search` (v2) | `read:search` |
 | `accounts/relationships`, `accounts/familiar_followers`, `follow_requests`, `followed_tags` | `read:follows` or `follow` |
 | `blocks` | `read:blocks` or `follow` |
@@ -130,7 +131,7 @@ routes are in the next section.
 
 - Without the scope the answer is `403` with Mastodon's text:
   `{"error": "This action is outside the authorized scopes"}`.
-- The read routes, `POST markers`, the two that dismiss notifications and the two
+- The read routes, `POST markers`, the three that dismiss notifications and the two
   that change a conversation check in
   Mastodon's order: `401` without a valid token, then `403`, then `422` for an
   app-level token on a route that needs the owner. The other write routes check the owner (`422`) before the
@@ -267,6 +268,10 @@ That extension is therefore **opt-in and owner-scoped**, not on by default:
   - The activity behind it MUST stay stored. The thread, the counts of the post
     and the backfeed still read it. Nothing is sent to anyone.
   - An id that the list does not show is `404`, also a second time.
+- **`POST /api/v2/notifications/:group_key/dismiss`**, with the same scope and the
+  same rules, for each notification that is in the group at that time
+  (`MastodonBackend.dismissNotificationGroup?`). A new one makes the group again,
+  without the old ones. A key that names no group is no error, as in Mastodon.
 - **`POST`, `PUT` and `DELETE` under `/api/v2/filters` and `/api/v1/filters`**, with the scope
   `write:filters`: see [Filters](#filters). They need no backend method.
 - **Backend seam:** `MastodonBackend.publishStatus?`, `.editStatus?`,
@@ -693,7 +698,10 @@ entry endpoints) rather than erroring.
 | `GET /api/v1/lists/:id`, `GET /api/v1/lists/:id/accounts`, `GET /api/v1/timelines/list/:id` | account token | `MastodonBackend.lists`: `.get()`, `.members()` and `.timeline()`; `404` for a list that is not there |
 | `GET /api/v1/conversations`, `GET /api/v1/timelines/direct` | account token | `MastodonBackend.conversations`: `.all()` and `.posts()`; without it `[]` (see [Conversations](#conversations)) |
 | `GET /api/v1/notifications` | account token | `MastodonBackend.notifications()` |
-| `GET /api/v2/notifications` | account token | `MastodonBackend.notifications()`, as `GroupedNotificationsResults` (see below) |
+| `GET /api/v2/notifications` | account token | `MastodonBackend.notificationGroups()`, as `GroupedNotificationsResults`; without it, `.notifications()`, each in a group of its own (see [Grouped notifications](#grouped-notifications)) |
+| `GET /api/v2/notifications/:group_key` | account token | `MastodonBackend.notificationGroup()`: one group, in the shape of the list, or `404` |
+| `GET /api/v2/notifications/:group_key/accounts` | account token | `MastodonBackend.notificationGroupAccounts()`: everyone who caused the group, the latest first, with `Link` cursors that belong to the list; `404` for a key that names none |
+| `GET /api/v2/notifications/unread_count` | account token | `MastodonBackend.unreadNotificationGroups()`, like the v1 one, but for groups; `404` without a backend member |
 | `GET /api/v1/notifications/:id` | account token | `MastodonBackend.notification(id)`: one entry of the list, or `404`; `404` without a backend member |
 | `GET /api/v1/notifications/unread_count` | account token | `MastodonBackend.unreadNotifications()` from the saved `notifications` marker; `404` without a backend member (see below) |
 | `GET /api/v1/statuses/:id` | account token | `MastodonBackend.entry(id)` |
@@ -734,17 +742,6 @@ account's page leaves out a boost whose post is not held, and a group-relayed
 post until its origin confirmed it. On the group's own page, such a post is a
 boost by the group.
 
-`GET /api/v2/notifications` is there for the Metrics view of Ice Cubes, which
-asks for it whatever the server's version, and shows zeros on a `404`. Each
-notification is a group of one, with the `ungrouped-{id}` key that Mastodon uses
-for a notification it does not group. A larger group would have to count its
-members on every page, which the backend seam cannot do. `limit` is 40 by default and 80
-at most. `most_recent_notification_id` is a JSON number, as Mastodon sends it
-(its documentation says string), with every digit of the snowflake. The other
-v2 notification routes (`policy`, `unread_count`, `:group_key`) are not there,
-so the `version` string MUST stay below `4.3`: from that version clients use
-them and the grouped list in place of the v1 one.
-
 `GET /api/v1/notifications/unread_count` answers `{ "count": n }`: the entries of
 the list that are newer than the `notifications` marker, or all of them when no app
 saved one. It applies the same three filters as the list. `limit` is where it
@@ -762,6 +759,37 @@ List endpoints (all `timelines/*`, `notifications`,
 (opaque decimal snowflake strings) and
 answer an RFC 8288 `Link: rel="next"/"prev"` header built from the
 returned page's first/last ids, Mastodon's own pagination convention.
+
+### Grouped notifications
+
+[`GET /api/v2/notifications`](https://docs.joinmastodon.org/methods/grouped_notifications/)
+gives the likes of one post as one group, the boosts of one post as one, and the
+new followers as one. A mention stands alone, with the key `ungrouped-{id}`.
+
+- **`notifications_count` is the whole group**, on whatever page the app reads. It
+  is smaller only when the app itself asks for one account (`account_id`).
+- **A group is in the list once**, where its newest notification is. Mastodon can
+  show the older part of a group again on a later page. Ice Cubes does not remove
+  such a copy, so this list has none. After a refresh with `since_id`, a group that
+  got a new notification is there again, in full, and the app replaces the old one.
+- `page_min_id` is the oldest notification of the group that is not older than the
+  page, as in Mastodon. `sample_account_ids` has the latest 8 accounts at most.
+- `grouped_types[]` limits which types have groups. `types[]`, `exclude_types[]`,
+  `account_id` and the cursors work as in the v1 list. `limit` is 40 by default and
+  80 at most, and it counts groups.
+- `expand_accounts=partial_avatars` changes nothing: all accounts are complete.
+- `most_recent_notification_id` is a JSON number, as Mastodon sends it (its
+  documentation says string), with every digit of the snowflake. Ice Cubes decodes
+  nothing else.
+- `unread_count` counts the groups that have a notification after the
+  `notifications` marker.
+- **The reported version stays below `4.3`** until `policy` and `requests` are there
+  too ([#697](https://github.com/davidwkeith/workers/issues/697)). From that version
+  on, apps use all of these routes in place of the v1 list. The Metrics view of Ice
+  Cubes uses the grouped list with each version.
+
+[`@dwk/activitypub`](activitypub.md#grouped-notifications) decides what is in one
+group.
 
 ### Public and hashtag timelines
 
