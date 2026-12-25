@@ -76,6 +76,7 @@ import { createScheduled } from "./mastodon-scheduled.js";
 import type { ActivityPubObject } from "./object.js";
 import { classifyActivity } from "./objects.js";
 import {
+  accountSettings,
   ownerProfile,
   profileEditChange,
   type ProfileEditRequest,
@@ -984,6 +985,7 @@ export function buildMastodonBackend(options: {
           following: stats.following ?? 0,
           statuses: stats.statuses ?? 0,
         },
+        settings: accountSettings(config.actor),
         // While the owner cannot edit it here, the profile stays the one that
         // `mastodonConfig.account` gives.
         ...(config.editableProfile

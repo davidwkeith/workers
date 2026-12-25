@@ -100,7 +100,7 @@ function fieldEntity(field: BackendProfileField): Record<string, unknown> {
  */
 export function credentialAccountEntity(
   config: Pick<MastodonApiConfig, "account" | "baseUrl">,
-  { counts, profile }: BackendAccount,
+  { counts, profile, settings }: BackendAccount,
 ): Record<string, unknown> {
   const account = config.account;
   const note = profile?.note ?? account.note ?? "";
@@ -112,9 +112,9 @@ export function credentialAccountEntity(
     acct: account.username,
     display_name:
       profile?.displayName ?? account.displayName ?? account.username,
-    locked: false,
+    locked: settings?.locked ?? false,
     bot: false,
-    discoverable: true,
+    discoverable: settings?.discoverable ?? true,
     group: false,
     created_at: createdAt(account.createdAt, 0),
     note,
@@ -139,6 +139,46 @@ export function credentialAccountEntity(
       fields: (profile?.source.fields ?? []).map(fieldEntity),
       follow_requests_count: 0,
     },
+  };
+}
+
+/**
+ * The owner's `Profile` (`/api/v1/profile`): what an edit screen starts from. The
+ * bio and the fields are the owner's text and not HTML, and a picture that is not
+ * there is `null`. It has the same values as {@link credentialAccountEntity}.
+ */
+export function profileEntity(
+  config: Pick<MastodonApiConfig, "account" | "baseUrl">,
+  account: BackendAccount,
+): Record<string, unknown> {
+  const { id, display_name, locked, bot, discoverable, source } =
+    credentialAccountEntity(config, account);
+  const { note, fields } = source as Record<string, unknown>;
+  const { profile, settings } = account;
+  const avatar = profile?.avatar ?? config.account.avatar ?? null;
+  const header = profile?.header ?? config.account.header ?? null;
+  return {
+    id,
+    display_name,
+    note,
+    fields,
+    avatar,
+    avatar_static: avatar,
+    avatar_description: "",
+    header,
+    header_static: header,
+    header_description: "",
+    locked,
+    bot,
+    // The lists of followers and followed accounts are public.
+    hide_collections: false,
+    discoverable,
+    indexable: false,
+    show_media: settings?.showMedia ?? true,
+    show_media_replies: settings?.showMediaReplies ?? true,
+    show_featured: settings?.showFeatured ?? true,
+    attribution_domains: [],
+    featured_tags: [],
   };
 }
 

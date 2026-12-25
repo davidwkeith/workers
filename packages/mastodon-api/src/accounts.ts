@@ -9,6 +9,7 @@
 import { authenticateBearer, tokenHasScope } from "./auth.js";
 import { refuseUnlessOwner, refuseUnlessToken } from "./authorize.js";
 import type {
+  BackendAccount,
   BackendEntry,
   BackendPage,
   BackendStatusFilter,
@@ -18,6 +19,7 @@ import {
   credentialAccountEntity,
   decodeRemoteAccountId,
   entryNeedsOwnerAccount,
+  profileEntity,
   relationshipEntity,
   remoteAccountEntity,
   statusEntity,
@@ -39,16 +41,27 @@ const MAX_LIMIT = 40;
 /** Most ids one `accounts/relationships` request may ask for. */
 const MAX_RELATIONSHIPS = 80;
 
+/** What the backend knows about the owner's account. */
+async function ownerAccount({ config }: RouteContext): Promise<BackendAccount> {
+  return (
+    (await config.backend?.account()) ?? {
+      counts: { followers: 0, following: 0, statuses: 0 },
+    }
+  );
+}
+
 /** The owner's `CredentialAccount`, with what the backend knows about it. */
 export async function ownerCredentialAccount(
   ctx: RouteContext,
 ): Promise<Record<string, unknown>> {
-  return credentialAccountEntity(
-    ctx.config,
-    (await ctx.config.backend?.account()) ?? {
-      counts: { followers: 0, following: 0, statuses: 0 },
-    },
-  );
+  return credentialAccountEntity(ctx.config, await ownerAccount(ctx));
+}
+
+/** The owner's `Profile`, from the same data. */
+export async function ownerProfile(
+  ctx: RouteContext,
+): Promise<Record<string, unknown>> {
+  return profileEntity(ctx.config, await ownerAccount(ctx));
 }
 
 /** `GET /api/v1/accounts/verify_credentials`. */
@@ -59,6 +72,12 @@ export async function handleVerifyAccountCredentials(
   if (refusal) return refusal;
 
   return Response.json(await ownerCredentialAccount(ctx));
+}
+
+/** `GET /api/v1/profile`: the same account, as its edit screen needs it. */
+export async function handleGetProfile(ctx: RouteContext): Promise<Response> {
+  const refusal = await refuseUnlessOwner(ctx, "profile", "read:accounts");
+  return refusal ?? Response.json(await ownerProfile(ctx));
 }
 
 /**

@@ -230,6 +230,44 @@ describe("an edited profile", () => {
     expect(update?.object).toMatchObject(images);
   });
 
+  it("goes back to the configured pictures, or to none, and tells followers once", async () => {
+    const actor = await makeActor();
+    const config = actor.config({ icon: `${BASE}/old.png` });
+    await actor.served(config);
+    const before = await actor.backend(config).account();
+    const picture = {
+      url: `${BASE}/me.jpg`,
+      mediaType: "image/jpeg",
+      width: 400,
+      height: 400,
+    };
+    await actor.save(
+      { displayName: "Pat Q", avatar: picture, header: picture },
+      config,
+    );
+    advance(PROFILE_UPDATE_DELAY_MS);
+    expect(await actor.sent()).toHaveLength(1);
+
+    await actor.save({ avatar: null }, config);
+    await actor.save({ header: null }, config);
+    // Nothing is left to take away.
+    await actor.save({ header: null }, config);
+    expect(await actor.stored()).toEqual({ name: "Pat Q" });
+    const document = await actor.served(config);
+    expect(document.icon).toEqual({ type: "Image", url: `${BASE}/old.png` });
+    expect(document).not.toHaveProperty("image");
+    expect(await actor.backend(config).account()).toEqual({
+      ...before,
+      profile: { ...before.profile, displayName: "Pat Q" },
+    });
+
+    advance(PROFILE_UPDATE_DELAY_MS);
+    const updates = await actor.sent();
+    expect(updates).toHaveLength(1);
+    const { "@context": _, ...object } = document;
+    expect(updates[0]?.object).toEqual(object);
+  });
+
   it("stores only what differs from the config, which later changes still reach", async () => {
     const actor = await makeActor();
     await actor.save({
