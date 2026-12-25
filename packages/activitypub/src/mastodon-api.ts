@@ -1548,7 +1548,9 @@ function createStreams({
       ),
     );
     if (response.status !== (upgrade ? 101 : 200)) {
-      throw new Error(`__client/streams failed (${response.status})`);
+      throw new Error(
+        `__client/streams failed (${response.status}): ${await response.text()}`,
+      );
     }
     // The object cannot sleep while an answer of it is not read.
     if (!upgrade) await response.body?.cancel();

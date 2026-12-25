@@ -238,7 +238,8 @@ WebSocket open to the Durable Object of the actor, which can leave memory while 
 happens
 ([WebSocket hibernation](https://developers.cloudflare.com/durable-objects/best-practices/websockets/)).
 If the Durable Object is in another Worker than the client API, bind `AUTH_DB` there
-too. Without it, no event goes out, and the log has `activitypub.stream.failed`.
+too. Without it, no live connection opens: the address answers `500`, and the log
+names the binding. The app still shows new posts after a refresh.
 
 ## Push notifications to Mastodon apps
 

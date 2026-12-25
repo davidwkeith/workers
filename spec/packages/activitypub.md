@@ -951,6 +951,8 @@ protocol, the streams and the scopes. This package decides what is new.
   group of the owner, or the origin of a relayed post does not have it.
 - When the author is new here, the event waits for the first try to read their
   profile, about one second. An app keeps the name that the event has.
+- Without the binding `AUTH_DB` in the Worker of the object, a connection MUST NOT
+  open: no event could go out, and an app with an open connection may stop asking.
 - Nothing waits for an event: not the answer to the peer, nor a delivery. One that
   fails is logged (`activitypub.stream.failed`) and lost.
 - The address and the account of the client API are in its own config, so each new

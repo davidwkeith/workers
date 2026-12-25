@@ -483,6 +483,24 @@ describe("live updates", () => {
     await vi.waitFor(() => expect(app.closed?.code).toBe(1008));
   });
 
+  it("opens no connection when the object has no AUTH_DB", async () => {
+    const { site, token } = await start();
+    await runInDurableObject(site.stub, (object) => {
+      Object.assign(object, { env: { ...testEnv, AUTH_DB: undefined } });
+    });
+    const logged = vi.spyOn(console, "error").mockReturnValue();
+    const response = await site.api(
+      "GET",
+      "/api/v1/streaming",
+      token,
+      undefined,
+      { upgrade: "websocket" },
+    );
+    expect(response.status).toBe(500);
+    expect(String(logged.mock.calls[0]?.[1])).toContain("binding AUTH_DB");
+    logged.mockRestore();
+  });
+
   it("closes a connection that sends binary data or says goodbye", async () => {
     const { site, token, app } = await start();
     app.socket.send(new Uint8Array([1]));

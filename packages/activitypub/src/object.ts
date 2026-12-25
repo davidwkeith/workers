@@ -8796,6 +8796,11 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
   async #clientStreams(request: Request): Promise<Response> {
     const { searchParams } = new URL(request.url);
     if (request.method === "POST") {
+      // Without it no event can go out, and an app with an open connection may
+      // stop asking for new posts. So no connection opens (composition contract).
+      if (!(this.env as Partial<WebPushEnv>).AUTH_DB) {
+        return text(500, "live updates need the D1 binding AUTH_DB");
+      }
       this.#kvPut("streams", await request.text());
       return json(200, {});
     }
