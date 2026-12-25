@@ -159,7 +159,12 @@ function normalizeBaseUrl(baseUrl: string): string {
 export function defaultParsePath(pathname: string): ParsedPath | null {
   const match = /^\/([^/]+)(\/.*)?$/.exec(pathname);
   if (!match) return null;
-  const account = decodeURIComponent(match[1] as string);
+  let account: string;
+  try {
+    account = decodeURIComponent(match[1] as string);
+  } catch {
+    return null;
+  }
   // Keep the storage path percent-encoded: decoding `%2F` would conflate it
   // with a real separator and corrupt store keys.
   const path = match[2] ?? "/";

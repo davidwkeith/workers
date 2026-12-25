@@ -95,7 +95,8 @@ in one DO offered as an opt-in for users who want a single unified vault.
   aggregate folder ETag.
 - **Auth:** OAuth 2.0 bearer tokens (via [`@dwk/oauth`](oauth.md)); enforce
   per-module read vs read-write **scopes**; allow unauthenticated reads under
-  `/public/` and authenticated-only writes everywhere.
+  `/public/` and authenticated-only writes everywhere. Such a read makes no
+  storage for an account that has none.
 - **CORS:** permissive CORS per the draft so browser apps on other origins can
   use the store.
 - **Discovery:** advertise the storage root + OAuth endpoint via
