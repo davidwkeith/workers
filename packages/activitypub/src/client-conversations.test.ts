@@ -222,6 +222,12 @@ describe("conversations", () => {
     ]);
   });
 
+  it("has a poll that names the owner", async () => {
+    const { send, show } = await makeReader();
+    await send(ALICE, "a poll", { type: "Question" });
+    expect(await show()).toEqual(["*a poll (alice)"]);
+  });
+
   it("shows only direct posts that name the owner", async () => {
     const { send, write, publish, show, direct, me } = await makeReader();
     for (const [index, to] of [
@@ -235,7 +241,7 @@ describe("conversations", () => {
       await send(ALICE, `in ${index}`, { cc: to });
     }
     await send(ALICE, "not me", { to: [BOB], tag: [] }, { to: [BOB] });
-    await send(ALICE, "a poll", { type: "Question" });
+    await send(ALICE, "an event", { type: "Event" });
     await send(ALICE, "not hers", { id: `${BOB}/1` });
     await write([PUBLIC, ALICE], "public");
     await write([`${me}/followers`, ALICE], "followers");

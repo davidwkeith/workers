@@ -14,13 +14,13 @@ import type { InstanceDocument, MastodonApiConfig } from "./config.js";
 import {
   instanceV1Entity,
   instanceV2Entity,
-  parseTime,
   ruleEntities,
 } from "./entities.js";
 import { recordNotFound } from "./errors.js";
 import type { RouteContext } from "./handler.js";
 import { uploadStore } from "./media.js";
 import { streamingUrl } from "./streaming.js";
+import { parseTime } from "./time.js";
 
 function host(ctx: RouteContext): string {
   return new URL(ctx.config.baseUrl).host;
