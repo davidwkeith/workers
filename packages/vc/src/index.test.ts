@@ -58,6 +58,7 @@ function makeHandler(overrides: Partial<VcConfig> = {}) {
     baseUrl: BASE,
     resolveDid,
     status: { enabled: true },
+    authorize: () => true,
     ...overrides,
   });
 }
@@ -113,6 +114,32 @@ describe("createVc — issuance", () => {
       ctx,
     );
     expect(res.status).toBe(400);
+  });
+
+  it("refuses issue and status, and nothing else, when there is no authorize hook", async () => {
+    const closed = makeHandler({ authorize: undefined });
+    for (const path of ["/credentials/issue", "/credentials/status"]) {
+      const res = await closed(
+        post(path, { credential: sampleCredential() }),
+        testEnv,
+        ctx,
+      );
+      expect(res.status, path).toBe(401);
+    }
+    const issued = await makeHandler()(
+      post("/credentials/issue", { credential: sampleCredential() }),
+      testEnv,
+      ctx,
+    );
+    const { verifiableCredential } = (await issued.json()) as {
+      verifiableCredential: unknown;
+    };
+    const verified = await closed(
+      post("/credentials/verify", { verifiableCredential }),
+      testEnv,
+      ctx,
+    );
+    expect(await verified.json()).toMatchObject({ verified: true });
   });
 
   it("honors the authorize hook", async () => {

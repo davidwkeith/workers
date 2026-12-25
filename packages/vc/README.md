@@ -49,6 +49,8 @@ const vc = createVc({
   baseUrl: "https://example.com",
   // did defaults to did:web:example.com; verificationMethod to ${did}#key-0
   status: { enabled: true }, // revocation via a Bitstring Status List
+  // Without this, nobody can issue a credential or change its status:
+  authorize: (_operation, request) => hasAuthenticatedSession(request),
 });
 
 // Bindings (composition contract):
@@ -118,9 +120,10 @@ const result = await verifyProof(vc, {
 - `GET {statusListEndpoint}/<purpose>` (default `/credentials/status-lists/…`) —
   serves the **signed** `BitstringStatusListCredential` for that purpose.
 
-Issuance and status are gated by the optional `authorize(operation, request)`
-hook; when omitted, the composing Worker's front door owns edge token validation
-(see [`spec/architecture.md`](../../spec/architecture.md)). Unmatched routes get
+The `authorize(operation, request)` hook allows issuance and status changes. With
+no hook, both get `401`; verification and the status lists stay open. If your
+Worker already checks the caller before this handler, set `authorize: () => true`.
+Unmatched routes get
 `404`; wrong methods get `405`.
 
 ## Design

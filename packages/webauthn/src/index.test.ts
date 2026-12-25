@@ -27,6 +27,7 @@ function rp(suffix: string, overrides?: Partial<WebAuthnConfig>) {
     rpId,
     rpName: "Test RP",
     origin,
+    authorize: () => true,
     ...overrides,
   };
   return { rpId, origin, handler: createWebAuthn(config) };
@@ -311,6 +312,19 @@ describe("@dwk/webauthn handler", () => {
     expect(res.status).toBe(200);
   });
 
+  it("closes registration, and only registration, when there is no authorize hook", async () => {
+    const { handler, origin } = rp("no-hook", { authorize: undefined });
+    const user = { id: "dXNlci0x", name: "alice", displayName: "Alice" };
+    for (const path of ["/register/options", "/register/verify"]) {
+      const res = await post(handler, origin, path, { user });
+      expect(res.status, path).toBe(401);
+    }
+    const signIn = await post(handler, origin, "/authenticate/options", {});
+    expect(signIn.status).toBe(200);
+    const verify = await post(handler, origin, "/authenticate/verify", {});
+    expect(verify.status).toBe(400);
+  });
+
   it("warns loudly at startup when no authorize hook is supplied", () => {
     const warnings: string[] = [];
     const logger = {
@@ -319,8 +333,8 @@ describe("@dwk/webauthn handler", () => {
       warn: (event: string) => warnings.push(event),
       error: () => {},
     };
-    rp("unguarded", { logger });
-    expect(warnings).toContain("webauthn.config.registration_unguarded");
+    rp("unguarded", { authorize: undefined, logger });
+    expect(warnings).toContain("webauthn.config.registration_closed");
   });
 
   it("does not warn when an authorize hook is supplied", () => {
@@ -332,7 +346,7 @@ describe("@dwk/webauthn handler", () => {
       error: () => {},
     };
     rp("guarded-quiet", { authorize: () => true, logger });
-    expect(warnings).not.toContain("webauthn.config.registration_unguarded");
+    expect(warnings).not.toContain("webauthn.config.registration_closed");
   });
 
   it("returns a structured 400 instead of throwing when the DO's ceremony verification throws unexpectedly", async () => {

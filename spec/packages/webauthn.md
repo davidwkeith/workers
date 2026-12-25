@@ -44,6 +44,9 @@ one.
 
 ## Design constraints
 
+- **Registration is closed by default:** with no `authorize` hook, the handler
+  MUST answer `401` to `/register/*` and log a warning at startup.
+  `/authenticate/*` stays open, because a sign-in has no session yet.
 - **Request limit:** `/authenticate/*` is open to all, so the front door reads at
   most 64 KB of a request body and answers `413` to a larger one, before the
   Durable Object gets anything.

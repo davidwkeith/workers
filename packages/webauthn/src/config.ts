@@ -70,14 +70,13 @@ export interface WebAuthnConfig {
    * Per-operation authorization hook, consulted by the front door before a
    * ceremony reaches the Durable Object. Return `false` to reject with `401`.
    *
-   * **You almost certainly need this to gate registration.** `register/options`
-   * and `register/verify` bind a passkey to a caller-supplied `user.id`; if they
-   * are reachable unauthenticated, anyone can register their own authenticator
-   * against another user's id and then authenticate as that user — account
-   * takeover. Require an authenticated session for the `register/*` operations
-   * (e.g. `authorize: (op, req) => op.startsWith("authenticate/") || hasSession(req)`).
-   * The default is allow-all, matching `@dwk/vc`, so the composing front door
-   * owns this decision — but leaving registration open is a footgun.
+   * **You need this to register a passkey.** `register/options` and
+   * `register/verify` bind a passkey to a caller-supplied `user.id`, so an open
+   * registration lets anyone add their own passkey to the account of another
+   * user. With no hook, the `register/*` operations get `401`, and the
+   * `authenticate/*` operations stay open. Require an authenticated session for
+   * the `register/*` operations, for example
+   * `authorize: (op, req) => op.startsWith("authenticate/") || hasSession(req)`.
    */
   readonly authorize?: WebAuthnAuthorize;
 
@@ -184,10 +183,9 @@ export function resolveConfig(config: WebAuthnConfig): ResolvedConfig {
     timeoutMs: config.timeoutMs ?? DEFAULT_TIMEOUT_MS,
     userVerification: config.userVerification ?? "preferred",
     now: config.now ?? (() => Date.now()),
-    // Default allow-all (mirrors @dwk/vc); the composing front door is expected
-    // to supply a hook that gates the `register/*` operations. See the field
-    // doc on `WebAuthnConfig.authorize`.
-    authorize: config.authorize ?? (() => true),
+    // Registration is closed until the site has a rule for it. See the field doc
+    // on `WebAuthnConfig.authorize`.
+    authorize: config.authorize ?? ((op) => op.startsWith("authenticate/")),
     logger: config.logger ?? noopLogger,
     metrics: config.metrics ?? noopMetrics,
   };

@@ -117,14 +117,11 @@ function internalRequest(
 export function createWebAuthn(config: WebAuthnConfig): WebAuthnHandler {
   const resolved = resolveConfig(config);
 
-  // Loud startup warning when registration is left ungated: the default
-  // `authorize` hook allows everything, so an unauthenticated `/register/*` is
-  // an account-takeover vector unless the composing front door gates it
-  // upstream. Surface it rather than degrading silently (composition-contract
-  // "no silent degradation" posture); it's advisory since upstream gating is a
-  // valid pattern the package can't observe.
+  // With no `authorize` hook, each `/register/*` request gets `401`. Say so at
+  // startup, so that the operator finds the cause (composition-contract "no
+  // silent degradation").
   if (config.authorize === undefined) {
-    emit(resolved, "warn", WebAuthnLogEvent.RegistrationUnguarded, {
+    emit(resolved, "warn", WebAuthnLogEvent.RegistrationClosed, {
       reason: "no_authorize_hook",
     });
   }
@@ -143,9 +140,8 @@ export function createWebAuthn(config: WebAuthnConfig): WebAuthnHandler {
       });
     }
 
-    // Authorization gate (runs before any DO state is touched). Registration
-    // MUST be gated to an authenticated principal by the composing front door —
-    // see `WebAuthnConfig.authorize`. The default hook allows all.
+    // Authorization gate (runs before any DO state is touched). The default hook
+    // refuses each registration: see `WebAuthnConfig.authorize`.
     if (!(await resolved.authorize(op, request))) {
       const rejected = op.startsWith("register/")
         ? WebAuthnLogEvent.RegisterRejected

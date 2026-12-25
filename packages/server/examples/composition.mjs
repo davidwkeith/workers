@@ -43,6 +43,9 @@ export default function composition() {
           rpId: new URL(baseUrl).hostname,
           rpName: "dwk self-host",
           origin: baseUrl,
+          // Registration is closed until you say who may register a passkey:
+          // authorize: (op, request) =>
+          //   op.startsWith("authenticate/") || hasAuthenticatedSession(request),
         }),
         reservedPaths: ["/register", "/authenticate"],
         requires: ["WEBAUTHN"],

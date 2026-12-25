@@ -55,6 +55,7 @@ describe("Phase 4 — webauthn on the emulated Durable Object", () => {
       rpId: "example.com",
       rpName: "Example",
       origin: "https://example.com",
+      authorize: () => true,
     });
 
     const server = createServer({
