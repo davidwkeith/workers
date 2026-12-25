@@ -78,6 +78,16 @@ export interface MicropubStore {
     property: string,
     values: readonly string[],
   ): Promise<boolean>;
+  /**
+   * Take values out of one of a live post's properties, as atomic as
+   * `addPropertyValues`. A property with no value left is removed. Returns
+   * `false` if nothing changed.
+   */
+  removePropertyValues(
+    url: string,
+    property: string,
+    values: readonly string[],
+  ): Promise<boolean>;
   /** Set a post's soft-delete flag. Returns `false` if the URL is unknown. */
   setDeleted(url: string, deleted: boolean, now: number): Promise<boolean>;
   /**
@@ -234,6 +244,36 @@ export function createMicropubStore(env: MicropubStoreEnv): MicropubStore {
         ),
       );
       return results.some((r) => r.meta.changes > 0) || isLive();
+    },
+
+    async removePropertyValues(url, property, values) {
+      await ensureSchema();
+      const path = `$.${JSON.stringify(property)}`;
+      const gone = JSON.stringify(values);
+      const [changed] = await db.batch([
+        db
+          .prepare(
+            `UPDATE posts SET properties = json_set(properties, ?1, json((
+                 SELECT json_group_array(
+                          CASE WHEN je.type IN ('object', 'array')
+                               THEN json(je.value) ELSE je.value END)
+                   FROM json_each(posts.properties, ?1) je
+                   WHERE je.value NOT IN (SELECT value FROM json_each(?2)))))
+               WHERE url = ?3 AND deleted = 0
+                 AND EXISTS (
+                   SELECT 1 FROM json_each(posts.properties, ?1)
+                     WHERE value IN (SELECT value FROM json_each(?2)))`,
+          )
+          .bind(path, gone, url),
+        db
+          .prepare(
+            `UPDATE posts SET properties = json_remove(properties, ?1)
+               WHERE url = ?2 AND deleted = 0
+                 AND json_array_length(properties, ?1) = 0`,
+          )
+          .bind(path, url),
+      ]);
+      return changed!.meta.changes > 0;
     },
 
     async setDeleted(url, deleted, now) {
