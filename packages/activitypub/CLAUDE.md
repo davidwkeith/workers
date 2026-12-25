@@ -108,6 +108,10 @@ Also contributes a read-only `@dwk/mcp` tool (`createActivitypubMcpTools` →
   again before each try. The encryption, the message and the D1 table are
   `@dwk/mastodon-api`'s (`createPushSender`). Never log a push address: it names
   the owner's device. Log only the host.
+- **Grouped notifications.** `notification-groups.ts` finds the rows of a group from
+  its key, and stores nothing. Apps keep the keys, so never change how one is made.
+  Read `inbox` there through `INBOX`, which names the index: without it, SQLite
+  reads the whole table for each group.
 - **Live updates.** `client-streams.ts` holds the WebSockets of the apps, with
   hibernation: keep nothing about a connection in memory, only in its attachment.
   `#streamRow` sends what the lists show, with their own tests (`#isInHome`,
