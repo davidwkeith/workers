@@ -135,7 +135,17 @@ export function attachWebSocketUpgrade(
     socket: Duplex,
     head: Buffer,
   ): void => {
-    const pathname = new URL(req.url ?? "/", ctx.origin).pathname;
+    // Node leaves an upgraded socket with no `error` listener, and an `error`
+    // event with none ends the process. A client can disconnect at any time.
+    socket.on("error", () => socket.destroy());
+
+    let pathname: string;
+    try {
+      pathname = new URL(req.url ?? "/", ctx.origin).pathname;
+    } catch {
+      rejectStatus(socket, 400, "Bad Request");
+      return;
+    }
     const mount = ctx.mounts.find((m) =>
       isReservedPath(pathname, m.reservedPaths),
     );
