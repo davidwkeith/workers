@@ -34,6 +34,7 @@ import {
 } from "./lib.mjs";
 import {
   ANSWER_SCHEMAS,
+  TEXT_ANSWERS,
   CONFIGS,
   ORIGIN,
   REMOTE_ACCOUNT_ID,
@@ -145,6 +146,12 @@ async function run(document, files) {
       if (!known) return { response };
       if (status >= 500) failures.push(`${where}: server error.`);
       const text = await response.clone().text();
+      if (status < 300 && call in TEXT_ANSWERS) {
+        if (text !== TEXT_ANSWERS[call]) {
+          failures.push(`${where}: the answer is not "${TEXT_ANSWERS[call]}".`);
+        }
+        return { response };
+      }
       const schema = prepareSchema(answerSchema(known, status));
       if (!schema) {
         // The schema gives no body for a redirect or an empty answer.
