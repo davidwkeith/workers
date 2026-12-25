@@ -54,6 +54,7 @@ async function seedInbox(config: ResolvedConfig, id: string): Promise<void> {
       headers: {
         "content-type": "application/activity+json",
         [INTERNAL_HEADERS.config]: JSON.stringify(forwardedConfig(config)),
+        [INTERNAL_HEADERS.signedActor]: activity.actor,
       },
       body: JSON.stringify(activity),
     }),

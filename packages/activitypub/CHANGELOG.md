@@ -1,5 +1,160 @@
 # @dwk/activitypub
 
+## 1.0.0-beta.31
+
+### Minor Changes
+
+- feac5e2: Collections of accounts, as in Mastodon 4.6: `GET /api/v1/accounts/:id/collections` and `/in_collections`, `GET /api/v1/collections/:id`, and with `allowWrites` the calls that make, change and delete a collection and its items.
+
+  - An account is in a collection only after its own server agreed. Until then nobody but the owner and that account knows that it was asked.
+  - **Your actor document now says who can put you in a collection, and your server answers the requests.** As in Mastodon, that is everyone; only followers with `manuallyApprovesFollowers`; or nobody with `discoverable: false`. You can leave each collection. The new text in the document alone sends nothing to your followers.
+  - Apps show collections only for `api_versions.mastodon` 10 or higher. This package still reports a lower version, so apps do not show them yet.
+
+  For authors of a `MastodonBackend`: new optional member `collections`, `featureApproval` in `BackendActorProfile` and `BackendAccountSettings`, and `403` in `BackendRefusal`.
+
+- 68a7b66: An app shows your direct messages as conversations. Before, the list was always empty. `GET /api/v1/conversations` gives them, and `GET /api/v1/timelines/direct` gives the same posts one by one. With `allowWrites`, `POST /api/v1/conversations/:id/read` marks one as read, and `DELETE /api/v1/conversations/:id` takes it out of the list and keeps the posts.
+
+  Your older direct messages are there after the upgrade, all of them marked as read. Only you can see any of this, and nothing about it is sent to anyone.
+
+  For authors of a `MastodonBackend`: a new optional member `conversations`.
+
+- 466fcfc: You can show accounts and hashtags on your profile from a Mastodon app. With `allowWrites`, these calls are new:
+
+  - Accounts that you follow: `POST /api/v1/accounts/:id/endorse` and `/unendorse` (also under the older names `/pin` and `/unpin`), `GET /api/v1/endorsements` and `GET /api/v1/accounts/:id/endorsements`. The last one needs no token, as in Mastodon: anyone can read whom you show. An account goes from the list when you stop following it, or when it moves.
+  - Hashtags, 10 at most: `GET` and `POST /api/v1/featured_tags`, `DELETE /api/v1/featured_tags/:id`, `GET /api/v1/featured_tags/suggestions`, and `POST /api/v1/tags/:name/feature` and `/unfeature`. `GET /api/v1/accounts/:id/featured_tags` was always empty before. The number with each hashtag counts your public posts only.
+  - `GET /api/v1/accounts/:id/statuses` takes `tagged`, which an app sends when you tap a featured hashtag.
+
+  Neither list goes to other servers, so a visitor there does not see them.
+
+  For authors of a `MastodonBackend`: a new optional member `featured`, `endorsed` in `BackendRelationship`, `featuring` in `BackendHashtag`, and `hashtag` in `BackendStatusFilter`. A backend with `accountStatuses` or `ownStatuses` must apply that filter.
+
+- 98e430a: An open Mastodon app shows new posts and notifications at once, without a refresh. It keeps one WebSocket open at `GET /api/v1/streaming`, which both instance documents now give. `GET /api/v1/streaming/health` answers `OK`.
+
+  - The streams are `user` and `user:notification`. An app gets new posts, edits, deleted posts and notifications, for what its home timeline and its notifications show. Muted and blocked accounts send nothing.
+  - `createActivitypubMastodonApi` does this with no configuration. The Worker that has the `ActivityPubObject` Durable Object needs the `AUTH_DB` binding. The connections use WebSocket hibernation, so the Durable Object can leave memory while nothing happens.
+  - When you revoke a token, its connections close.
+  - If your Worker makes a new `Response` from each answer, keep the WebSocket: `new Response(null, response)` does, for a `101`.
+  - Fixed: when the origin of a post that a group relayed did not have the post, the hashtags of the post stayed in the index.
+
+  For authors of a `MastodonBackend`: a new optional member, `streams`. `readStreamMessage` and `sendStreamEvent` have the protocol.
+
+- b1ef50c: An app can show notifications in groups: the likes of one post, the boosts of one post, and new followers, each for 12 hours at most. `GET /api/v2/notifications` now has these groups, and each one counts all its notifications. New calls: `GET /api/v2/notifications/:group_key`, `GET /api/v2/notifications/:group_key/accounts`, `GET /api/v2/notifications/unread_count` and `POST /api/v2/notifications/:group_key/dismiss`. The last one needs `allowWrites` and the `write:notifications` scope.
+
+  The Metrics view of Ice Cubes keeps the numbers that it read before, so it can count the likes, boosts and follows of the day of the upgrade two times.
+
+  A `MastodonBackend` of your own can add `notificationGroups`, `notificationGroup`, `notificationGroupAccounts`, `unreadNotificationGroups` and `dismissNotificationGroup`. Without the first one, each notification stays in a group of its own; without another one, its call answers `404`.
+
+  At the first start after the upgrade, the actor makes an index of its stored activities. You do not have to do anything.
+
+- 52642ea: The owner can choose in an app which notifications to filter: from accounts that they do not follow, from accounts that do not follow them, from new accounts, and direct mentions that nobody asked for. A filtered notification waits in a request, one for each account, that the owner accepts or dismisses. A dropped one does not show at all. **Until the owner changes the policy, everything shows as before.**
+
+  New calls: `GET` and `PATCH /api/v2/notifications/policy`, `GET /api/v1/notifications/requests`, `/requests/:id` and `/requests/merged`, and `POST /api/v1/notifications/requests/:id/accept` and `/dismiss`, or `/requests/accept` and `/dismiss` for more than one. The calls that change something need `allowWrites` and the `write:notifications` scope. The lists of notifications accept `include_filtered`.
+
+  `GET /api/v1/timelines/link?url=` shows the public posts on this server with a link to that address.
+
+  A `MastodonBackend` of your own can add `notificationFilter`. Without it, the policy shows everything and cannot be changed. `publicTimeline` can get a `link`, and `notifications` an `actor` and `includeFiltered`.
+
+- de7b6f2: An app can show who liked and boosted a post, pin a post to the profile, and mute a thread. New calls: `GET /api/v1/statuses` (several posts by id), `GET /api/v1/statuses/:id/favourited_by` and `/reblogged_by`, and with `allowWrites`, `POST /api/v1/statuses/:id/pin`, `/unpin`, `/mute` and `/unmute`. `GET /api/v1/accounts/:id/statuses?pinned=true` gives the owner's pinned posts.
+
+  - The lists of likes and boosts have only the accounts that your server knows of. For a post of someone else that is a part.
+  - You can pin 5 public or unlisted posts. Other servers show them on your profile: the actor document now names a `featured` collection, at `<actor>/collections/featured`. The first pin sends your profile to the servers of your followers one time, because they do not know the collection yet.
+  - A muted thread gives no notifications and no push. Nobody else learns of it.
+
+  For authors of a `MastodonBackend`: new optional members `interactedBy`, `setPinned`, `pinnedStatuses` and `setThreadMuted`, and `muted` and `pinned` in `BackendViewer`.
+
+- 714b799: Polls work in Mastodon apps. An app shows the polls of others with their results, and with `allowWrites` you can vote (`POST /api/v1/polls/:id/votes`) and post a poll of your own (`poll` in `POST /api/v1/statuses`). `GET /api/v1/polls/:id` gives one poll.
+
+  - Only the author of a poll gets your vote. It is not in your public outbox.
+  - Votes for your poll are counted once for each person, and are not replies or notifications. Other servers get the results 3 minutes after a vote and at the end. Then the list of who voted is deleted.
+  - New results of a poll go into the post that you see already. The first start after the upgrade removes the stored copies that an older version made of them.
+  - An edit keeps the poll of a post as it is. Different options are refused.
+  - A scheduled post can have a poll. The time to vote starts when the post goes out.
+  - An open app gets new results as a live update.
+  - There is no notification when a poll ends.
+
+  For authors of a `MastodonBackend`: new optional member `vote`, `pollVotes` in `BackendViewer`, and `poll` in `BackendPublishInput`. A backend with `publishStatus` now gets posts with a `poll`, and must publish the poll or refuse the post. `readPoll`, `isPollEnded` and `isSamePoll` read an ActivityStreams `Question`.
+
+- d0fa76e: An app can take away the avatar and the header that you uploaded, and use Mastodon's newer calls for the profile. New calls: `GET /api/v1/profile`, and with `editableProfile`, `PATCH /api/v1/profile`, `DELETE /api/v1/profile/avatar` and `DELETE /api/v1/profile/header`.
+
+  - They change the same profile as `PATCH /api/v1/accounts/update_credentials`, and followers are told in the same way.
+  - When you take a picture away, the one in your configuration shows again. An app cannot take that one away.
+  - Correction: the owner's account now says whether you approve followers (`locked`) and want to be found (`discoverable`). Before, it always said no and yes.
+
+  For authors of a `MastodonBackend`: `avatar` and `header` in `BackendProfileUpdate` can be `null`, which means that the configured picture applies again. `BackendAccount` has a new optional member `settings`.
+
+- 6428ae7: The site reports Mastodon version 4.3.0, and `2` in the new `api_versions.mastodon`. It was 4.2.0. Apps read this and then use what the last changes added:
+
+  - Ice Cubes, Phanpy and the official Mastodon apps show the notifications in groups.
+  - Ice Cubes and Phanpy show the settings of the notification filter, and the requests.
+  - Phanpy gets the posts above the replies in a timeline in one call.
+
+  An app that is open during the upgrade can need a restart to see the new version.
+
+  New fields: `group_key` on each notification, also on a live one; `indexable` and `hide_collections` on accounts; `icon` on the instance, always empty.
+
+  Fixed: Phanpy cannot hold the id of a notification exactly, so one that you read could stay unread.
+
+  For authors of a `MastodonBackend`: give each notification its `groupKey`, the `key` of its group in `notificationGroups`. Without it, Ice Cubes shows a live notification on a line of its own.
+
+- 48080e0: An app can report an account, and posts of it, to the server of that account. New call, with `allowWrites`: `POST /api/v1/reports`.
+
+  - When the app forwards the report, it goes to that one server. Tusky and Elk call the copy "anonymized", but the moderators there see that it comes from you: your server has no other account to sign with.
+  - When the app does not forward it, your server only keeps the report. Ice Cubes never forwards, so a report from Ice Cubes reaches nobody.
+  - No report is in your public outbox. Your server deletes each one after `reportRetentionDays` of `@dwk/activitypub` (30 days). No call reads it before that.
+
+  For authors of a `MastodonBackend`: a new optional member `report`.
+
+- 67301b9: You can write a post in an app and choose when it goes out. Before, a post with `scheduled_at` was refused. With `allowWrites`, `POST /api/v1/statuses` with `scheduled_at` keeps the post, and your server publishes it at that time, one time. New calls: `GET /api/v1/scheduled_statuses`, and `GET`, `PUT` and `DELETE /api/v1/scheduled_statuses/:id` to see a post that waits, to change its time and to cancel it.
+
+  - The time must be more than 5 minutes from now, and 300 posts can wait at most. A time in the past is refused; Mastodon publishes such a post at once.
+  - Nobody else can see a post before its time.
+  - A post that waits still goes out after you turn `allowWrites` off. Cancel it first.
+
+  For authors of a `MastodonBackend`: a new optional member `scheduled`.
+
+- c32c4f6: An app can block a whole server: `GET`, and with `allowWrites` `POST` and `DELETE`, `/api/v1/domain_blocks`.
+
+  - Your server takes nothing more from the blocked one, and apps hide its posts and notifications. A boost or a quote of its posts by someone else stays hidden too, and a word search does not find them. These are now also hidden when you block one account.
+  - It ends the follows in both directions, as Mastodon does. They do not come back when you end the block. The other server is not told that you block it.
+  - Only the server with the whole name is blocked: `b.example` does not block `a.b.example`.
+  - When an account that you follow moves to an account or a server that you block, the follow does not go there.
+
+  For authors of a `MastodonBackend`: new optional member `serverBlocks`, and `blockingServer` in `BackendRelationship`.
+
+- 9a59e44: Apps can ask your site about itself. New calls:
+
+  - `GET /api/v1/instance/rules`, `/privacy_policy` and `/extended_description` give the new optional `rules`, `privacyPolicy` and `extendedDescription` of the `instance` config. The rules are in the instance documents too, and a report (`POST /api/v1/reports`) can name them. Without a privacy policy, its call answers `404`.
+  - `GET /api/v1/instance/activity` gives the number of your public posts in each of the last 12 weeks.
+  - `GET /api/v1/directory` lists only you.
+  - `GET /api/v1/instance/peers` and `/domain_blocks` are always empty, so that nobody can see whom you know. `/translation_languages` is empty too.
+  - `GET /oauth/userinfo` gives your name and picture to an app with the `profile` scope. **This path is not below `/api/`**: if your Worker sends paths to the handler one by one, add it.
+
+  For authors of a `MastodonBackend`: a new optional member `weeklyPosts`.
+
+### Patch Changes
+
+- 52ee5c9: The inbox is stricter about the sender of an activity, and forwards fewer unusual activities. Update to this version.
+
+  - An activity must name the account that signed it as its `actor`. Others get `403`.
+  - The inbox forwards an activity to the followers only when it has the usual names and a known `@context`. It still stores one that it does not forward. Activities with the `@context` documents of Pleroma, Akkoma, Lemmy or GoToSocial are not forwarded.
+
+- Updated dependencies [feac5e2]
+- Updated dependencies [68a7b66]
+- Updated dependencies [466fcfc]
+- Updated dependencies [33fca8b]
+- Updated dependencies [98e430a]
+- Updated dependencies [b1ef50c]
+- Updated dependencies [52642ea]
+- Updated dependencies [de7b6f2]
+- Updated dependencies [714b799]
+- Updated dependencies [d0fa76e]
+- Updated dependencies [6428ae7]
+- Updated dependencies [48080e0]
+- Updated dependencies [67301b9]
+- Updated dependencies [c32c4f6]
+- Updated dependencies [9a59e44]
+  - @dwk/mastodon-api@1.0.0-beta.12
+
 ## 1.0.0-beta.30
 
 ### Minor Changes

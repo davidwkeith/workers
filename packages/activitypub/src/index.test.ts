@@ -1590,6 +1590,7 @@ describe("Accept-on-Follow delivery", () => {
             method: "POST",
             headers: {
               "content-type": "application/activity+json",
+              [INTERNAL_HEADERS.signedActor]: REMOTE,
               [INTERNAL_HEADERS.config]: forwardedHeader(username),
             },
             body: JSON.stringify(follow),
@@ -1650,6 +1651,7 @@ describe("Accept-on-Follow delivery", () => {
             method: "POST",
             headers: {
               "content-type": "application/activity+json",
+              [INTERNAL_HEADERS.signedActor]: REMOTE,
               [INTERNAL_HEADERS.config]: forwardedHeader(username),
             },
             body: JSON.stringify({
@@ -1719,6 +1721,7 @@ describe("Accept-on-Follow delivery", () => {
             method: "POST",
             headers: {
               "content-type": "application/activity+json",
+              [INTERNAL_HEADERS.signedActor]: REMOTE,
               [INTERNAL_HEADERS.config]: forwardedHeader(username),
             },
             body: JSON.stringify({
@@ -1829,6 +1832,7 @@ describe("Event RSVP (Join/Leave)", () => {
             method: "POST",
             headers: {
               "content-type": "application/activity+json",
+              [INTERNAL_HEADERS.signedActor]: REMOTE,
               [INTERNAL_HEADERS.config]: forwardedHeader(username),
             },
             body: JSON.stringify({
@@ -1906,6 +1910,7 @@ describe("Event RSVP (Join/Leave)", () => {
             method: "POST",
             headers: {
               "content-type": "application/activity+json",
+              [INTERNAL_HEADERS.signedActor]: REMOTE,
               [INTERNAL_HEADERS.config]: forwardedHeader(username),
             },
             body: JSON.stringify({
@@ -1981,6 +1986,7 @@ describe("Event RSVP (Join/Leave)", () => {
             method: "POST",
             headers: {
               "content-type": "application/activity+json",
+              [INTERNAL_HEADERS.signedActor]: REMOTE,
               [INTERNAL_HEADERS.config]: forwardedHeader(username, {
                 manuallyApprovesJoins: true,
               }),
@@ -2028,6 +2034,7 @@ describe("Event RSVP (Join/Leave)", () => {
             method: "POST",
             headers: {
               "content-type": "application/activity+json",
+              [INTERNAL_HEADERS.signedActor]: REMOTE,
               [INTERNAL_HEADERS.config]: forwardedHeader(username, {
                 manuallyApprovesJoins: true,
               }),
@@ -2069,6 +2076,7 @@ describe("Event RSVP (Join/Leave)", () => {
           method: "POST",
           headers: {
             "content-type": "application/activity+json",
+            [INTERNAL_HEADERS.signedActor]: REMOTE,
             [INTERNAL_HEADERS.config]: forwardedHeader(username, {
               manuallyApprovesJoins: true,
             }),

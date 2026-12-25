@@ -189,14 +189,28 @@ describe("routing", () => {
 // Inbox activity handling
 // ---------------------------------------------------------------------------
 
-/** A POST to the actor inbox carrying a raw body, for a direct DO call. */
-function inboxRequest(username: string, body: string): Request {
+/** The actor that `body` names, or {@link REMOTE} when it names none. */
+function signerOf(body: string): string {
+  try {
+    return (JSON.parse(body) as { actor?: string }).actor ?? REMOTE;
+  } catch {
+    return REMOTE;
+  }
+}
+
+/** What a peer sends, with the signature of the actor that `body` names. */
+function inboxRequest(
+  username: string,
+  body: string,
+  signer = signerOf(body),
+): Request {
   const iris = deriveIris(BASE, username);
   return new Request(iris.inbox, {
     method: "POST",
     headers: {
       "content-type": "application/activity+json",
       [INTERNAL_HEADERS.config]: cfgHeader(username),
+      [INTERNAL_HEADERS.signedActor]: signer,
     },
     body,
   });
@@ -255,7 +269,7 @@ describe("inbox handling", () => {
     });
   });
 
-  it("marks a following row accepted on Accept; ignores an Accept with no actor", async () => {
+  it("marks a following row accepted on Accept; refuses an Accept with no actor", async () => {
     const { username, stub } = freshUser();
     await runInDurableObject(stub, async (instance, state) => {
       state.storage.sql.exec(
@@ -276,11 +290,11 @@ describe("inbox handling", () => {
         .one().state;
       expect(state1).toBe("accepted");
 
-      // No actor → nothing to update, still accepted.
+      // No actor: refused.
       const res = await instance.fetch(
         inboxRequest(username, JSON.stringify({ type: "Accept" })),
       );
-      expect(res.status).toBe(202);
+      expect(res.status).toBe(403);
     });
   });
 
@@ -341,7 +355,7 @@ describe("inbox handling", () => {
     });
   });
 
-  it("ignores an Undo carrying an embedded Follow with no actor", async () => {
+  it("refuses an Undo carrying an embedded Follow with no actor", async () => {
     const { username, stub } = freshUser();
     await runInDurableObject(stub, async (instance) => {
       const res = await instance.fetch(
@@ -350,7 +364,7 @@ describe("inbox handling", () => {
           JSON.stringify({ type: "Undo", object: { type: "Follow" } }),
         ),
       );
-      expect(res.status).toBe(202);
+      expect(res.status).toBe(403);
     });
   });
 
@@ -586,6 +600,7 @@ async function followWith(
           headers: {
             "content-type": "application/activity+json",
             [INTERNAL_HEADERS.config]: cfgHeader(username, overrides),
+            [INTERNAL_HEADERS.signedActor]: follower,
           },
           body: JSON.stringify({
             id: `https://remote.example/f/${crypto.randomUUID()}`,
@@ -628,6 +643,7 @@ describe("Follow inbox resolution stays off the inbound critical path (#220)", (
               method: "POST",
               headers: {
                 "content-type": "application/activity+json",
+                [INTERNAL_HEADERS.signedActor]: REMOTE,
                 [INTERNAL_HEADERS.config]: cfgHeader(username, {
                   privateKeyPem,
                 }),
@@ -1957,6 +1973,98 @@ describe("announce unwrapping (FEP-1b12)", () => {
 });
 
 describe("actor/signer mismatch (impersonation guard)", () => {
+  it("refuses an activity that does not name its signer", async () => {
+    const { username, iris, stub } = freshUser();
+    await runInDurableObject(stub, async (instance, state) => {
+      state.storage.sql.exec(
+        `INSERT INTO followers (actor, inbox, added_at) VALUES (?, ?, ?)`,
+        "https://fan.example/users/fan",
+        "https://fan.example/inbox",
+        1,
+      );
+      const received = (type: string, n: number, actor?: unknown) => ({
+        "@context": "https://www.w3.org/ns/activitystreams",
+        id: `${REMOTE}/activities/${type}-${n}`,
+        type,
+        ...(actor === undefined ? {} : { actor }),
+        to: ["https://www.w3.org/ns/activitystreams#Public"],
+        object: {
+          id: `${REMOTE}/notes/1`,
+          type: "Note",
+          inReplyTo: `${iris.outbox}/local-post-1`,
+        },
+      });
+      const unreadable = [undefined, null, "", 7, {}, [], [REMOTE], [iris.id]];
+      for (const type of ["Create", "Update", "Like", "Announce"]) {
+        for (const [n, actor] of unreadable.entries()) {
+          const res = await instance.fetch(
+            signedInboxRequest(username, received(type, n, actor), REMOTE),
+          );
+          expect([type, actor, res.status]).toEqual([type, actor, 403]);
+        }
+      }
+      for (const actor of unreadable.slice(1)) {
+        const res = await instance.fetch(
+          signedInboxRequest(
+            username,
+            received("FeatureRequest", 1, actor),
+            REMOTE,
+          ),
+        );
+        expect(res.status).toBe(403);
+      }
+      const unsigned = await instance.fetch(
+        signedInboxRequest(username, received("Like", 99, REMOTE), ""),
+      );
+      expect(unsigned.status).toBe(403);
+      for (const table of ["delivery", "inbox", "seen"]) {
+        const { n } = state.storage.sql
+          .exec<{ n: number }>(`SELECT COUNT(*) AS n FROM ${table}`)
+          .one();
+        expect([table, n]).toEqual([table, 0]);
+      }
+    });
+  });
+
+  it("keeps, but does not forward, an activity with a context of its own", async () => {
+    const { username, iris, stub } = freshUser();
+    await runInDurableObject(stub, async (instance, state) => {
+      state.storage.sql.exec(
+        `INSERT INTO followers (actor, inbox, added_at) VALUES (?, ?, ?)`,
+        "https://fan.example/users/fan",
+        "https://fan.example/inbox",
+        1,
+      );
+      const res = await instance.fetch(
+        signedInboxRequest(
+          username,
+          {
+            "@context": [
+              "https://www.w3.org/ns/activitystreams",
+              { "@vocab": "https://remote.example/ns#" },
+            ],
+            id: "https://remote.example/c/alias",
+            type: "Create",
+            actor: REMOTE,
+            to: [iris.followers],
+            object: {
+              id: "https://remote.example/notes/alias",
+              type: "Note",
+              inReplyTo: `${iris.outbox}/local-post-1`,
+            },
+          },
+          REMOTE,
+        ),
+      );
+      expect(res.status).toBe(202);
+      const count = (table: string) =>
+        state.storage.sql
+          .exec<{ n: number }>(`SELECT COUNT(*) AS n FROM ${table}`)
+          .one().n;
+      expect([count("inbox"), count("delivery")]).toEqual([1, 0]);
+    });
+  });
+
   it("403s when the activity's actor differs from the verified signer", async () => {
     const { username, stub } = freshUser();
     const mismatched = {

@@ -185,6 +185,7 @@ import {
   signOwnActivity,
   type IntegritySigner,
 } from "./integrity.js";
+import { isForwardable } from "./forwarding.js";
 import type { ActivityPubEnv, WebPushEnv } from "./config.js";
 
 /**
@@ -1752,30 +1753,33 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     // a validly-signed peer must not be able to inject activities on behalf of
     // a different actor (impersonation). `Announce` is unaffected — its top-level
     // `actor` is the announcer (the signer); only the wrapped object differs.
+    // The activity must name that actor, so everything below can use `author`.
+    // Only a `FeatureRequest`, which Mastodon sends without one, is the signer's.
     const signer = request.headers.get(INTERNAL_HEADERS.signedActor);
-    const author = actorIri(activity.actor);
-    if (signer && author && author !== signer) {
+    const author =
+      activity.actor === undefined && activity.type === "FeatureRequest"
+        ? signer
+        : actorIri(activity.actor);
+    if (!signer || author !== signer) {
       return text(403, "Activity actor does not match the signing actor");
     }
     // FEP-1b12 group moderation (#376): a banned member's activities are
     // rejected outright, whether or not this particular one is a repeat
     // offense — the ban itself is the enforcement point, not each activity.
-    if (config.actorType === "Group" && author && this.#isBanned(author)) {
+    if (config.actorType === "Group" && this.#isBanned(author)) {
       return text(403, "Actor is banned from this group");
     }
     // Owner block (#447): everything a blocked actor sends is refused, not just
     // a re-`Follow` — a block that still accepted their replies, likes and
     // mentions into the owner's inbox would only be half a block. Checked
-    // before dedup so a blocked actor never consumes a `seen` row either. The
-    // signer counts when the activity names no actor.
-    const sender = author ?? signer;
-    if (sender && this.#isBlocked(sender)) {
+    // before dedup so a blocked actor never consumes a `seen` row either.
+    if (this.#isBlocked(author)) {
       return text(403, "Actor is blocked");
     }
     // A host that just sent us a validly-signed activity is up: close its
     // delivery circuit so queued deliveries to it resume at once rather than
     // waiting out the cooldown (Mastodon does the same for unavailable domains).
-    const signerHost = signer ? hostFromUrl(signer) : undefined;
+    const signerHost = hostFromUrl(signer);
     if (signerHost) this.#closeCircuit(signerHost);
 
     const id = activity.id;
@@ -1830,8 +1834,8 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         }
         break;
       case "FeatureRequest":
-        // Someone wants the owner in a collection. Mastodon sends no `actor`.
-        if (sender) await this.#onFeatureRequest(activity, sender, config);
+        // Someone wants the owner in a collection.
+        await this.#onFeatureRequest(activity, author, config);
         break;
       case "Add":
         await this.#onCollectionChange(activity);
@@ -2637,6 +2641,9 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
    * §7.1.2 depth limit is satisfied implicitly — we forward only when we are the
    * ORIGIN of the addressed local object (the referenced IRI is ours), never
    * because some upstream server forwarded the activity to us.
+   *
+   * Only an activity that every receiver reads in the same way is forwarded
+   * (see {@link isForwardable}).
    */
   async #maybeForward(
     activity: ActivityObject,
@@ -2644,6 +2651,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     config: ForwardedConfig,
   ): Promise<void> {
     if (!firstSeen) return;
+    if (!isForwardable(activity, config.iris.id)) return;
     if (!this.#addressesFollowers(activity, config.iris)) return;
     if (!this.#referencesLocalObject(activity, config.iris)) return;
 
@@ -11303,7 +11311,7 @@ function safeProfileUrl(value: string): string | undefined {
  */
 function attributionMatches(activity: ActivityObject): boolean {
   const author = actorIri(activity.actor);
-  if (!author) return true;
+  if (!author) return false;
   for (const object of asArray(activity.object)) {
     if (!object || typeof object !== "object" || Array.isArray(object)) {
       continue;
