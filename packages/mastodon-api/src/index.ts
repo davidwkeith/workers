@@ -42,6 +42,7 @@ export type {
   BackendHeldPost,
   BackendHiddenAccount,
   BackendInteraction,
+  BackendListedAccount,
   BackendPage,
   BackendNotificationQuery,
   BackendPageQuery,

@@ -283,6 +283,7 @@ the binding acceptance test is real clients (see Conformance).
 | `GET /api/v2/search`, `GET /api/v1/accounts/search` | `__client/search` (known accounts, held posts), and one guarded lookup of a handle or address in the front door. Added for the 2026-12-24 client-QA run — Ice Cubes waits without end on a `404`. |
 | `GET /api/v1/accounts/:id` | own actor from config; remote actors from the cached actor document and collection counts (`__client/actor`), else synthesized from the IRI |
 | `GET /api/v1/accounts/relationships` | `__client/relationships` (the `following`, `followers` and `blocked` rows). A stub until the 2026-12-23 client-QA run — Ice Cubes never ends its spinner on an empty answer. |
+| `GET /api/v1/accounts/:id/followers`, `/following` | `__client/follows` (the owner's own lists); for a remote account, the public collection on its own server, read in the front door for the owner's token only. Stubs until the 2026-12-24 client-QA run: the app showed 24 followers and an empty list. |
 | `GET /api/v1/timelines/home` | `__client/timeline` |
 | `GET`/`POST /api/v1/markers` | D1 `mastodon_markers` (two rows: `home` + `notifications` read positions) |
 | `GET /api/v1/notifications` | `__client/notifications` |
@@ -304,7 +305,7 @@ body: `/api/v1/filters`, `/api/v2/filters`, `/api/v1/lists`,
 `/api/v1/custom_emojis`, `/api/v1/announcements`, `/api/v1/follow_requests`,
 `/api/v1/conversations`,
 `/api/v1/preferences` (defaults object), and — added by the 2026-07-23
-client-QA run — the dynamic profile companions `accounts/:id/{followers,following,featured_tags}`,
+client-QA run — the dynamic profile companion `accounts/:id/featured_tags`,
 and — added by the 2026-12-24 run — `/api/v1/trends/{tags,statuses,links}`,
 `/api/v1/suggestions` and `/api/v2/suggestions` (the Trending and Explore views). The
 stub roster is data-driven
@@ -437,7 +438,9 @@ script-size ceilings.
   hydration is queued and SSRF-guarded via `@dwk/safe-fetch` like every
   other outbound fetch). A read queues that hydration only for an actor with
   an existing tie (followed, follower or cached), so an account id cannot make
-  the server fetch any URL.
+  the server fetch any URL. Only the owner's token reaches further: a search with
+  `resolve`, and the lists of followers and followed accounts, ask another
+  server in the request.
 
 ## Non-goals (v1)
 

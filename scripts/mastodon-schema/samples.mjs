@@ -198,6 +198,16 @@ const backend = {
     ...relationship(actor),
     following,
   }),
+  accountFollows: page([
+    { profile: actorProfiles[REMOTE] },
+    { profile: { actor: `${ORIGIN}/users/owner` }, isOwner: true },
+    { profile: { actor: "https://remote.example/users/bob" } },
+  ]),
+  removeFollower: async (actor) => ({
+    ...relationship(actor),
+    followedBy: false,
+  }),
+  setNote: async (actor, note) => ({ ...relationship(actor), note }),
   search: async () => ({
     accounts: [actorProfiles[REMOTE]],
     statuses: [ownerPost, timeline[1]],
@@ -409,6 +419,18 @@ export const SAMPLES = [
     `/api/v1/accounts/relationships?id[]=${REMOTE_ACCOUNT_ID}`,
   ),
   get("GET /api/v1/accounts/search", "/api/v1/accounts/search?q=e"),
+  get(
+    "GET /api/v1/accounts",
+    `/api/v1/accounts?id[]=1&id[]=${REMOTE_ACCOUNT_ID}`,
+  ),
+  get("GET /api/v1/accounts/lookup", "/api/v1/accounts/lookup?acct=owner"),
+  {
+    ...get(
+      "GET /api/v1/accounts/familiar_followers",
+      `/api/v1/accounts/familiar_followers?id[]=${REMOTE_ACCOUNT_ID}`,
+    ),
+    fixed: true,
+  },
   get("GET /api/v2/search", "/api/v2/search?q=e"),
   get("GET /api/v1/accounts/{id}", "/api/v1/accounts/1"),
   get("GET /api/v1/accounts/{id}", `/api/v1/accounts/${REMOTE_ACCOUNT_ID}`),
@@ -419,6 +441,16 @@ export const SAMPLES = [
   ),
   get("GET /api/v1/accounts/{id}/followers", "/api/v1/accounts/1/followers"),
   get("GET /api/v1/accounts/{id}/following", "/api/v1/accounts/1/following"),
+  {
+    call: "POST /api/v1/accounts/{id}/remove_from_followers",
+    path: `/api/v1/accounts/${REMOTE_ACCOUNT_ID}/remove_from_followers`,
+    init: { method: "POST" },
+  },
+  {
+    call: "POST /api/v1/accounts/{id}/note",
+    path: `/api/v1/accounts/${REMOTE_ACCOUNT_ID}/note`,
+    init: json({ comment: "Met in Lisbon" }),
+  },
   get(
     "GET /api/v1/accounts/{id}/featured_tags",
     "/api/v1/accounts/1/featured_tags",

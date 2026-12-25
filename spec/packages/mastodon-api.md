@@ -107,12 +107,12 @@ routes are in the next section.
 | Route (`GET` when no method is given) | Scope |
 | --- | --- |
 | `accounts/verify_credentials` | `read:accounts` or `profile` |
-| `accounts/:id`, `accounts/:id/followers`, `accounts/:id/following`, `accounts/search`, `preferences`, `suggestions` (v1 and v2) | `read:accounts` |
+| `accounts/:id`, `accounts/:id/followers`, `accounts/:id/following`, `accounts/search`, `accounts/lookup`, `preferences`, `suggestions` (v1 and v2) | `read:accounts` |
 | `timelines/home`, `statuses/:id`, `statuses/:id/context`, `accounts/:id/statuses`, `conversations`, `markers` | `read:statuses` |
 | `POST markers` | `write:statuses` |
 | `notifications` (v1 and v2), `notifications/:id`, `notifications/unread_count` | `read:notifications` |
 | `search` (v2) | `read:search` |
-| `accounts/relationships`, `follow_requests` | `read:follows` or `follow` |
+| `accounts/relationships`, `accounts/familiar_followers`, `follow_requests` | `read:follows` or `follow` |
 | `blocks` | `read:blocks` or `follow` |
 | `mutes` | `read:mutes` or `follow` |
 | `favourites` | `read:favourites` |
@@ -121,6 +121,7 @@ routes are in the next section.
 | `lists` | `read:lists` |
 | `push/subscription` (all methods) | `push` |
 | `apps/verify_credentials`, `accounts/:id/featured_tags`, `announcements` | any valid token |
+| `accounts` (several by id) | no token, or a token with `read:accounts` |
 | `instance` (v1 and v2), `custom_emojis`, `trends/*` | no token |
 
 - Without the scope the answer is `403` with Mastodon's text:
@@ -244,6 +245,18 @@ That extension is therefore **opt-in and owner-scoped**, not on by default:
     an account that can be followed is `404`.
   - `reblogs`, `notify` and `languages` are ignored: `showing_reblogs` is always
     `true` and `notifying` always `false`.
+- **`POST /api/v1/accounts/:id/remove_from_followers`**, with the scope
+  `write:follows` or `follow`, makes an account stop following the owner
+  (`MastodonBackend.removeFollower?`) and answers the new `Relationship`. Its
+  server is told once. An account that is not a follower is no error, as in
+  Mastodon, and nothing is sent. A request to follow is not a follower.
+- **`POST /api/v1/accounts/:id/note`**, with the scope `write:accounts`, keeps
+  the owner's private note about an account (`MastodonBackend.setNote?`), at most
+  2000 characters. A blank or absent `comment` deletes it. The note shows as
+  `note` in each `Relationship` that the backend reads, and MUST NOT be sent to
+  anyone.
+- In both, the owner's own account is `403`, and an id that names no remote
+  account is `404`.
 
 - **`PATCH /api/v1/accounts/update_credentials`** (the owner edits the
   profile): has its own opt-in, not `allowWrites`, so a deployment can allow it
@@ -479,7 +492,11 @@ entry endpoints) rather than erroring.
 | `GET /api/v1/accounts/:id/statuses` | account token | owner id → `MastodonBackend.ownStatuses()` (own outbox posts); remote ids → `MastodonBackend.accountStatuses()` (only the posts already held; nothing is fetched); undecodable ids → `404` |
 | `GET /api/v1/favourites`, `GET /api/v1/bookmarks` | account token | `MastodonBackend.interactedWith()`: the held posts that the owner liked or bookmarked, the latest first. The `Link` cursors belong to the list, not to the statuses; without a backend member it answers `[]` |
 | `GET /api/v1/blocks`, `GET /api/v1/mutes` | account token | `MastodonBackend.hiddenAccounts()`: the accounts that the owner blocked or muted, the latest first, paged like the row above; a mute has `mute_expires_at` |
-| `GET /api/v1/accounts/:id/{followers,following,featured_tags}` | bearer | valid-but-empty `[]` (follower/following IRIs are not exposed through the client API) |
+| `GET /api/v1/accounts/:id/followers`, `/following` | bearer | `MastodonBackend.accountFollows()` for the owner's token; `[]` for an app-level one (see [Followers and following](#followers-and-following)) |
+| `GET /api/v1/accounts/:id/featured_tags` | bearer | valid-but-empty `[]` |
+| `GET /api/v1/accounts` | none | the accounts with the given `id[]` (at most 40, else `422`), like `accounts/:id`; without the owner's token, only the owner's account |
+| `GET /api/v1/accounts/lookup` | account token | the owner, or the known account with the whole handle `acct` (`MastodonBackend.search()`); else `404`. No other server is asked, as in Mastodon |
+| `GET /api/v1/accounts/familiar_followers` | account token | an empty list for each `id[]`: this deployment does not know which followed accounts follow another one |
 | `GET /api/v2/search` | account token | `MastodonBackend.search()`; `404` without it (see [Search](#search)) |
 | `GET /api/v1/accounts/search` | account token | `MastodonBackend.search()`, accounts alone; `404` without it |
 | `GET /api/v1/accounts/relationships` | account token | `MastodonBackend.relationships()` for each decodable `id[]` (at most 80), and a row of `false` for the owner's own id, as in Mastodon; an **exact** route so the id is never misread by the dynamic `accounts/:id` pattern |
@@ -531,6 +548,32 @@ List endpoints (`timelines/home`, `notifications`,
 (opaque decimal snowflake strings) and
 answer an RFC 8288 `Link: rel="next"/"prev"` header built from the
 returned page's first/last ids, Mastodon's own pagination convention.
+
+### Followers and following
+
+`accounts/:id/followers` and `/following` give the lists of the owner, and those
+of an account on another server when that server gives them to anyone.
+Mastodon itself shows only the part of such a list that it knows. A single-owner
+server knows almost nothing of it, so the backend asks the other server
+([how](activitypub.md#followers-of-other-accounts)).
+
+- The lists are for the owner's token alone. Any app gets an app-level token with
+  no approval. It MUST NOT learn whom the owner knows, or make this deployment
+  send requests, so it gets `[]`.
+- An account that hides its list, or whose server does not answer, gives `[]` and
+  no error. The profile can still show a count, because servers give the count
+  of a hidden list.
+- An account whose profile is not known shows with the name from its address and
+  no picture. It opens like any other, and its counts are read then; until then
+  they are `0`.
+- `limit` is 40 by default and 80 at most. A page can have fewer accounts and
+  still a `next` link. The cursors are decimal digits, because Ice Cubes reads
+  nothing else in `max_id`.
+
+`GET /api/v1/accounts` is public in Mastodon. Without a token, or with an
+app-level one, this one gives the owner's account alone: the cached profile of
+another account would show that the owner has a tie to it. For the same reason,
+`accounts/:id` gives an app-level token a remote account without its profile.
 
 ### Search
 

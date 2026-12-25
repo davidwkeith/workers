@@ -219,6 +219,16 @@ export interface BackendRelationship {
   readonly muting?: boolean;
   /** Nor the actor's notifications. */
   readonly mutingNotifications?: boolean;
+  /** What the owner wrote about the actor, for the owner alone. */
+  readonly note?: string;
+}
+
+/** One account in a list of followers or of followed accounts. */
+export interface BackendListedAccount {
+  /** Only `actor` for one whose profile is not known. */
+  readonly profile: BackendActorProfile;
+  /** The account is the owner, who can follow the account of the list. */
+  readonly isOwner?: boolean;
 }
 
 /** An account that the owner blocked or muted. */
@@ -403,6 +413,31 @@ export interface MastodonBackend {
     actor: string,
     following: boolean,
   ): Promise<BackendRelationship>;
+  /**
+   * The accounts that follow `actor` (`followers`), or that it follows
+   * (`following`), the latest first; without `actor`, those of the owner. The
+   * route calls this for the owner alone, because for another account the
+   * backend may ask its server for the list. That server can refuse: then the
+   * list is empty, and not an error. Cursors MUST be decimal digits, because Ice
+   * Cubes reads nothing else. Optional: without it the lists are empty.
+   */
+  accountFollows?(
+    kind: "followers" | "following",
+    query: BackendPageQuery,
+    actor?: string,
+  ): Promise<BackendCursorPage<BackendListedAccount>>;
+  /**
+   * Make an account stop following the owner, tell its server, and answer the
+   * new relationship. Sends nothing when the account is not a follower. Optional
+   * and `allowWrites`-gated.
+   */
+  removeFollower?(actor: string): Promise<BackendRelationship>;
+  /**
+   * Keep the owner's note about an account (empty: delete it), and answer the
+   * new relationship; `null` for an id that names no remote account. It MUST NOT
+   * be sent to anyone. Optional and `allowWrites`-gated.
+   */
+  setNote?(actor: string, note: string): Promise<BackendRelationship | null>;
   /**
    * Known accounts and held posts that match. The route calls this for the
    * owner alone. Optional: without it the search routes answer `404`.

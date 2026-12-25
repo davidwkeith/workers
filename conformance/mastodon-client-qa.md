@@ -209,6 +209,22 @@ follows about 140 accounts.
    `@dwk/activitypub`, set for the target, and the day of the first contact for
    a server that sends no date. Fixture-tested; not yet seen in the app.
 
+## Lists of followers (not run yet)
+
+On 2026-12-24, Ice Cubes on a Mac showed "Followers 24" and "No accounts found":
+the count was real, and the list was always empty. In Ice Cubes, signed in as the
+owner:
+
+- [ ] Open your own profile, then the followers and the followed accounts: the
+      same accounts as the count says, with names and pictures.
+- [ ] Open the followers of an account on another server that shows them. Scroll
+      to the end: more accounts come, and the list ends.
+- [ ] Tap an account that this site did not know: the profile opens. The counts
+      are right when you open it again.
+- [ ] Open the followers of an account that hides them: an empty list, no error.
+- [ ] Write a private note on a profile, and open the profile again: the note is
+      there.
+
 ## Profile editing (not run yet)
 
 `conformance.dwk.io` sets `editableProfile`, so this can be tested there before

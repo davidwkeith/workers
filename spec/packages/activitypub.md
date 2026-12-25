@@ -95,6 +95,8 @@ large media; bodies **MUST** stream and **MUST NOT** be buffered in the DO.
   of the `Block` that was sent (`blocked.block_id`), and a newer one replaces
   what still waits. When the account moved, the follow of its new address ends
   too, with an `Undo(Follow)`, because the `Block` goes only to the old one.
+- **It removes a follower** with the `Reject` of the owner follower control, one
+  time for two presses, and only for an accepted follower.
 - **It mutes** over the internal `__client/mute` route. A mute is a `muted` row
   and no activity: it only keeps the account out of the owner's home timeline,
   notifications and threads until it ends.
@@ -792,6 +794,44 @@ the composer, so a composer that only reads the catalog cannot mount it.
   [`@dwk/rdf`](rdf.md) — confirm the AS2 context is covered by its v1 JSON-LD
   subset ([open-questions.md](../open-questions.md) §4). See
   [conformance-and-testing.md](../conformance-and-testing.md).
+
+## Followers of other accounts
+
+An app of the owner can open the followers of an account on another server, or
+the accounts it follows ([`@dwk/mastodon-api`](./mastodon-api.md#followers-and-following)).
+The list is read from the `followers` or `following` collection in the actor
+document, as that server gives it to anyone
+([ActivityPub § 5.3](https://www.w3.org/TR/activitypub/#followers)).
+
+- **Who can start it:** only the owner's token. An account id is only an encoded
+  address, so anyone else could make this site send requests to any server.
+- **Where it runs:** in the front door, like the lookup of a search, so a slow
+  server does not hold the Durable Object. Each request goes through `safeFetch`,
+  `https:` only.
+- **What counts:** a page counts only from the origin of the account. A member
+  must be a public `https:` address of at most 512 characters. The list is what
+  that server says, not proof that anyone follows anyone, and MUST NOT be used for
+  a decision.
+- **Limits for one request of the app:** 20 accounts, 5 documents of the list, 8
+  seconds for the list and 5 seconds for the profiles. Of one list, 1000 accounts
+  at most are read.
+- **Profiles:** the actor document of each account on the page that is not in
+  `actor_cache` is read from its own server and kept there, without its counts.
+  Such a row has `listed_at`. It goes after a day, like the list, unless the owner
+  opens the account, it is active here, or there is a follow, a block or a mute.
+  A search does not find it by itself.
+  One that does not answer is shown by its address, and is tried again only when
+  the list is read again.
+- **Kept:** `remote_list` has what was read of each list. It stands for 10
+  minutes; then opening the list reads it from its start. A row goes after one
+  day. The cursor is the position in the list.
+
+The owner's own lists (`__client/follows`) come from the `followers` and
+`following` rows that are accepted, and need no request. A profile that is
+missing there is queued for the alarm.
+
+**Private notes** are rows in `account_note`, read with the relationship. They
+are never part of an activity or a document.
 
 ## Client search
 

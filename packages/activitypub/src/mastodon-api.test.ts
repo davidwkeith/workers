@@ -832,6 +832,7 @@ describe("buildMastodonBackend", () => {
         blocking: false,
         muting: false,
         mutingNotifications: false,
+        note: "",
       };
       expect(
         await backend.relationships?.(
