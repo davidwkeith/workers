@@ -23,6 +23,7 @@ import type {
   BackendAccount,
   BackendActorProfile,
   BackendEntry,
+  BackendHeldPost,
   BackendProfileField,
   BackendRelationship,
   Visibility,
@@ -509,7 +510,7 @@ function mediaAttachments(
  * Whether rendering this entry may need the real owner account (id) rather
  * than a synthesized remote one. True when the entry *is* the owner's own
  * post (`source === 1`), *replies to* one (`inReplyTo.authorIsOwner`), or
- * *boosts* or *quotes* one (`boost`/`quote.authorIsOwner`) — those cases
+ * *boosts*, likes or *quotes* one (`boost`/`quote.authorIsOwner`) — those cases
  * matter because `in_reply_to_account_id`, `reblog.account.id` and a quoted
  * status's `account.id` must resolve to the owner's real id, not a fallback
  * `r_...`. A caller passes `ownerAccount` into
@@ -522,6 +523,35 @@ export function entryNeedsOwnerAccount(entry: BackendEntry): boolean {
     entry.inReplyTo?.authorIsOwner === true ||
     entry.boost?.authorIsOwner === true ||
     entry.quote?.authorIsOwner === true
+  );
+}
+
+/**
+ * A held post inside another entry (a boost, a like or a quote) as a full
+ * `Status`. It has no quote of its own.
+ */
+function heldStatusEntity(
+  entry: BackendEntry,
+  post: BackendHeldPost,
+  opts: Parameters<typeof statusEntity>[1],
+): Record<string, unknown> {
+  return statusEntity(
+    {
+      id: post.id,
+      activity: {
+        type: "Create",
+        actor: post.authorIri ?? "",
+        object: post.object,
+      },
+      receivedAt: entry.receivedAt,
+      objectType: null,
+      relayedBy: null,
+      source: post.authorIsOwner ? 1 : 0,
+      actorProfiles: entry.actorProfiles,
+      interactions: post.interactions,
+      viewer: post.viewer,
+    },
+    opts,
   );
 }
 
@@ -540,24 +570,7 @@ function quoteEntity(
 ): Record<string, unknown> {
   return {
     state: "accepted",
-    quoted_status: statusEntity(
-      {
-        id: quote.id,
-        activity: {
-          type: "Create",
-          actor: quote.authorIri ?? "",
-          object: quote.object,
-        },
-        receivedAt: entry.receivedAt,
-        objectType: null,
-        relayedBy: null,
-        source: quote.authorIsOwner ? 1 : 0,
-        actorProfiles: entry.actorProfiles,
-        interactions: quote.interactions,
-        viewer: quote.viewer,
-      },
-      opts,
-    ),
+    quoted_status: heldStatusEntity(entry, quote, opts),
   };
 }
 
@@ -795,7 +808,7 @@ export function statusEntity(
     };
   }
 
-  // A bare-IRI boost the backend hydrated from a locally-held post: render the
+  // A boost the backend hydrated from a locally-held post: render the
   // reblog's inner `Status` from that object (with real content/author), and
   // keep the outer shell content-less — Mastodon's boost shape. `inner` here is
   // the content-less Announce wrapper; its `account` is already the booster.
@@ -804,24 +817,6 @@ export function statusEntity(
     activity.type === "Announce" &&
     entry.boost
   ) {
-    const boostedStatus = statusEntity(
-      {
-        id: entry.boost.id,
-        activity: {
-          type: "Create",
-          actor: entry.boost.authorIri ?? "",
-          object: entry.boost.object,
-        },
-        receivedAt: entry.receivedAt,
-        objectType: null,
-        relayedBy: null,
-        source: entry.boost.authorIsOwner ? 1 : 0,
-        actorProfiles: entry.actorProfiles,
-        interactions: entry.boost.interactions,
-        viewer: entry.boost.viewer,
-      },
-      opts,
-    );
     return {
       ...inner,
       content: "",
@@ -829,7 +824,7 @@ export function statusEntity(
       media_attachments: [],
       tags: [],
       quote: null,
-      reblog: boostedStatus,
+      reblog: heldStatusEntity(entry, entry.boost, opts),
     };
   }
   return inner;
@@ -847,8 +842,8 @@ export function notificationEntity(
   entry: BackendEntry,
   opts: {
     readonly baseUrl: string;
-    /** Passed through to the mention's status so a reply to the owner's own
-     * post resolves `in_reply_to_account_id` to the real owner id. */
+    /** Passed through to the status: the owner's own post that was liked or
+     * boosted, or a reply to one, names the real owner account. */
     readonly ownerAccount?: Record<string, unknown>;
   },
 ): Record<string, unknown> | null {
@@ -869,6 +864,10 @@ export function notificationEntity(
     ? remoteAccountEntity(actorIri, entry.actorProfiles?.[actorIri])
     : remoteAccountEntity(opts.baseUrl);
 
+  // The post that was liked or boosted. Ice Cubes opens it from the alert.
+  const post = (): Record<string, unknown> | null =>
+    entry.boost ? heldStatusEntity(entry, entry.boost, opts) : null;
+
   // An `EmojiReact` (Pleroma/Akkoma) renders as a favourite: Mastodon's
   // notification types have no reaction, and Misskey downgrades its own
   // reactions to `Like` for Mastodon peers the same way.
@@ -878,7 +877,7 @@ export function notificationEntity(
       type: "favourite",
       created_at: new Date(entry.receivedAt).toISOString(),
       account,
-      status: null,
+      status: post(),
     };
   }
   if (type === "Announce") {
@@ -887,7 +886,7 @@ export function notificationEntity(
       type: "reblog",
       created_at: new Date(entry.receivedAt).toISOString(),
       account,
-      status: null,
+      status: post(),
     };
   }
   if (type === "Follow" || type === "Join") {

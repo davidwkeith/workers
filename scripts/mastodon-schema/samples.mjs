@@ -140,9 +140,12 @@ const timeline = [
   entry("107", { object: note("107") }, { actorProfiles: {} }),
 ];
 
+/** The owner's post, inside a boost or a like of it. */
+const boost = timeline[3].boost;
+
 const notifications = [
-  entry("201", { type: "Like", object: `${ORIGIN}/notes/100` }),
-  entry("202", { type: "Announce", object: `${ORIGIN}/notes/100` }),
+  entry("201", { type: "Like", object: `${ORIGIN}/notes/100` }, { boost }),
+  entry("202", { type: "Announce", object: `${ORIGIN}/notes/100` }, { boost }),
   entry("203", { type: "Follow", object: `${ORIGIN}/users/owner` }),
   timeline[2],
 ];
@@ -179,6 +182,11 @@ const backend = {
   ownStatuses: page([ownerPost]),
   accountStatuses: page([timeline[1]]),
   notifications: page(notifications),
+  notification: async (id) =>
+    notifications.find((item) => item.id === id) ?? null,
+  unreadNotifications: async () => 2,
+  dismissNotification: async () => true,
+  clearNotifications: async () => {},
   entry: async (id) => timeline.find((item) => item.id === id) ?? null,
   context: async () => ({
     ancestors: [ownerPost],
@@ -418,6 +426,20 @@ export const SAMPLES = [
   get("GET /api/v1/timelines/home"),
   get("GET /api/v1/notifications"),
   get("GET /api/v2/notifications"),
+  ...["201", "202", "203", "102"].map((id) =>
+    get("GET /api/v1/notifications/{id}", `/api/v1/notifications/${id}`),
+  ),
+  get("GET /api/v1/notifications/unread_count"),
+  {
+    call: "POST /api/v1/notifications/{id}/dismiss",
+    path: "/api/v1/notifications/201/dismiss",
+    init: { method: "POST" },
+  },
+  {
+    call: "POST /api/v1/notifications/clear",
+    path: "/api/v1/notifications/clear",
+    init: { method: "POST" },
+  },
   get("GET /api/v1/statuses/{id}", "/api/v1/statuses/101"),
   get("GET /api/v1/statuses/{id}/context", "/api/v1/statuses/101/context"),
   { call: "POST /api/v1/media", path: "/api/v1/media", init: upload() },
@@ -539,4 +561,9 @@ export const ANSWER_SCHEMAS = {
   "POST /api/v1/statuses": ref("Status"),
   // The schema gives no shape; the documentation says an empty object.
   "DELETE /api/v1/push/subscription": { type: "object", maxProperties: 0 },
+  "POST /api/v1/notifications/{id}/dismiss": {
+    type: "object",
+    maxProperties: 0,
+  },
+  "POST /api/v1/notifications/clear": { type: "object", maxProperties: 0 },
 };

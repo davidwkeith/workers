@@ -132,7 +132,7 @@ interface ClientEntryRow {
     readonly source: 0 | 1;
     readonly authorIri: string | null;
   };
-  /** Boosted object hydrated from a local row by the DO (`#resolveLocalObject`). */
+  /** Boosted or liked object, hydrated from a local row by the DO. */
   readonly boost?: ClientHeldPost;
   /** Quoted post hydrated from a local row by the DO, like `boost`. */
   readonly quote?: ClientHeldPost;
@@ -396,14 +396,34 @@ export function buildMastodonBackend(options: {
     return url;
   };
 
-  const entry = async (id: string): Promise<BackendEntry | null> => {
-    const url = entryUrl("entry", id);
+  const readEntry = async (
+    route: "entry" | "notification",
+    id: string,
+  ): Promise<BackendEntry | null> => {
+    const url = entryUrl(route, id);
     if (!url) return null;
     const response = await stub().fetch(
       new Request(url.toString(), { headers: internalHeaders() }),
     );
     if (!response.ok) return null;
     return toBackendEntry((await response.json()) as ClientEntryRow);
+  };
+  const entry = (id: string): Promise<BackendEntry | null> =>
+    readEntry("entry", id);
+
+  /** `false` when there is no such notification. */
+  const dismiss = async (url: URL): Promise<boolean> => {
+    const response = await stub().fetch(
+      new Request(url.toString(), {
+        method: "POST",
+        headers: publishHeaders(),
+      }),
+    );
+    await response.body?.cancel();
+    if (!response.ok && response.status !== 404) {
+      throw new Error(`__client/dismiss failed (${response.status})`);
+    }
+    return response.ok;
   };
 
   /** The post that a reply answers, or `null` when it is not a held post. */
@@ -671,6 +691,32 @@ export function buildMastodonBackend(options: {
       listEntries("timeline", query, { author, ...filterParams(filter) }),
     notifications: ({ types, ...query }) =>
       listEntries("notifications", query, types && { types: types.join(",") }),
+    notification: (id) => readEntry("notification", id),
+
+    async unreadNotifications({ sinceId, limit, types, actor: from }) {
+      const url = new URL(`${config.iris.id}/__client/unread`);
+      for (const [key, value] of cursorParams({ limit, sinceId })) {
+        url.searchParams.set(key, value);
+      }
+      if (types) url.searchParams.set("types", types.join(","));
+      if (from !== undefined) url.searchParams.set("actor", from);
+      const response = await stub().fetch(
+        new Request(url.toString(), { headers: internalHeaders() }),
+      );
+      if (!response.ok) {
+        throw new Error(`__client/unread failed (${response.status})`);
+      }
+      return ((await response.json()) as { count: number }).count;
+    },
+
+    async dismissNotification(id: string): Promise<boolean> {
+      const url = entryUrl("dismiss", id);
+      return url !== null && dismiss(url);
+    },
+
+    async clearNotifications(): Promise<void> {
+      await dismiss(new URL(`${config.iris.id}/__client/dismiss?all=1`));
+    },
 
     entry,
 

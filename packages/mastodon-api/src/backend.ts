@@ -89,6 +89,18 @@ export interface BackendNotificationQuery extends BackendPageQuery {
   readonly types?: readonly (typeof NOTIFICATION_TYPES)[number][];
 }
 
+/** Which notifications `GET /api/v1/notifications/unread_count` counts. */
+export interface BackendUnreadQuery {
+  /** Stop here: a larger number is not wanted. */
+  readonly limit: number;
+  /** The last one that the owner read (snowflake id). Absent: none yet. */
+  readonly sinceId?: string;
+  /** As in {@link BackendNotificationQuery}. */
+  readonly types?: BackendNotificationQuery["types"];
+  /** Only those that this actor IRI caused. */
+  readonly actor?: string;
+}
+
 /** What the owner did with a post. */
 export interface BackendViewer {
   readonly favourited: boolean;
@@ -143,11 +155,11 @@ export interface BackendEntry {
     readonly authorIsOwner: boolean;
   };
   /**
-   * Hydration for a bare-IRI `Announce` (boost): the boosted post's embedded
-   * AS2 object, its snowflake id, and its author, resolved by the backend
-   * from a locally-held copy. Absent when the boost is already embedded or
-   * the boosted post is not held — the reblog then renders content-less, as
-   * before.
+   * The post that an `Announce` (boost) or a `Like` is for: its embedded AS2
+   * object, its snowflake id, and its author, resolved by the backend from a
+   * locally-held copy, never from one inside the activity. Absent when the post
+   * is not held: a boost then renders content-less, and the notification has no
+   * `status`.
    */
   readonly boost?: BackendHeldPost;
   /**
@@ -421,6 +433,25 @@ export interface MastodonBackend {
   notifications(
     query: BackendNotificationQuery,
   ): Promise<BackendPage<BackendEntry>>;
+  /**
+   * One entry of {@link notifications} by its id, or `null` when that list does
+   * not have it. An app asks for it when the owner taps a push alert. Optional:
+   * without it the route answers `404`.
+   */
+  notification?(id: string): Promise<BackendEntry | null>;
+  /**
+   * How many entries {@link notifications} has that are newer than `sinceId`, up
+   * to `limit`. Optional: without it the route answers `404`.
+   */
+  unreadNotifications?(query: BackendUnreadQuery): Promise<number>;
+  /**
+   * Take one entry out of {@link notifications} for good; `false` when it is not
+   * there. The activity itself MUST stay, because a thread and the counts of a
+   * post read it. Optional and `allowWrites`-gated like {@link publishStatus}.
+   */
+  dismissNotification?(id: string): Promise<boolean>;
+  /** The same for every entry that is there now. */
+  clearNotifications?(): Promise<void>;
   /** Single stored entry by snowflake id. */
   entry(id: string): Promise<BackendEntry | null>;
   /**

@@ -27,8 +27,12 @@ import { handleInteractedWith, handleSetInteraction } from "./interactions.js";
 import { handleGetMarkers, handleSaveMarkers } from "./markers.js";
 import { handleMedia, handleMediaFile, handleUploadMedia } from "./media.js";
 import {
+  handleClearNotifications,
+  handleDismissNotification,
+  handleGetNotification,
   handleGroupedNotifications,
   handleNotifications,
+  handleUnreadCount,
 } from "./notifications.js";
 import { handleAuthorize, handleRevoke, handleToken } from "./oauth-flow.js";
 import {
@@ -76,6 +80,8 @@ const ROUTES: ReadonlyMap<string, RouteHandler> = new Map<string, RouteHandler>(
     ["POST /api/v2/media", handleUploadMedia],
     ["GET /api/v1/notifications", handleNotifications],
     ["GET /api/v2/notifications", handleGroupedNotifications],
+    ["GET /api/v1/notifications/unread_count", handleUnreadCount],
+    ["POST /api/v1/notifications/clear", handleClearNotifications],
     ["GET /api/v1/follow_requests", handleFollowRequests],
     ["GET /api/v1/favourites", (ctx) => handleInteractedWith(ctx, "favourite")],
     ["GET /api/v1/bookmarks", (ctx) => handleInteractedWith(ctx, "bookmark")],
@@ -117,6 +123,13 @@ const DYNAMIC_ROUTES: readonly [string, RegExp, DynamicRouteHandler][] = [
     "GET",
     /^\/api\/v1\/statuses\/([^/]+)\/context$/,
     (ctx, id) => handleGetStatusContext(ctx, id),
+  ],
+  // Only digits, because `requests` and `policy` are other calls in Mastodon.
+  ["GET", /^\/api\/v1\/notifications\/(\d+)$/, handleGetNotification],
+  [
+    "POST",
+    /^\/api\/v1\/notifications\/(\d+)\/dismiss$/,
+    handleDismissNotification,
   ],
   [
     "GET",
