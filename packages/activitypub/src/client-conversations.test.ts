@@ -1,5 +1,5 @@
 import { runInDurableObject } from "cloudflare:test";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   ALICE,
@@ -161,6 +161,44 @@ describe("conversations", () => {
     expect((await list())[0]!.lastPost).toEqual(answer);
     await backend.deleteStatus!((await list())[0]!.lastPost.id);
     expect(await show()).toEqual(["hi (alice)"]);
+  });
+
+  it("has a scheduled answer that goes out from an alarm on a cold isolate", async () => {
+    const { backend, list, sql, stub, write } = await makeReader();
+    await sql(
+      `INSERT INTO actor_cache (actor, json, fetched_at) VALUES (?, ?, ?)`,
+      ALICE,
+      JSON.stringify({ id: ALICE, preferredUsername: "alice" }),
+      Date.now(),
+    );
+    await write([PUBLIC], "public");
+    const [parent] = (await backend.timeline({ limit: 1 })).entries;
+    const post = await backend.scheduled!.create(
+      {
+        status: "@alice@a.friend.example later",
+        visibility: "direct",
+        inReplyToId: parent!.id,
+      },
+      Date.now() + 60 * 60 * 1000,
+    );
+    expect(post).not.toHaveProperty("refused");
+    expect(await list()).toEqual([]);
+    await sql(`UPDATE scheduled_post SET next_at = 1`);
+    await runInDurableObject(stub, async (instance, state) => {
+      const cold = new (instance.constructor as typeof ActivityPubObject)(
+        state,
+        {} as never,
+      );
+      vi.stubGlobal("fetch", async () => new Response(null, { status: 202 }));
+      try {
+        await cold.alarm();
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+    expect(await list()).toMatchObject([
+      { unread: false, participants: [{ actor: ALICE }] },
+    ]);
   });
 
   it("makes another one for other readers of the thread", async () => {

@@ -138,6 +138,11 @@ export const ActivityPubLogEvent = {
    */
   RemoteInteraction: "activitypub.remote_interaction",
   /**
+   * A scheduled post of the owner could not be stored when its time came. It
+   * still waits, and is tried again after some minutes. Field: `errorName`.
+   */
+  ScheduledPostFailed: "activitypub.scheduled_post.failed",
+  /**
    * A push service took a Web Push message. Fields: `targetHost`, `status`,
    * `type` (the notification type).
    */

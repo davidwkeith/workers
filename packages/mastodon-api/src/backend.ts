@@ -6,6 +6,7 @@
 
 import type { BackendConversations } from "./backend-conversations.js";
 import type { BackendLists } from "./backend-lists.js";
+import type { BackendScheduled } from "./backend-scheduled.js";
 
 /** Live collection counts for the owner actor. */
 export interface BackendAccountCounts {
@@ -606,6 +607,12 @@ export interface MastodonBackend {
   publishStatus?(
     input: BackendPublishInput,
   ): Promise<BackendEntry | BackendRefusal>;
+  /**
+   * The owner's posts that go out later. Optional: without it
+   * `GET /api/v1/scheduled_statuses` answers `[]`, and a new post with a time is
+   * refused.
+   */
+  readonly scheduled?: BackendScheduled;
   /**
    * Change one of the owner's own statuses, here and on the servers that got
    * it, and return it with the same id. It MUST reach the same people as before;
