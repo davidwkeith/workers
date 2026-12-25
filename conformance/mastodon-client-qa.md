@@ -343,6 +343,26 @@ Tusky:
 - [ ] Clear all notifications. They do not come back after a restart of the app,
       and the replies are still in the threads.
 
+## Grouped notifications (not run yet)
+
+Ice Cubes and Phanpy use the groups for their list only from version 4.3.0 on
+([#698](https://github.com/davidwkeith/workers/issues/698)). The Metrics view of Ice
+Cubes uses them now.
+
+- [ ] The Metrics view of Ice Cubes shows the same numbers of likes, boosts and
+      followers as before. A group counts for the day of its newest notification, so
+      a day can get some from the evening before. On the day of the upgrade, some can
+      count two times, because the app keeps what it read before.
+
+With version 4.3.0, from two other accounts:
+
+- [ ] Like and boost one post from both. The app shows one line for the likes and one
+      for the boosts, with both accounts.
+- [ ] Scroll to the end of the list: no line shows two times.
+- [ ] Like the post from a third account and pull to refresh: the line goes to the
+      top, with three accounts.
+- [ ] In Phanpy, open a group: all its accounts show.
+
 ## Hashtags (not run yet)
 
 In Ice Cubes, and then in Tusky:
