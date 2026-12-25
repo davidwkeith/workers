@@ -188,7 +188,7 @@ describe("PUT /api/v1/statuses/:id", () => {
   it.each([
     [{ status: " " }, "Text can't be blank"],
     [{ status: "x".repeat(501) }, "Text is too long"],
-    [{ status: "x", poll: { options: ["a", "b"] } }, "Polls"],
+    [{ status: "x", poll: { options: ["a", "b"] } }, "poll of a published"],
     [{ status: "x", visibility: "private" }, "Visibility"],
     [{ status: "x", visibility: "unlisted" }, "Visibility"],
     [{ status: "x", visibility: "world" }, "Visibility"],
