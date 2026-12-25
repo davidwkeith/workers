@@ -1,5 +1,4 @@
 ---
-"@dwk/safe-fetch": patch
 "@dwk/activitypub": patch
 ---
 

@@ -1,6 +1,4 @@
 ---
-"@dwk/store": patch
-"@dwk/webdav": patch
 "@dwk/solid-pod": patch
 ---
 
