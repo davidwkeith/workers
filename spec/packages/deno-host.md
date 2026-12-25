@@ -473,10 +473,9 @@ Mirrors `pollAlarms`'s claim-then-dispatch shape:
    the Node host's existing (and, on this point, non-conforming) shim.
 5. A per-consumer `maxAttempts` (default 5) is a dead-letter backstop: once
    a redelivery's incremented `attempts` would reach the cap, the message is
-   dropped instead of requeued — matching host-contract §3.6's "a host
-   SHOULD apply a bounded redelivery cap... but the consumers self-limit via
-   `attempts` and never rely on a DLQ existing," so a dropped message here
-   is not a correctness gap for the production consumers.
+   dropped instead of requeued — the bounded redelivery cap of host-contract
+   §3.6. A dropped message is lost, so set at least 11 (10 retries) for the
+   `webmention` and `websub` queues.
 
 ### Not implemented (host-contract §7 non-requirements)
 

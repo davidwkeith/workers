@@ -48,7 +48,27 @@ export default {
 
 The consumer fetches each `source`, checks for a link to `target`, and **upserts**
 the verified mention into the inbox — or **removes** it when the source no longer
-links. Jobs that throw are retried.
+links. Jobs that throw are retried, 30 seconds after the first try, with a delay
+that doubles up to one hour.
+
+```jsonc
+// wrangler.jsonc
+"queues": {
+  "producers": [{ "binding": "WEBMENTION_QUEUE", "queue": "webmention" }],
+  "consumers": [
+    { "queue": "webmention", "max_retries": 10, "dead_letter_queue": "webmention-dead" },
+  ],
+},
+```
+
+Set `max_retries` yourself. The default of a queue is
+[3](https://developers.cloudflare.com/queues/configuration/batching-retries/), and
+with it the last try is 3.5 minutes after the first. With 10, the last try is about
+4 hours after the first. After the last try, Cloudflare deletes the message, unless
+the queue has a
+[dead-letter queue](https://developers.cloudflare.com/queues/configuration/dead-letter-queues/).
+That one keeps the message for 4 days. The free plan
+[keeps a message for 24 hours](https://developers.cloudflare.com/queues/platform/limits/).
 
 ## Sender
 

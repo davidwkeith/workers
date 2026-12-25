@@ -84,14 +84,39 @@ The consumer handles three job kinds:
   bucket and referenced by key.
 - **deliver** — POSTs the snapshot to one subscriber's callback (signed
   per-subscriber when a secret is set). A failed POST retries on **that
-  subscriber's own** queue checkpoint, so a callback down for a while no longer
-  misses the update and a single failure no longer re-delivers to everyone.
+  subscriber's own** queue checkpoint, so a callback that is down for a short time
+  gets the update later, and a single failure does not re-deliver to everyone.
 
 A store/queue failure — a distribution that can't fetch the topic, or a single
 delivery whose POST failed — is retried; everything else is acked. Delivery is
 **at-least-once** (WebSub §7 requires subscribers to tolerate duplicates): a
 `distribute` retry after a partial fan-out can re-enqueue deliver jobs for
 subscribers already reached.
+
+The delay before a retry is 30 seconds, and it doubles up to one hour. The number of
+retries is a setting of the queue:
+
+```jsonc
+// wrangler.jsonc
+"queues": {
+  "producers": [{ "binding": "WEBSUB_QUEUE", "queue": "websub" }],
+  "consumers": [
+    { "queue": "websub", "max_retries": 10, "dead_letter_queue": "websub-dead" },
+  ],
+},
+```
+
+Set `max_retries` yourself. The default of a queue is
+[3](https://developers.cloudflare.com/queues/configuration/batching-retries/), and
+with it the last try is 3.5 minutes after the first. With 10, the last try is about
+4 hours after the first. After the last try, Cloudflare deletes the message, unless
+the queue has a
+[dead-letter queue](https://developers.cloudflare.com/queues/configuration/dead-letter-queues/).
+That one keeps the message for 4 days. The free plan
+[keeps a message for 24 hours](https://developers.cloudflare.com/queues/platform/limits/).
+
+A subscriber that is down for longer than that misses the update. The hub does not
+send the same content again; the subscriber gets the next change.
 
 ### Publishing from your own write path
 
