@@ -316,7 +316,12 @@ export async function ownStatus(
     statusEntity(entry, {
       baseUrl: config.baseUrl,
       ownerAccount: credentialAccountEntity(config, account),
-      filters: await statusFilters(ctx),
+      // The write is done. An error here would tell the app that it is not, and
+      // the owner could post again.
+      filters: await statusFilters(ctx).catch((error: unknown) => {
+        console.error("@dwk/mastodon-api: filters were not read", error);
+        return [];
+      }),
     }),
   );
 }

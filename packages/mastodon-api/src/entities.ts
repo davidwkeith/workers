@@ -806,7 +806,10 @@ export function statusEntity(
           summary,
           htmlToText(content),
           ...media.map(({ description }) => description ?? ""),
-        ].join("\n\n"),
+        ]
+          .join("\n\n")
+          // As in the keywords.
+          .replace(/[^\S\n]+/g, " "),
       [...(opts.boostId ? [opts.boostId] : []), entry.id],
     ),
   };

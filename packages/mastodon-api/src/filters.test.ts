@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { BackendEntry, MastodonBackend } from "./backend.js";
 import { createFilterStore } from "./filter-store.js";
@@ -283,6 +283,16 @@ describe("the keywords of a filter", () => {
     expect(await ok("GET v2/filters/1/keywords")).toHaveLength(1);
   });
 
+  it("ignores extra spaces, which a phone adds to a word", async () => {
+    await sport({ keywords_attributes: [] });
+    const keyword = " football   game ";
+    expect(
+      (await ok("POST v2/filters/1/keywords", { keyword }))["keyword"],
+    ).toBe("football game");
+    const status = await ok("GET v1/statuses/10");
+    expect(status["filtered"]).toHaveLength(1);
+  });
+
   it("refuses a blank one, and one for a filter that is not there", async () => {
     await sport();
     expect((await send("POST v2/filters/1/keywords", {})).status).toBe(422);
@@ -414,6 +424,14 @@ describe("Status.filtered", () => {
     ]);
   });
 
+  it("marks only the boost when the filter names the boost", async () => {
+    await sport({ keywords_attributes: [] });
+    await ok("POST v2/filters/1/statuses", { status_id: "12" });
+    const home = await ok<Json[]>("GET v1/timelines/home");
+    expect(home.map(ids)).toEqual([[], [], ["1"]]);
+    expect(home[2]?.["filtered"]).toMatchObject([{ status_matches: ["12"] }]);
+  });
+
   it("does nothing any more when the filter has expired", async () => {
     await sport({ expires_in: 3600 });
     expect(ids(await ok("GET v1/statuses/10"))).toEqual(["1"]);
@@ -496,6 +514,37 @@ describe("Status.filtered", () => {
     expect(home.map(ids)).toEqual([["1"], ["1"], []]);
     const quote = home[2]?.["quote"] as Json;
     expect(ids(quote["quoted_status"] as Json)).toEqual(["1"]);
+  });
+});
+
+describe("a write when the filters cannot be read", () => {
+  it("answers the post, because the write is done", async () => {
+    const { AUTH_DB } = testEnv;
+    const failing = {
+      ...testEnv,
+      AUTH_DB: {
+        prepare: (sql: string) => {
+          if (sql.includes("mastodon_filters")) throw new Error("no filters");
+          return AUTH_DB.prepare(sql);
+        },
+        batch: AUTH_DB.batch.bind(AUTH_DB),
+      } as D1Database,
+    };
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const res = await api(
+      { ...testConfig, backend, allowWrites: true },
+      failing,
+    )(
+      new Request("https://owner.example/api/v1/statuses", {
+        method: "POST",
+        headers: { authorization: `Bearer ${token}` },
+        body: new URLSearchParams({ status: "football" }),
+      }),
+    );
+    expect(log).toHaveBeenCalled();
+    log.mockRestore();
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as Json)["filtered"]).toEqual([]);
   });
 });
 
