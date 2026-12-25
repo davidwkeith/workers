@@ -849,6 +849,7 @@ describe("buildMastodonBackend", () => {
         blocking: false,
         muting: false,
         mutingNotifications: false,
+        endorsed: false,
         note: "",
       };
       expect(

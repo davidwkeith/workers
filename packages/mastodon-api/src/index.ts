@@ -77,6 +77,11 @@ export type {
   BackendConversation,
   BackendConversations,
 } from "./backend-conversations.js";
+export {
+  MAX_FEATURED_HASHTAGS,
+  type BackendFeatured,
+  type BackendFeaturedHashtag,
+} from "./backend-featured.js";
 export type {
   BackendList,
   BackendLists,

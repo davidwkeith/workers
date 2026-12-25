@@ -7,7 +7,7 @@
  */
 
 import { authenticateBearer, tokenHasScope } from "./auth.js";
-import { refuseUnlessOwner, refuseUnlessToken } from "./authorize.js";
+import { refuseUnlessOwner } from "./authorize.js";
 import type {
   BackendEntry,
   BackendPage,
@@ -33,6 +33,7 @@ import { statusFilters } from "./filters.js";
 import type { RouteContext } from "./handler.js";
 import { buildLinkHeader, pageQuery } from "./pagination.js";
 import { createMastodonStore } from "./store.js";
+import { hashtagName } from "./tags.js";
 
 const DEFAULT_LIMIT = 20;
 const MAX_LIMIT = 40;
@@ -211,10 +212,15 @@ export async function handleAccountStatuses(
     { limit: DEFAULT_LIMIT, max: MAX_LIMIT },
     ctx.config.pageSize?.max,
   );
+  // An app sends it for a tap on a featured hashtag.
+  const tagged = ctx.url.searchParams.get("tagged");
+  const hashtag = tagged ? hashtagName(tagged) : undefined;
+  if (hashtag === null) return Response.json([]);
   const filter: BackendStatusFilter = {
     excludeReplies: flag(ctx.url, "exclude_replies"),
     excludeReblogs: flag(ctx.url, "exclude_reblogs"),
     onlyMedia: flag(ctx.url, "only_media"),
+    hashtag,
   };
   const isFirstPage = !query.maxId && !query.sinceId && !query.minId;
   const page: BackendPage<BackendEntry> = (flag(ctx.url, "pinned")
@@ -243,20 +249,4 @@ export async function handleAccountStatuses(
   const response = Response.json(statuses);
   if (link) response.headers.set("link", link);
   return response;
-}
-
-/**
- * `GET /api/v1/accounts/:id/featured_tags` — the valid-but-empty answer
- * (Decision 3). Mastodon asks for no scope here.
- */
-export async function handleFeaturedTags(
-  ctx: RouteContext,
-  id: string,
-): Promise<Response> {
-  const refusal = await refuseUnlessToken(ctx);
-  if (refusal) return refusal;
-  if (id !== OWNER_ACCOUNT_ID && !decodeRemoteAccountId(id)) {
-    return recordNotFound();
-  }
-  return Response.json([]);
 }

@@ -110,7 +110,7 @@ routes are in the next section.
 | Route (`GET` when no method is given) | Scope |
 | --- | --- |
 | `accounts/verify_credentials` | `read:accounts` or `profile` |
-| `accounts/:id`, `accounts/:id/followers`, `accounts/:id/following`, `accounts/search`, `accounts/lookup`, `preferences`, `suggestions` (v1 and v2) | `read:accounts` |
+| `accounts/:id`, `accounts/:id/followers`, `accounts/:id/following`, `accounts/search`, `accounts/lookup`, `endorsements`, `featured_tags`, `featured_tags/suggestions`, `preferences`, `suggestions` (v1 and v2) | `read:accounts` |
 | `timelines/home`, `timelines/public`, `timelines/tag/:hashtag`, `timelines/direct`, `timelines/link`, `statuses` (several by id), `statuses/:id`, `statuses/:id/context`, `statuses/:id/source`, `statuses/:id/history`, `statuses/:id/favourited_by`, `statuses/:id/reblogged_by`, `polls/:id`, `accounts/:id/statuses`, `scheduled_statuses`, `scheduled_statuses/:id`, `conversations`, `markers` | `read:statuses` |
 | `POST markers` | `write:statuses` |
 | `notifications` (v1 and v2), `notifications/:id`, `notifications/:group_key` (v2), `notifications/unread_count` (v1 and v2) | `read:notifications` |
@@ -127,7 +127,7 @@ routes are in the next section.
 | `push/subscription` (all methods) | `push` |
 | `streaming` | any valid token of the owner; [each stream](#live-updates) has its scope |
 | `apps/verify_credentials`, `accounts/:id/featured_tags`, `announcements` | any valid token |
-| `accounts` (several by id) | no token, or a token with `read:accounts` |
+| `accounts` (several by id), `accounts/:id/endorsements` | no token, or a token with `read:accounts` |
 | `instance` (v1 and v2), `custom_emojis`, `trends/*`, `tags/:name`, `streaming/health` | no token |
 
 - Without the scope the answer is `403` with Mastodon's text:
@@ -240,6 +240,11 @@ That extension is therefore **opt-in and owner-scoped**, not on by default:
 - **`POST /api/v1/tags/:name/follow` and `/unfollow`**, with the scope
   `write:follows` (`MastodonBackend.setHashtagFollowing?`): see
   [Public and hashtag timelines](#public-and-hashtag-timelines).
+- **`POST /api/v1/accounts/:id/endorse`** and **`/unendorse`** (also `/pin` and
+  `/unpin`), **`POST /api/v1/featured_tags`**, **`DELETE
+  /api/v1/featured_tags/:id`**, and **`POST /api/v1/tags/:name/feature`** and
+  **`/unfeature`**, with the scope `write:accounts` (`MastodonBackend.featured?`):
+  see [Featured accounts and hashtags](#featured-accounts-and-hashtags).
 - **`POST /api/v1/lists`**, **`PUT`** and **`DELETE /api/v1/lists/:id`**, and
   **`POST`** and **`DELETE /api/v1/lists/:id/accounts`**, with the scope
   `write:lists` (`MastodonBackend.lists?`): see [Lists](#lists).
@@ -725,7 +730,10 @@ entry endpoints) rather than erroring.
 | `GET /api/v1/favourites`, `GET /api/v1/bookmarks` | account token | `MastodonBackend.interactedWith()`: the held posts that the owner liked or bookmarked, the latest first. The `Link` cursors belong to the list, not to the statuses; without a backend member it answers `[]` |
 | `GET /api/v1/blocks`, `GET /api/v1/mutes` | account token | `MastodonBackend.hiddenAccounts()`: the accounts that the owner blocked or muted, the latest first, paged like the row above; a mute has `mute_expires_at` |
 | `GET /api/v1/accounts/:id/followers`, `/following` | bearer | `MastodonBackend.accountFollows()` for the owner's token; `[]` for an app-level one (see [Followers and following](#followers-and-following)) |
-| `GET /api/v1/accounts/:id/featured_tags` | bearer | valid-but-empty `[]` |
+| `GET /api/v1/accounts/:id/featured_tags` | bearer | `MastodonBackend.featured.hashtags()` for the owner id; `[]` for a remote account (see [Featured accounts and hashtags](#featured-accounts-and-hashtags)) |
+| `GET /api/v1/accounts/:id/endorsements` | none | `MastodonBackend.featured.accounts()` for the owner id; `[]` for a remote account |
+| `GET /api/v1/endorsements` | account token | `MastodonBackend.featured.accounts()`, the latest first, with `Link` cursors that belong to the list; `limit=0` gives all of them |
+| `GET /api/v1/featured_tags`, `GET /api/v1/featured_tags/suggestions` | account token | `MastodonBackend.featured`: `.hashtags()` and `.suggestedHashtags()`; without it `[]` |
 | `GET /api/v1/accounts` | none | the accounts with the given `id[]` (at most 40, else `422`), like `accounts/:id`; without the owner's token, only the owner's account |
 | `GET /api/v1/accounts/lookup` | account token | the owner, or the known account with the whole handle `acct` (`MastodonBackend.search()`); else `404`. No other server is asked, as in Mastodon |
 | `GET /api/v1/accounts/familiar_followers` | account token | an empty list for each `id[]`: this deployment does not know which followed accounts follow another one |
@@ -745,7 +753,9 @@ posts can both be followers-only or direct) answer `422` to it.
 live site: Ice Cubes shows an endless spinner in place of the follow button
 when the account it asked for is not in the answer.
 
-`accounts/:id/statuses` applies `exclude_replies` (a reply to the author's own
+`accounts/:id/statuses` applies `tagged` (only posts with that hashtag, and no
+boosts, as in Mastodon; an app sends it for a tap on a featured hashtag),
+`exclude_replies` (a reply to the author's own
 post stays, as in Mastodon, when its parent is held or under the actor's IRI), `exclude_reblogs` and `only_media` before paging.
 `pinned=true` gives [the owner's pinned posts](#likes-boosts-pins-and-muted-threads),
 all on the first page and without the other filters, and `[]` for a remote account. A remote
@@ -874,6 +884,41 @@ sent to it.
   those with a link to that address, in the text or attached as a `Link`. Mastodon
   answers it only for a link in its trends. Here there are no trends, so each address
   works, and one that no post has gives `[]`. `#` and what comes after it do not count.
+
+### Featured accounts and hashtags
+
+The owner can show [accounts](https://docs.joinmastodon.org/methods/endorsements/) and
+[hashtags](https://docs.joinmastodon.org/methods/featured_tags/) on the profile.
+
+- **Both lists are public.** Anyone can read the accounts with
+  `GET /api/v1/accounts/:id/endorsements`, and any app the hashtags with
+  `GET /api/v1/accounts/:id/featured_tags`. So they MUST have only what the owner
+  chose for them, and a request for them MUST NOT make the backend ask another
+  server.
+- **They show only in an app that is signed in here.** Nothing is sent to other
+  servers, so a visitor on another server does not see them. Mastodon sends its
+  featured hashtags with
+  [`featuredTags`](https://docs.joinmastodon.org/spec/activitypub/#featuredTags).
+- **Accounts.** Only an account that the owner follows can be featured, else `422`
+  with Mastodon's text; a follow that waits for its `Accept` is not enough. An
+  account MUST leave the list when the follow ends. When it moves, its new address
+  does not take its place, as in Mastodon: the account alone chooses where it moves,
+  and the owner did not choose to show that one. `endorsed` in each `Relationship`
+  says if an account is featured.
+- `/pin` and `/unpin` under `accounts/:id` are the names from before Mastodon 4.4 for
+  `/endorse` and `/unendorse`, and do the same.
+- **Hashtags.** At most 10, as in Mastodon and in
+  `configuration.accounts.max_featured_tags` (0 when the owner cannot feature any);
+  one more is `422`. `POST /api/v1/featured_tags` takes the `name`, with or without
+  `#`; a name that is no hashtag is `422`. All spellings of a hashtag are one, and
+  one that is featured already is answered as it is. The name stays as the owner gave
+  it first. `featuring` in a `Tag` is only for the owner's token, like `following`.
+- `statuses_count` and `last_status_at` count the **public** posts of the owner that
+  have the hashtag now. Mastodon also counts unlisted ones. At most the last 500 posts
+  with the hashtag are read, so the count stops there. The most used hashtag is first.
+- `GET /api/v1/featured_tags/suggestions` has at most 10 hashtags that are in more than
+  one public post of the last year, without those that are featured.
+- For another account both lists are `[]`: only its own server knows them.
 
 ### Lists
 

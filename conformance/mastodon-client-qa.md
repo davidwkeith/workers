@@ -290,6 +290,20 @@ on the server. Another account on a Mastodon server follows the owner.
 - [ ] Schedule a post for 2 minutes from now: the app does not permit it, or shows
       "The scheduled date must be in the future".
 
+## Featured accounts and hashtags (not run yet)
+
+With `allowWrites` on. The source of the apps (read on 2026-12-25) says what each one can
+do: Phanpy features hashtags, and shows the menu for accounts only from version 4.4 on,
+which this package does not report. Ice Cubes shows the hashtags on a profile, and
+cannot change them. We found no such call in Tusky or Elk.
+
+- [ ] In Phanpy, open a hashtag that some of your posts have, and feature it on the
+      profile. Feature it a second time from its other spelling: it is there once.
+- [ ] Open your own profile in Phanpy and in Ice Cubes: the hashtag shows with the number
+      of your public posts.
+- [ ] Tap it: only your posts with this hashtag show.
+- [ ] In Phanpy, take it off the profile: it is gone in both apps.
+
 ## Profile editing (not run yet)
 
 `conformance.dwk.io` sets `editableProfile`, so this can be tested there before

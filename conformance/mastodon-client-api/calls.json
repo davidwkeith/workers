@@ -3,13 +3,7 @@
   "calls": {
     "accounts": {
       "POST /api/v1/accounts": "left out: a one-person server has no sign-up",
-      "POST /api/v1/accounts/{id}/endorse": "planned (new in 4.4.0)",
-      "GET /api/v1/accounts/{id}/endorsements": "planned (new in 4.4.0)",
-      "GET /api/v1/accounts/{id}/featured_tags": "stub",
       "GET /api/v1/accounts/{id}/identity_proofs": "left out: since 3.5, Mastodon always gives an empty list",
-      "POST /api/v1/accounts/{id}/pin": "planned",
-      "POST /api/v1/accounts/{id}/unendorse": "planned (new in 4.4.0)",
-      "POST /api/v1/accounts/{id}/unpin": "planned",
       "GET /api/v1/accounts/familiar_followers": "stub"
     },
     "announcements": {
@@ -52,15 +46,6 @@
     },
     "emails": {
       "POST /api/v1/emails/confirmations": "left out: a one-person server has no sign-up"
-    },
-    "endorsements": {
-      "GET /api/v1/endorsements": "planned"
-    },
-    "featured_tags": {
-      "GET /api/v1/featured_tags": "planned",
-      "POST /api/v1/featured_tags": "planned",
-      "DELETE /api/v1/featured_tags/{id}": "planned",
-      "GET /api/v1/featured_tags/suggestions": "planned"
     },
     "health": {
       "GET /health": "left out: no app that we examined uses it"
@@ -113,10 +98,6 @@
       "GET /api/v1/suggestions": "stub",
       "DELETE /api/v1/suggestions/{account_id}": "left out: the list of suggestions is always empty",
       "GET /api/v2/suggestions": "stub"
-    },
-    "tags": {
-      "POST /api/v1/tags/{id}/feature": "planned (new in 4.4.0)",
-      "POST /api/v1/tags/{id}/unfeature": "planned (new in 4.4.0)"
     },
     "trends": {
       "GET /api/v1/trends/links": "stub",

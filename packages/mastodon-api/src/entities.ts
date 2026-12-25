@@ -20,6 +20,7 @@ import {
   pictureId,
 } from "./media-limits.js";
 import type { MastodonMarkerRecord } from "./store.js";
+import { MAX_FEATURED_HASHTAGS } from "./backend-featured.js";
 import { MAX_PINNED_STATUSES } from "./backend.js";
 import type {
   BackendAccount,
@@ -156,10 +157,14 @@ export function compatibilityVersion(config: MastodonApiConfig): string {
  * What an app may send, the same in both `Instance` documents. `uploads` is
  * whether the deployment takes pictures: without it no type is permitted.
  */
-function instanceConfiguration(uploads: boolean): Record<string, unknown> {
+function instanceConfiguration(
+  { allowWrites, backend }: MastodonApiConfig,
+  uploads: boolean,
+): Record<string, unknown> {
   return {
     accounts: {
-      max_featured_tags: 0,
+      max_featured_tags:
+        allowWrites && backend?.featured ? MAX_FEATURED_HASHTAGS : 0,
       max_pinned_statuses: MAX_PINNED_STATUSES,
     },
     statuses: {
@@ -207,7 +212,7 @@ export function instanceV1Entity(
     registrations: false,
     approval_required: true,
     invites_enabled: false,
-    configuration: instanceConfiguration(uploads),
+    configuration: instanceConfiguration(config, uploads),
     contact_account: null,
     rules: [],
   };
@@ -232,7 +237,7 @@ export function instanceV2Entity(
     thumbnail: { url: config.instance.thumbnail ?? TRANSPARENT_PIXEL },
     languages: config.instance.languages ?? ["en"],
     configuration: {
-      ...instanceConfiguration(uploads),
+      ...instanceConfiguration(config, uploads),
       ...(streaming ? { urls: { streaming } } : {}),
       translation: { enabled: false },
       ...(config.webPush
@@ -383,8 +388,8 @@ export function remoteAccountEntity(
  * A Mastodon `Relationship` entity, returned by `accounts/relationships` and
  * by the `follow_requests` authorize/reject write routes (#473). A field that
  * `opts` leaves out is `false`, or an empty `note`. This deployment tracks no
- * endorsement or domain-block state per remote actor, and a stale `true` would
- * mislead a client more than an honest `false`.
+ * domain-block state per remote actor, and a stale `true` would mislead a client
+ * more than an honest `false`.
  */
 export function relationshipEntity(
   actorIri: string,
@@ -403,7 +408,7 @@ export function relationshipEntity(
     requested: opts.requested ?? false,
     requested_by: opts.requestedBy ?? false,
     domain_blocking: false,
-    endorsed: false,
+    endorsed: opts.endorsed ?? false,
     note: opts.note ?? "",
   };
 }

@@ -1133,6 +1133,27 @@ the owner follows. All of it is SQL in the DO, with no fetch.
   `__client/followed_tags` lists them. Nothing is sent to anyone, and the home
   timeline does not change.
 
+## Featured accounts and hashtags
+
+The accounts and hashtags that the owner shows on the profile in the Mastodon client
+API (`client-featured.ts`). All of it is SQL in the DO, with no fetch, and nothing is
+sent to anyone: the actor document does not have them, and neither has the outbox.
+
+- **`client_featured_account`** has the actor IRIs, and `__client/featured_accounts`
+  reads and changes them. A trigger on `following` deletes the row with the follow, as
+  for the lists below. A moved account does not keep its place, because the new address
+  is its own choice and the list is public. An old address stands for the one that is
+  followed now. A row shows only while the follow is accepted.
+- The list is public, so a read MUST NOT queue a request for a profile. The profile is
+  queued when the owner features the account.
+- **`client_featured_tag`** has the `hashtagKey` and the name as the owner gave it.
+  `__client/featured_tags` reads and changes them. The count of each one passes the
+  owner's rows of `post_tag` through `#publicPost`, so it has only what anyone can read.
+  With `suggested=1` it has hashtags to feature, by the same rule.
+- `__client/timeline` with `tagged` selects by hashtag in SQL, for the owner's own posts
+  (`source=1`) or those of one `author`. A row without a hashtag, as a boost, is not in
+  it. It says nothing about who may see the post: these pages are for the owner alone.
+
 ## Lists of accounts
 
 The owner's lists in the Mastodon client API (`client-lists.ts`). All of it is SQL

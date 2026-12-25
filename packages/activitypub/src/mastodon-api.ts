@@ -77,6 +77,7 @@ import {
 import { lookupHandle } from "./discovery.js";
 import { currentProfile, forwardedConfig, readProfileEdit } from "./handler.js";
 import { createConversations } from "./mastodon-conversations.js";
+import { createFeatured } from "./mastodon-featured.js";
 import { createLists } from "./mastodon-lists.js";
 import { createScheduled } from "./mastodon-scheduled.js";
 import type { ActivityPubObject } from "./object.js";
@@ -312,6 +313,7 @@ function filterParams(
     ...(filter.excludeReplies ? { exclude_replies: "1" } : {}),
     ...(filter.excludeReblogs ? { exclude_reblogs: "1" } : {}),
     ...(filter.onlyMedia ? { only_media: "1" } : {}),
+    ...(filter.hashtag === undefined ? {} : { tagged: filter.hashtag }),
   };
 }
 
@@ -781,6 +783,17 @@ export function buildMastodonBackend(options: {
     timeline: (id, query) => listEntries("timeline", query, { list: id }),
   });
 
+  const featured = createFeatured({
+    call,
+    accounts: (query) =>
+      cursorPage(
+        "featured_accounts",
+        "",
+        query.limit === Infinity ? { ...query, limit: -1 } : query,
+        (profile: BackendActorProfile) => profile,
+      ),
+  });
+
   const conversations = createConversations({
     write: (id, method) => {
       const url = new URL(`${config.iris.id}/__client/conversations`);
@@ -1183,6 +1196,7 @@ export function buildMastodonBackend(options: {
     followedHashtags: (query) =>
       cursorPage("followed_tags", "", query, (item: BackendHashtag) => item),
     lists,
+    featured,
     conversations,
     notifications: ({ types, actor: from, includeFiltered, ...query }) =>
       listEntries("notifications", query, {

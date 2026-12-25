@@ -7,7 +7,6 @@
 
 import {
   handleAccountStatuses,
-  handleFeaturedTags,
   handleGetAccount,
   handleRelationships,
   handleSetFollowing,
@@ -27,6 +26,17 @@ import {
   handleRemoveConversation,
 } from "./conversations.js";
 import { mastodonError, recordNotFound } from "./errors.js";
+import {
+  handleAccountEndorsements,
+  handleCreateFeaturedTag,
+  handleDeleteFeaturedTag,
+  handleEndorsements,
+  handleFeaturedTags,
+  handleFeaturedTagSuggestions,
+  handleOwnFeaturedTags,
+  handleSetEndorsed,
+  handleSetTagFeatured,
+} from "./featured.js";
 import { FILTER_V1_ID_ROUTES, FILTER_V1_ROUTES } from "./filters-v1.js";
 import { FILTER_ID_ROUTES, FILTER_ROUTES } from "./filters.js";
 import {
@@ -157,6 +167,10 @@ const ROUTES: ReadonlyMap<string, RouteHandler> = new Map<string, RouteHandler>(
     ["GET /api/v1/timelines/direct", handleDirectTimeline],
     ["GET /api/v1/conversations", handleConversations],
     ["GET /api/v1/followed_tags", handleFollowedTags],
+    ["GET /api/v1/endorsements", handleEndorsements],
+    ["GET /api/v1/featured_tags", handleOwnFeaturedTags],
+    ["POST /api/v1/featured_tags", handleCreateFeaturedTag],
+    ["GET /api/v1/featured_tags/suggestions", handleFeaturedTagSuggestions],
     ...FILTER_V1_ROUTES,
     ["GET /api/v1/statuses", handleStatuses],
     ...FILTER_ROUTES,
@@ -295,6 +309,20 @@ const DYNAMIC_ROUTES: readonly [string, RegExp, DynamicRouteHandler][] = [
   ),
   ["GET", /^\/api\/v1\/accounts\/([^/]+)\/featured_tags$/, handleFeaturedTags],
   [
+    "GET",
+    /^\/api\/v1\/accounts\/([^/]+)\/endorsements$/,
+    handleAccountEndorsements,
+  ],
+  // `pin` is the name from before Mastodon 4.4.
+  ...["endorse", "pin"].flatMap((action) =>
+    [true, false].map((active): (typeof DYNAMIC_ROUTES)[number] => [
+      "POST",
+      new RegExp(`^/api/v1/accounts/([^/]+)/${active ? "" : "un"}${action}$`),
+      (ctx, id) => handleSetEndorsed(ctx, id, active),
+    ]),
+  ),
+  ["DELETE", /^\/api\/v1\/featured_tags\/([^/]+)$/, handleDeleteFeaturedTag],
+  [
     "POST",
     /^\/api\/v1\/accounts\/([^/]+)\/remove_from_followers$/,
     handleRemoveFollower,
@@ -334,6 +362,11 @@ const DYNAMIC_ROUTES: readonly [string, RegExp, DynamicRouteHandler][] = [
     "POST",
     new RegExp(`^/api/v1/tags/([^/]+)/${following ? "" : "un"}follow$`),
     (ctx, name) => handleSetTagFollowing(ctx, name, following),
+  ]),
+  ...[true, false].map((featuring): (typeof DYNAMIC_ROUTES)[number] => [
+    "POST",
+    new RegExp(`^/api/v1/tags/([^/]+)/${featuring ? "" : "un"}feature$`),
+    (ctx, name) => handleSetTagFeatured(ctx, name, featuring),
   ]),
   ...(
     [
