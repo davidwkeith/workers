@@ -223,11 +223,16 @@ class Site {
   }
 
   async cache(actor: string): Promise<void> {
+    const preferredUsername = actor.split("/").at(-1);
     await this.sql(
       `INSERT INTO actor_cache (actor, json, fetched_at, first_seen_at)
          VALUES (?, ?, ?, 1)`,
       actor,
-      JSON.stringify({ name: `Name of ${actor.split("/").at(-1)}` }),
+      JSON.stringify({
+        id: actor,
+        preferredUsername,
+        name: `Name of ${preferredUsername}`,
+      }),
       Date.now(),
     );
   }
@@ -406,6 +411,35 @@ describe("live updates", () => {
     expect(edited.id).toBe(sent.id);
     await send("DELETE", `/${sent.id}`);
     expect(await app.nextIs("delete")).toEqual({ id: sent.id });
+  });
+
+  it("sends a direct message, and the answer of the owner", async () => {
+    const { site, token, app } = await start(undefined, undefined, {
+      editableProfile: true,
+    });
+    await site.receive({
+      type: "Create",
+      object: note("Psst", {
+        to: [site.iri],
+        tag: [{ type: "Mention", href: site.iri }],
+      }),
+    });
+    await app.nextIs("update");
+    const { status } = (await app.nextIs("notification")) as { status: Json };
+    expect(status).toMatchObject({
+      content: "<p>Psst</p>",
+      visibility: "direct",
+    });
+    const [conversation] = await site.list("/api/v1/conversations", token);
+    expect(conversation?.last_status).toEqual(status);
+
+    const answer = await site.api("POST", "/api/v1/statuses", token, {
+      status: "@alice@remote.example Yes?",
+      visibility: "direct",
+      in_reply_to_id: String(status.id),
+    });
+    expect(answer.status).toBe(200);
+    expect(await app.nextIs("update")).toEqual(await answer.json());
   });
 
   it("sends a scheduled post when it goes out, also after a sleep", async () => {

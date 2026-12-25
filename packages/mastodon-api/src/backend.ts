@@ -4,6 +4,7 @@
  * protocol core stays free of Durable Object knowledge.
  */
 
+import type { BackendConversations } from "./backend-conversations.js";
 import type { BackendLists } from "./backend-lists.js";
 import type { BackendStreams } from "./streaming.js";
 import type { BackendScheduled } from "./backend-scheduled.js";
@@ -565,6 +566,12 @@ export interface MastodonBackend {
    * intervals.
    */
   readonly streams?: BackendStreams;
+  /**
+   * The owner's direct posts and their conversations. Optional: without it
+   * `GET /api/v1/conversations` and `GET /api/v1/timelines/direct` answer `[]`,
+   * and the writes answer `404`.
+   */
+  readonly conversations?: BackendConversations;
   /** Newest-first page of notification entries. */
   notifications(
     query: BackendNotificationQuery,

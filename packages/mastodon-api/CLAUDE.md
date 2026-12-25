@@ -85,6 +85,8 @@ removed from `conformance/mastodon-client-api/calls.json`; else CI fails. Run
   only the backend knows that it is one.
 - **Lists (`lists.ts`).** Read each parameter of a write from the body and from the
   query: Ice Cubes sends no body. The backend decides who can be in a list.
+- **Conversations (`conversations.ts`) are private.** Each route starts with
+  `refuseUnlessOwner`: an app-level token must never get a direct post.
 - **Public and hashtag timelines are for the owner alone**, unlike Mastodon's:
   they show whom the owner reads. The backend decides what is public; never add a
   post there that it did not give. `GET /api/v1/tags/:name` is public, so it must

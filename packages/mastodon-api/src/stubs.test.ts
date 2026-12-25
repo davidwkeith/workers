@@ -61,7 +61,6 @@ describe("stub roster", () => {
       [
         "/api/v1/custom_emojis",
         "/api/v1/announcements",
-        "/api/v1/conversations",
         "/api/v1/preferences",
         "/api/v1/trends/tags",
         "/api/v1/trends/statuses",
