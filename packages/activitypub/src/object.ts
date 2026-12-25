@@ -339,6 +339,8 @@ const firstContact = (actor: string): string => `(SELECT MIN(at) FROM (
 const INBOX_TYPE = "COALESCE(type, json_extract(json, '$.type'))";
 /** A type in the list of notifications. A request to follow is a `follow` there. */
 type ListedNotification = Exclude<PushNotification["type"], "follow_request">;
+/** The content types of a document that a server made for ActivityPub. */
+const ACTIVITY_TYPE = /^application\/(?:activity|ld)\+json\s*(?:;|$)/i;
 /** SQL for the inbox rows that any client read can show. */
 const READABLE_ROW = "verify_state IS NOT 'failed' AND removed_at IS NULL";
 /** The `kv` key of the owner's notification policy, as JSON. */
@@ -2221,8 +2223,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     if (!request || !this.#isOpenPost(request.quoted)) return;
     const { id, actor, quoted, post } = request;
     const { iris } = this.#config!;
-    const known = this.#quotes.of(post);
-    if (known && known.actor !== actor) return;
+    const known = this.#quotes.of(post, actor);
     const before = known?.quoted === quoted ? known : undefined;
     const isRevoked = this.#quotes.isRevoked(post, quoted);
     const isPermitted =
@@ -2417,7 +2418,9 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     const gone = objectId(activity.object);
     if (!deleter || !gone) return;
     for (const quote of this.#quotes.withApproval(gone)) {
-      if ((quote.author ?? deleter) !== deleter) continue;
+      const author =
+        quote.author ?? this.#resolveLocalObject(quote.quoted)?.authorIri;
+      if (author && author !== deleter) continue;
       if (!sameOrigin(deleter, quote.quoted)) continue;
       if (quote.actor === this.#iris().id) {
         this.#settleOwnQuote(quote, "revoked", null);
@@ -2440,12 +2443,12 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     const post = objectId(object);
     if (type !== "Create" && type !== "Update") return;
     if (!actor || !post || !sameOrigin(actor, post)) return;
-    const before = this.#quotes.of(post);
+    const before = this.#quotes.of(post, actor);
     // A group can say anything in the name of the author.
-    if (before && (isRelayed || before.actor !== actor)) return;
+    if (before && isRelayed) return;
     const quoted = quotedObjectIri(object);
     if (!quoted) {
-      if (before) this.#quotes.forget(post);
+      if (before) this.#quotes.forget(post, actor);
       return;
     }
     const known = before?.quoted === quoted ? before : undefined;
@@ -2575,22 +2578,34 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       let doc: unknown;
       let isGone = false;
       try {
-        const { response } = await safeFetch(
+        const { response, url } = await safeFetch(
           fetch,
           approval,
           { headers: await this.#signedGetHeaders(approval) },
           { allowedSchemes: ["https:"], timeoutMs: OUTBOUND_TIMEOUT_MS },
         );
-        isGone = response.status === 404 || response.status === 410;
-        const body = response.ok
-          ? await readBodyCapped(response, ACTOR_PROFILE_MAX_BODY_BYTES)
-          : null;
-        doc = body === null ? undefined : (JSON.parse(body) as unknown);
+        const type = response.headers.get("content-type") ?? "";
+        const isTheirs = sameOrigin(url, approval);
+        isGone =
+          isTheirs && (response.status === 404 || response.status === 410);
+        if (!response.ok) {
+          await response.body?.cancel();
+        } else if (!isTheirs || !ACTIVITY_TYPE.test(type)) {
+          // From another server, or a file that someone uploaded: no permission.
+          await response.body?.cancel();
+          doc = null;
+        } else {
+          const body = await readBodyCapped(
+            response,
+            ACTOR_PROFILE_MAX_BODY_BYTES,
+          );
+          doc = body === null ? undefined : (JSON.parse(body) as unknown);
+        }
       } catch {
         doc = undefined;
       }
       // The post can have another permission by now, or be deleted.
-      const now = this.#quotes.of(quote.post);
+      const now = this.#quotes.of(quote.post, quote.actor);
       if (now?.approval !== approval || now.state !== "pending") continue;
       if (doc === undefined && !isGone) {
         const isLast = quote.attempts + 1 >= max;
@@ -2624,13 +2639,14 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     return asks && !this.#isOwnPost(post) ? "pending" : "accepted";
   }
 
-  /** What an app shows of the quote in a post (`object`). */
+  /** What an app shows of the quote in a post (`object`) by `actor`. */
   #quoteState(
     object: JsonValue | undefined,
+    actor: string | undefined,
     quoted: string,
     author: string | null | undefined,
   ): QuoteState {
-    const quote = this.#quotes.of(objectId(object) ?? "");
+    const quote = this.#quotes.of(objectId(object) ?? "", actor ?? "");
     const state =
       quote?.quoted === quoted
         ? quote.state
@@ -2674,7 +2690,9 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       post.iri,
     );
     const items = rows.flatMap(({ post: iri, actor }) => {
-      const held = this.#isHidden(actor) ? null : this.#resolveLocalObject(iri);
+      const held = this.#isHidden(actor)
+        ? null
+        : this.#resolveLocalObject(iri, READABLE_ROW, actor);
       const row = held && this.#clientRowBySeq(held.source, held.seq);
       return row ? [this.#renderClientRow(row)] : [];
     });
@@ -2748,10 +2766,13 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     const { iris } = this.#config!;
     const url = new URL(request.url);
     const post = this.#heldPost(url);
-    const quote = post && this.#quotes.of(post.iri);
+    const writer =
+      post && actorIri((JSON.parse(post.row.json) as ActivityObject).actor);
+    const quote = writer && this.#quotes.of(post.iri, writer);
     const quoted = url.searchParams.get("quoted") ?? "";
     if (
-      quote?.quoted !== quoted ||
+      !quote ||
+      quote.quoted !== quoted ||
       quote.state !== "accepted" ||
       !this.#ownPost(quoted)
     ) {
@@ -2765,24 +2786,25 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
           : "The other server does not know the permission to quote, so nobody can take this quote back";
       return json(422, { error: `Validation failed: ${reason}` } as JsonValue);
     }
-    this.#quotes.revoke(quote);
-    this.#deliverAddressed(
-      withQuoteTerms({
-        "@context": AS2_NS,
-        id: `${approval}#delete`,
-        type: "Delete",
-        actor: iris.id,
-        to: [PUBLIC_AUDIENCE],
-        cc: [iris.followers, actor],
-        object: quoteAuthorization(quote, iris.id),
-      }),
-    );
-    this.#streamResults(quote.post, actor);
+    for (const ended of this.#quotes.revoke(quote)) {
+      this.#deliverAddressed(
+        withQuoteTerms({
+          "@context": AS2_NS,
+          id: `${ended.approval}#delete`,
+          type: "Delete",
+          actor: iris.id,
+          to: [PUBLIC_AUDIENCE],
+          cc: [iris.followers, ended.actor],
+          object: quoteAuthorization(ended, iris.id),
+        }),
+      );
+      this.#streamResults(ended.post, ended.actor);
+    }
     await this.#armAlarm();
     return json(
       200,
       this.#renderClientRow(
-        this.#clientRowBySeq(post!.row.source, post!.row.seq)!,
+        this.#clientRowBySeq(post.row.source, post.row.seq)!,
       ),
     );
   }
@@ -2817,15 +2839,15 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     for (const { seq } of dropped) this.#forgetHashtags(seq);
     if (!this.#isHidden(deleter)) this.#streamGone(dropped);
     if (dropped.length > 0 && sameOrigin(gone, deleter)) {
-      this.#forgetInteractions(gone);
+      this.#forgetInteractions(gone, deleter);
     }
   }
 
   /**
-   * Forget what the owner did with a post that is deleted. Nothing is sent:
+   * Forget what the owner did with a post that `actor` deleted. Nothing is sent:
    * every server drops the likes and boosts of a post with the post.
    */
-  #forgetInteractions(object: string): void {
+  #forgetInteractions(object: string, actor: string): void {
     this.#sql.exec(
       `DELETE FROM outbox WHERE id IN (
          SELECT json_extract(activity, '$.id') FROM client_interaction
@@ -2834,7 +2856,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     );
     this.#sql.exec(`DELETE FROM client_interaction WHERE object = ?`, object);
     this.#polls.forget(object);
-    this.#quotes.onDeleted(object);
+    this.#quotes.onDeleted(object, actor);
   }
 
   /** Whether an actor is banned from this `Group` (#376). */
@@ -5100,7 +5122,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         (type === "QuoteRequest" && objectId(instrument) === object),
     );
     this.#deliverToVoters(object, activity);
-    this.#forgetInteractions(object);
+    this.#forgetInteractions(object, this.#iris().id);
     // The owner can delete a post and send the same text again.
     this.#sql.exec(`DELETE FROM client_post WHERE outbox_id = ?`, post.id);
     this.#sql.exec(
@@ -7811,7 +7833,10 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     if (classification === "tagged") return "mention";
     if (classification === "quote") {
       // Until the owner's policy permits it, the quote does not show.
-      const quote = this.#quotes.of(objectId(activity.object) ?? "");
+      const quote = this.#quotes.of(
+        objectId(activity.object) ?? "",
+        actorIri(activity.actor) ?? "",
+      );
       return quote?.state === "accepted" ? "quote" : null;
     }
     return classification;
@@ -8726,7 +8751,12 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       const quoted = quotedObjectIri(object);
       if (quoted) {
         const target = this.#resolveLocalObject(quoted);
-        const state = this.#quoteState(object, quoted, target?.authorIri);
+        const state = this.#quoteState(
+          object,
+          actorIri(record.actor),
+          quoted,
+          target?.authorIri,
+        );
         if (state !== "accepted") resolved.quoteState = state;
         else if (target && target.object !== null) {
           resolved.quote = {

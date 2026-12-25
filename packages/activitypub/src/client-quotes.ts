@@ -217,13 +217,16 @@ export class ClientQuotes {
   /** The tables `inbox` and `outbox` must be there. */
   constructor(sql: SqlStorage) {
     this.#sql = sql;
+    // Nothing proves who wrote a post before it arrives, so each actor that names
+    // one has a row of its own, and none can stand in the way of the author.
     // `next_at` is there only while the alarm must check `approval`.
     sql.exec(
       `CREATE TABLE IF NOT EXISTS quote (
-         seq INTEGER PRIMARY KEY AUTOINCREMENT, post TEXT NOT NULL UNIQUE,
+         seq INTEGER PRIMARY KEY AUTOINCREMENT, post TEXT NOT NULL,
          actor TEXT NOT NULL, quoted TEXT NOT NULL, author TEXT,
          state TEXT NOT NULL, request TEXT, approval TEXT,
-         attempts INTEGER NOT NULL DEFAULT 0, next_at INTEGER)`,
+         attempts INTEGER NOT NULL DEFAULT 0, next_at INTEGER,
+         UNIQUE (post, actor))`,
     );
     // What the owner took back. The row in `quote` follows the post, which can
     // quote something else for a while, or be deleted and sent again.
@@ -253,9 +256,9 @@ export class ClientQuotes {
       .toArray();
   }
 
-  /** The quote in a post. */
-  of(post: string): QuoteRow | undefined {
-    return this.#rows(`post = ?`, post)[0];
+  /** The quote in a post by this actor. */
+  of(post: string, actor: string): QuoteRow | undefined {
+    return this.#rows(`post = ? AND actor = ?`, post, actor)[0];
   }
 
   /** The quote that this `QuoteRequest` of the owner is for. */
@@ -269,8 +272,8 @@ export class ClientQuotes {
   }
 
   /**
-   * Store the quote in a post, in place of what is there for that post. `check`
-   * has the alarm read the permission.
+   * Store the quote in a post by this actor, in place of what is there for that
+   * post. `check` has the alarm read the permission.
    */
   put(quote: Quote, { check = false } = {}): void {
     const { post, actor, quoted, author, state, request, approval } = quote;
@@ -278,8 +281,8 @@ export class ClientQuotes {
       `INSERT INTO quote
            (post, actor, quoted, author, state, request, approval, next_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT (post) DO UPDATE SET
-           actor = excluded.actor, quoted = excluded.quoted,
+         ON CONFLICT (post, actor) DO UPDATE SET
+           quoted = excluded.quoted,
            author = excluded.author, state = excluded.state,
            request = excluded.request, approval = excluded.approval,
            attempts = 0, next_at = excluded.next_at`,
@@ -296,26 +299,35 @@ export class ClientQuotes {
 
   /** Give a quote another state; no check waits any more. */
   settle(
-    { post }: Pick<QuoteRow, "post">,
+    { seq }: Pick<QuoteRow, "seq">,
     state: StoredQuoteState,
     approval: string | null,
   ): void {
     this.#sql.exec(
-      `UPDATE quote SET state = ?, approval = ?, next_at = NULL WHERE post = ?`,
+      `UPDATE quote SET state = ?, approval = ?, next_at = NULL WHERE seq = ?`,
       state,
       approval,
-      post,
+      seq,
     );
   }
 
-  /** The owner takes the permission for this quote back, for ever. */
-  revoke(quote: QuoteRow): void {
-    this.settle(quote, "revoked", quote.approval);
+  /**
+   * The owner takes the permission for this quote back, for ever. Each permission
+   * that names these two posts ends, and is in the answer.
+   */
+  revoke({ post, quoted }: QuoteRow): QuoteRow[] {
     this.#sql.exec(
       `INSERT OR IGNORE INTO quote_revoked (post, quoted) VALUES (?, ?)`,
-      quote.post,
-      quote.quoted,
+      post,
+      quoted,
     );
+    const ended = this.#rows(
+      `post = ? AND quoted = ? AND state = 'accepted' AND approval IS NOT NULL`,
+      post,
+      quoted,
+    );
+    for (const row of ended) this.settle(row, "revoked", row.approval);
+    return ended;
   }
 
   /** Whether the owner took the permission for this quote back. */
@@ -342,12 +354,12 @@ export class ClientQuotes {
   }
 
   /** Read the permission again after `delay`, or never again. */
-  retry({ post, attempts }: QuoteRow, delay: number | null): void {
+  retry({ seq, attempts }: QuoteRow, delay: number | null): void {
     this.#sql.exec(
-      `UPDATE quote SET attempts = ?, next_at = ? WHERE post = ?`,
+      `UPDATE quote SET attempts = ?, next_at = ? WHERE seq = ?`,
       attempts + 1,
       delay === null ? null : Date.now() + delay,
-      post,
+      seq,
     );
   }
 
@@ -355,24 +367,30 @@ export class ClientQuotes {
   count(quoted: string): number {
     return this.#sql
       .exec<{ n: number }>(
-        `SELECT COUNT(*) AS n FROM quote
+        `SELECT COUNT(DISTINCT post) AS n FROM quote
            WHERE quoted = ? AND state = 'accepted'`,
         quoted,
       )
       .one().n;
   }
 
-  /** This post quotes nothing any more. */
-  forget(post: string): void {
-    this.#sql.exec(`DELETE FROM quote WHERE post = ?`, post);
+  /** This post by `actor` quotes nothing any more. */
+  forget(post: string, actor: string): void {
+    this.#sql.exec(
+      `DELETE FROM quote WHERE post = ? AND actor = ?`,
+      post,
+      actor,
+    );
   }
 
-  /** This post is deleted. */
-  onDeleted(post: string): void {
-    this.forget(post);
+  /** `actor` deleted this post. */
+  onDeleted(post: string, actor: string): void {
+    this.forget(post, actor);
     this.#sql.exec(
-      `UPDATE quote SET state = 'deleted', next_at = NULL WHERE quoted = ?`,
+      `UPDATE quote SET state = 'deleted', next_at = NULL
+         WHERE quoted = ?1 AND COALESCE(author, ?2) = ?2`,
       post,
+      actor,
     );
   }
 

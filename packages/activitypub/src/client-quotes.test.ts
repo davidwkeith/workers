@@ -113,11 +113,11 @@ async function makeQuoter() {
 
 /**
  * One alarm pass with every check due. Each address answers with its document in
- * `docs`, or with that status; `503` for all others.
+ * `docs`, or with that status or response; `503` for all others.
  */
 async function alarmWith(
   owner: Awaited<ReturnType<typeof makeOwner>>,
-  docs: Record<string, Json | number>,
+  docs: Record<string, Json | number | Response>,
 ): Promise<void> {
   await runInDurableObject(owner.stub, async (instance, state) => {
     state.storage.sql.exec(
@@ -125,9 +125,12 @@ async function alarmWith(
     );
     vi.stubGlobal("fetch", async (input: string | URL | Request) => {
       const doc = docs[String(input)] ?? 503;
+      if (doc instanceof Response) return doc;
       return typeof doc === "number"
         ? new Response(null, { status: doc })
-        : Response.json(doc);
+        : Response.json(doc, {
+            headers: { "content-type": "application/activity+json" },
+          });
     });
     try {
       await instance.alarm();
@@ -286,6 +289,45 @@ describe("someone quotes a post of the owner", () => {
       iri,
     ]);
     expect(await owner.notifications()).toHaveLength(1);
+  });
+
+  it("answers the author also after another account asked for the same post", async () => {
+    const owner = await makeQuoter();
+    const { id, iri } = await owner.post();
+    const other = await owner.post();
+    await owner.deliver();
+    const mallory = "https://a.friend.example/mallory";
+    const post = owner.note(ALICE, { quote: iri });
+    const ask = async (actor: string, object: string) => {
+      await owner.arrive("QuoteRequest", actor, {
+        object,
+        instrument: post.id,
+      });
+      return (await owner.deliver()).map(({ activity }) => activity);
+    };
+    await ask(mallory, other.iri);
+    await owner.arrive("Create", ALICE, { object: post });
+    const quote = async () => quoteIn(await owner.find(post.id as string));
+    expect(await quote()).toEqual(["pending", undefined]);
+    expect((await ask(ALICE, iri))[0]).toMatchObject({
+      type: "Accept",
+      to: [ALICE],
+    });
+    expect(await quote()).toEqual(["accepted", iri]);
+
+    // A later one changes nothing for the author, and shows the quote no second time.
+    await ask(mallory, other.iri);
+    expect(await quote()).toEqual(["accepted", iri]);
+    const [permission] = await ask(mallory, iri);
+    const page = await owner.backend.quotes!(id, { limit: 20 });
+    expect(page!.entries).toHaveLength(1);
+    expect((await owner.backend.entry(id))!.interactions!.quotes).toBe(1);
+
+    // Both permissions name the same two posts, so both end.
+    await owner.backend.revokeQuote!(id, page!.entries[0]!.id);
+    expect(await quote()).toEqual(["revoked", undefined]);
+    expect(await owner.fetch(permission!.result as string)).toBe(404);
+    expect((await ask(mallory, iri)).at(-1)!.type).toBe("Reject");
   });
 
   it("does not believe a post that names its own permission", async () => {
@@ -865,6 +907,34 @@ describe("someone quotes someone else", () => {
     expect(
       await forged.sql(`SELECT 1 FROM quote WHERE next_at IS NOT NULL`),
     ).toEqual([]);
+  });
+
+  it("does not take a permission from a file, or from another server", async () => {
+    const elsewhere = "https://files.example/approval";
+    const file = await quoteByBob();
+    await alarmWith(file, { [APPROVAL]: Response.json(file.doc) });
+    expect(await file.state()).toBe("pending");
+    const redirect = () =>
+      new Response(null, { status: 302, headers: { location: elsewhere } });
+    const moved = await quoteByBob();
+    await alarmWith(moved, {
+      [APPROVAL]: redirect(),
+      [elsewhere]: moved.doc,
+    });
+    expect(await moved.state()).toBe("pending");
+    // The other server cannot say either that the permission is gone.
+    const lost = await quoteByBob();
+    await alarmWith(lost, { [APPROVAL]: redirect(), [elsewhere]: 404 });
+    expect(await lost.state()).toBe("pending");
+    const near = await quoteByBob();
+    await alarmWith(near, {
+      [APPROVAL]: new Response(null, {
+        status: 302,
+        headers: { location: `${ALICE}/approvals/moved` },
+      }),
+      [`${ALICE}/approvals/moved`]: near.doc,
+    });
+    expect(await near.state()).toBe("accepted");
   });
 
   it("stops the check after some tries", async () => {

@@ -380,13 +380,16 @@ describe("live updates", () => {
     await evictDurableObject(site.stub);
     await site.sql(`UPDATE quote SET next_at = 1`);
     vi.stubGlobal("fetch", async () =>
-      Response.json({
-        id: approval,
-        type: "QuoteAuthorization",
-        attributedTo: BOB,
-        interactingObject: post.id,
-        interactionTarget: theirs.id,
-      }),
+      Response.json(
+        {
+          id: approval,
+          type: "QuoteAuthorization",
+          attributedTo: BOB,
+          interactingObject: post.id,
+          interactionTarget: theirs.id,
+        },
+        { headers: { "content-type": "application/activity+json" } },
+      ),
     );
     try {
       await runDurableObjectAlarm(site.stub);

@@ -1120,7 +1120,9 @@ A quote needs the permission of the author of the quoted post. The rules are tho
 
 The table `quote` (`client-quotes.ts`) has one row for each held post that quotes
 another one: the two posts, the author of each, the `state`, the `QuoteRequest`, the
-address of the permission, and the time of the next check. The states have Mastodon's
+address of the permission, and the time of the next check. A row belongs to a post and
+the actor that named it. So an account that asks for the post of someone else on its
+server does not stand in the way of the author. The states have Mastodon's
 names. Only this table decides whether a quote shows. The first start after the upgrade
 makes the rows of the posts that are stored already.
 
@@ -1145,7 +1147,8 @@ makes the rows of the posts that are stored already.
 - A quote with a `quote` field in a post of someone else is `pending` when the table has
   no row for it, or a row about another quote.
 - When the owner takes the permission back (`__client/quote_revoke`), the address
-  above answers `404`, and a `Delete` of the `QuoteAuthorization` goes to the public, to
+  above answers `404`, and so does each other permission for the same two posts. A
+  `Delete` of the `QuoteAuthorization` goes to the public, to
   the followers and to the author of the quote. Mastodon then hides the quoted post.
   The `Delete` is not in the outbox.
 - Servers without FEP-044f (Misskey, Pleroma) ask nobody. Their quotes have no `quote`
@@ -1170,8 +1173,10 @@ makes the rows of the posts that are stored already.
 
 **Someone quotes a post of someone else.** Anyone can write a `quoteAuthorization` into
 a post, so the state is `pending` until the alarm read that address. It MUST have the
-origin of the quoted post, and answer with a `QuoteAuthorization` for these two posts.
-`404` or `410` makes the quote `revoked`. After any other fault, the check comes again
+origin of the quoted post, also after a redirect, and answer with a
+`QuoteAuthorization` for these two posts. The content type MUST be
+`application/activity+json` or `application/ld+json`, so that a file that someone
+uploaded is no permission. `404` or `410` from that origin makes the quote `revoked`. After any other fault, the check comes again
 with the delay of a delivery. An author can always quote their own post.
 
 **An `Update` that changes only the permission or the policy** goes into the stored
