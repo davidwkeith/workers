@@ -124,6 +124,8 @@ export interface ClientViewer {
   readonly pinned: boolean;
   /** The thread of the post is muted. */
   readonly muted: boolean;
+  /** The titles of the options that the owner chose in the poll of the post. */
+  readonly pollVotes: readonly string[];
 }
 
 interface ClientHeldPost {
@@ -175,6 +177,7 @@ function toViewer(viewer: ClientViewer | undefined): {
           bookmarked: viewer.bookmarked,
           pinned: viewer.pinned,
           muted: viewer.muted,
+          pollVotes: viewer.pollVotes,
         },
       }
     : {};
@@ -865,6 +868,7 @@ export function buildMastodonBackend(options: {
     }
     const body = {
       ...postBody(input, mentions),
+      ...(input.poll ? { poll: input.poll } : {}),
       visibility,
       ...(parent ? { inReplyTo: parent.object } : {}),
       // As in Mastodon, the author gets a reply that does not name them too.
@@ -1304,6 +1308,26 @@ export function buildMastodonBackend(options: {
         );
       }
       return toBackendEntry((await response.json()) as ClientEntryRow);
+    },
+
+    async vote(
+      id: string,
+      choices: readonly number[],
+    ): Promise<BackendEntry | BackendRefusal | null> {
+      const url = entryUrl("vote", id);
+      if (!url) return null;
+      for (const choice of choices) {
+        url.searchParams.append("choice", String(choice));
+      }
+      const response = await stub().fetch(
+        new Request(url.toString(), {
+          method: "POST",
+          headers: publishHeaders(),
+        }),
+      );
+      return response.ok
+        ? toBackendEntry((await response.json()) as ClientEntryRow)
+        : refusalOf("vote", response);
     },
 
     async interactedWith(

@@ -112,6 +112,8 @@ export interface BackendViewer {
   readonly muted?: boolean;
   /** Only for the owner's own post. */
   readonly pinned?: boolean;
+  /** The titles of the options that the owner chose in the poll of the post. */
+  readonly pollVotes?: readonly string[];
 }
 
 /** Most posts that the owner can pin to the profile, as in Mastodon. */
@@ -363,6 +365,18 @@ export interface BackendEditInput {
   readonly sensitive?: boolean;
 }
 
+/** The poll of a new status. */
+export interface BackendPollInput {
+  /** At least two, each one different. */
+  readonly options: readonly string[];
+  /** In seconds from now. */
+  readonly expiresIn: number;
+  /** Whether one person can choose more than one option. */
+  readonly multiple: boolean;
+  /** Nobody sees the votes for each option before the end. */
+  readonly hideTotals: boolean;
+}
+
 /** What the owner typed in the app, for an app that edits the status. */
 export interface BackendStatusSource {
   readonly text: string;
@@ -376,6 +390,8 @@ export interface BackendPublishInput extends BackendEditInput {
   readonly visibility?: Visibility;
   /** The snowflake id of the status this one replies to. */
   readonly inReplyToId?: string;
+  /** Without {@link pictures}, and with a {@link status}. */
+  readonly poll?: BackendPollInput;
   /**
    * The app's `Idempotency-Key`: a repeat of it MUST NOT post again. For how
    * long is in {@link repeatSeconds}.
@@ -602,7 +618,8 @@ export interface MastodonBackend {
   /**
    * Change one of the owner's own statuses, here and on the servers that got
    * it, and return it with the same id. It MUST reach the same people as before;
-   * an open status can also go to accounts that it names now. `null` for an id
+   * an open status can also go to accounts that it names now. A poll stays as it
+   * is. `null` for an id
    * that is not the owner's status, and a refusal for one that did not come from
    * an app. Sends nothing when that changes nothing. Optional and
    * `allowWrites`-gated like {@link publishStatus}.
@@ -646,6 +663,18 @@ export interface MastodonBackend {
     active: boolean,
     options?: { readonly visibility?: Visibility },
   ): Promise<BackendEntry | null>;
+  /**
+   * Vote in the poll of a held status: `choices` are the positions of the
+   * options, from 0, each one once. Returns the status with the vote in it;
+   * `null` when it is not held or has no poll, and a refusal for a poll that
+   * ended, an option that is not there, the owner's own poll, and a second vote.
+   * Only the author can learn of the vote. Optional and `allowWrites`-gated like
+   * {@link publishStatus}.
+   */
+  vote?(
+    id: string,
+    choices: readonly number[],
+  ): Promise<BackendEntry | BackendRefusal | null>;
   /**
    * The held statuses that the owner did this with, the latest first. Optional:
    * without it `GET /api/v1/favourites` and `/bookmarks` answer `[]`.

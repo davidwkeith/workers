@@ -136,6 +136,35 @@ const timeline = [
   ),
   // A post that a group relayed.
   entry("106", { object: note("106") }, { relayedBy: GROUP }),
+  // A poll that the owner voted in, and one that hides its results.
+  entry(
+    "108",
+    {
+      object: note("108", {
+        type: "Question",
+        anyOf: [
+          { name: "Yes", replies: { totalItems: 3 } },
+          { name: "No", replies: { totalItems: 1 } },
+        ],
+        votersCount: 3,
+        endTime: "2026-12-25T15:00:00Z",
+      }),
+    },
+    {
+      viewer: {
+        favourited: false,
+        reblogged: false,
+        bookmarked: false,
+        pollVotes: ["Yes"],
+      },
+    },
+  ),
+  entry("109", {
+    object: note("109", {
+      type: "Question",
+      oneOf: [{ name: "Yes" }, { name: "No" }],
+    }),
+  }),
   // An author with no cached profile.
   entry("107", { object: note("107") }, { actorProfiles: {} }),
 ];
@@ -248,7 +277,10 @@ const backend = {
   publishStatus: async () => ownerPost,
   editStatus: async () => ownerPost,
   statusSource: async () => ({ text: "Hello", spoilerText: "A greeting" }),
-  statusHistory: async () => [ownerPost, timeline[0]],
+  statusHistory: async () => [
+    ownerPost,
+    timeline.find(({ id }) => id === "108"),
+  ],
   deleteStatus: async () => ownerPost,
   setInteraction: async (id, kind, active) => ({
     ...timeline.find((item) => item.id === id),
@@ -277,6 +309,7 @@ const backend = {
     ...ownerPost,
     viewer: { favourited: false, reblogged: false, bookmarked: false, muted },
   }),
+  vote: async (id) => timeline.find((item) => item.id === id) ?? null,
   setBlocking: async (actor, blocking) => ({
     ...relationship(actor),
     following: false,
@@ -568,6 +601,13 @@ export const SAMPLES = [
     path: `/api/v1/statuses/100/${action}`,
     init: { method: "POST" },
   })),
+  get("GET /api/v1/polls/{id}", "/api/v1/polls/108"),
+  get("GET /api/v1/polls/{id}", "/api/v1/polls/109"),
+  {
+    call: "POST /api/v1/polls/{id}/votes",
+    path: "/api/v1/polls/108/votes",
+    init: json({ choices: [0] }),
+  },
   get("GET /api/v1/statuses/{id}/context", "/api/v1/statuses/101/context"),
   get("GET /api/v1/statuses/{id}/source", "/api/v1/statuses/100/source"),
   get("GET /api/v1/statuses/{id}/history", "/api/v1/statuses/100/history"),

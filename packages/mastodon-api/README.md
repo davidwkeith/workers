@@ -83,15 +83,19 @@ it is a part.
 With `allowWrites: true` in the config, an app that the owner approved with the
 `write` scope can also:
 
-- post, and reply to a post: `POST /api/v1/statuses` (a request with a poll or a
-  quote is refused)
+- post, and reply to a post: `POST /api/v1/statuses` (a request with a quote is
+  refused)
+- post a poll, with 2 to 4 options and an end after 5 minutes to 1 month, and vote in
+  the polls of others: `POST /api/v1/polls/:id/votes`. Only the author of a poll gets
+  your vote. The results of your poll go to other servers 3 minutes after a vote, and
+  at its end
 - add up to 4 pictures with alternative text: `POST /api/v2/media`, when there is
   a `MEDIA` bucket. JPEG, PNG, GIF and WebP, at most 10 MB each. The camera's
   position and other data about the owner are taken out before a file is stored.
   Anyone who has the address of a picture can see it, also when the post is
   private, as in Mastodon
 - edit a post that came from an app: `PUT /api/v1/statuses/:id`. It cannot change
-  who sees the post
+  who sees the post, or its poll
 - delete a post that came from an app: `DELETE /api/v1/statuses/:id`. An app can
   neither edit nor delete a post that came from your site
 - like, boost and bookmark: `POST /api/v1/statuses/:id/favourite`, `/reblog` and

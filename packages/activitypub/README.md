@@ -49,6 +49,9 @@ This is the second `@dwk` package to ship a Durable Object.
   restricted: no follower fan-out and no public outbox listing. Best-effort,
   honor-system distribution — AS2 addressing is a delivery hint, not access
   control; enforce reads elsewhere if you need actual privacy.
+- **Polls** (`Question`): votes for the owner's polls are counted, other servers get
+  the results, and the owner can post a poll and vote from a Mastodon app through
+  [`@dwk/mastodon-api`](../mastodon-api/README.md).
 
 ## Usage
 

@@ -119,6 +119,11 @@ Also contributes a read-only `@dwk/mcp` tool (`createActivitypubMcpTools` →
   row with a post is deleted.
 - **Pinned posts.** `<actor>/collections/featured` is public. `#pinnedPosts` checks
   at each read that anyone can read the post; never serve the `Pin` rows without it.
+- **Polls.** The results are in the stored `Question` itself: change them only with
+  `ClientPolls.store`, never in a second place. A vote is a secret: `#receiveVote` and
+  `#receivePollResults` run before `#storeInbox`, `#maybeForward` and the `Group`
+  announce, so keep them first. Never write a vote or an `Update` with results to the
+  outbox. The alarm sends results with no `#config`, so use `#iris()` there.
 - **Muted threads.** `#storeInbox` dismisses what arrives in one, so nothing else
   has to know about the mute. Do not add a check to `notificationRows`.
 - **Remote interactions.** `createRemoteInteraction` (`remote-interaction.ts`) is

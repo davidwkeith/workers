@@ -26,6 +26,7 @@ const SCOPED: readonly (readonly [string, string])[] = [
   ["/api/v1/statuses/1/context", "read:statuses"],
   ["/api/v1/statuses/1/source", "read:statuses"],
   ["/api/v1/statuses/1/history", "read:statuses"],
+  ["/api/v1/polls/1", "read:statuses"],
   ["/api/v1/notifications", "read:notifications"],
   ["/api/v2/notifications", "read:notifications"],
   ["/api/v1/notifications/1", "read:notifications"],
@@ -49,7 +50,7 @@ const SCOPED: readonly (readonly [string, string])[] = [
   ["/api/v2/suggestions", "read:accounts"],
 ];
 
-/** Holds one post and one like, and finds nothing. */
+/** Holds one post with a poll and one like, and finds nothing. */
 const backend: MastodonBackend = {
   account: async () => ({
     counts: { followers: 0, following: 0, statuses: 0 },
@@ -69,7 +70,11 @@ const backend: MastodonBackend = {
     activity: {
       type: "Create",
       actor: "https://remote.example/users/alice",
-      object: { type: "Note", content: "<p>for followers</p>" },
+      object: {
+        type: "Question",
+        content: "<p>for followers</p>",
+        oneOf: [{ type: "Note", name: "a" }],
+      },
     },
     receivedAt: 0,
     objectType: "Note",

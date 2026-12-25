@@ -961,6 +961,47 @@ Known to nobody else.
   100 up, through the posts that are held. A reply to a post that is not held can
   thus still notify. An activity can name the owner's `Create` in place of the post.
 
+## Polls
+
+A poll is a [`Question`](https://docs.joinmastodon.org/spec/activitypub/#Question)
+([`@dwk/mastodon-api`](mastodon-api.md#polls) reads and shows it;
+[FEP-9967](https://codeberg.org/fediverse/fep/src/branch/main/fep/9967/fep-9967.md) describes the
+same practice). The numbers of votes are in the stored post (`client-polls.ts`), and
+nowhere else. So the timeline, a boost, the public address of the post and the outbox
+collection all have the same numbers.
+
+- **`poll_vote`** has a row for each vote: the poll, the voter and the name of the
+  option. For a poll of someone else, only the owner's votes are there.
+- **New results of someone else's poll** arrive as an `Update` of the `Question`, up
+  to one every few minutes. When the text and the options are the same, they go into
+  the stored versions of the post, and make no row of their own: each row would show as
+  a new post. Only the author of the held post can change them. An `Update` of a poll
+  that is not held is ignored. When the options changed, the owner's vote is
+  forgotten, as in Mastodon. The first start after the upgrade does the same once
+  with the `Update`s that an older version stored.
+- **A vote of the owner** (`__client/vote`) is one `Create` for each option, with a
+  `Note` that has a `name` and no `content`. It MUST go to the author alone, and MUST
+  NOT be in the outbox. The vote is checked together with its insert, so that two
+  presses vote once. The stored results include it at once.
+- **A vote for one of the owner's polls** is a `Create` of a `Note` with the `name` of
+  an option, the poll in `inReplyTo`, and no `content`. It MUST NOT be stored in the
+  inbox, forwarded or announced: it is no reply and no notification. It counts one time
+  for each voter, or in `anyOf` for each voter and option, before the end, and only
+  from someone who can read the post. Any other vote is ignored with a `202`.
+- **The readers get the results** from the alarm: 3 minutes after a vote, as in
+  Mastodon, and at the end, then with `closed`. `poll_update` has the time of the
+  next ones. The `Update` goes to everyone who got the post, and to each voter. It is
+  not in the outbox, because peers show its total as the number of posts. It has no
+  `updated` of its own, because Mastodon would show the post as edited. A newer one
+  replaces what still waits.
+- With `hideTotals`, each `totalItems` is `null` until the end, as in Mastodon, and
+  there are no results before it. `votersCount` is not hidden.
+- At the end, the votes are deleted: who voted for what is of no use any more. They
+  are also deleted with the post.
+- An edit or a delete of the post also goes to the voters.
+- `POST <actor>/publish` has no polls. A `Question` that the owner publishes with
+  `POST <actor>/outbox` counts votes in the same way.
+
 ## Public and hashtag timelines
 
 The public and hashtag timelines of the Mastodon client API, and the hashtags that

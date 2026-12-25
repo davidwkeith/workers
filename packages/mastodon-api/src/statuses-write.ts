@@ -43,6 +43,7 @@ import {
   uploadStore,
 } from "./media.js";
 import { MAX_ATTACHMENTS } from "./media-limits.js";
+import { hasPoll, pollInput } from "./poll.js";
 import { createMediaStore } from "./media-store.js";
 import { createMastodonStore } from "./store.js";
 
@@ -62,7 +63,7 @@ export const VISIBILITIES: readonly Visibility[] = [
 interface StatusForm extends Omit<BackendPublishInput, "pictures"> {
   /** The ids of uploaded pictures. */
   readonly mediaIds: readonly string[];
-  /** Something in the request that would be lost, so it is refused. */
+  /** Something in the request that is wrong or would be lost. */
   readonly error?: string;
 }
 
@@ -100,10 +101,24 @@ export async function readFields(
       const form = await request.formData();
       for (const [key, value] of form) {
         if (typeof value !== "string") continue;
-        // `media_ids[]` is a list. Of `poll[options][]` only its presence
-        // matters, because polls are refused.
+        // `media_ids[]` is a list.
         const [name = key] = key.split("[");
         const before = raw[name];
+        // `poll[expires_in]` and `poll[options][]` are fields of one object.
+        const [, part, isList] = /^\w+\[(\w+)\](\[\])?$/.exec(key) ?? [];
+        if (part) {
+          const fields = (
+            before && !Array.isArray(before) && typeof before === "object"
+              ? before
+              : {}
+          ) as Record<string, unknown>;
+          const values = fields[part];
+          fields[part] = isList
+            ? [...(Array.isArray(values) ? (values as unknown[]) : []), value]
+            : value;
+          raw[name] = fields;
+          continue;
+        }
         // `media_attributes[][id]` is a list of objects. As in Rails, a field
         // that the last object has already begins the next one.
         const [, field] = /^\w+\[\]\[(\w+)\]$/.exec(key) ?? [];
@@ -149,23 +164,27 @@ export function statusForm(
   const mediaIds = [
     ...new Set((Array.isArray(media) ? media : [media]).map(String)),
   ];
+  const poll = hasPoll(raw["poll"]) ? pollInput(raw["poll"]) : undefined;
   // Leaving one of these out without a word would publish something else than
   // the owner wrote, and an unknown visibility could show it to more people.
   const error =
     mediaIds.length > MAX_ATTACHMENTS
       ? `Cannot attach more than ${MAX_ATTACHMENTS} files`
-      : raw["poll"]
-        ? "Polls are not supported"
-        : string("quoted_status_id")
-          ? "Quote posts are not supported"
-          : string("scheduled_at")
-            ? "Scheduled posts are not supported"
-            : raw["visibility"] && !visibility
-              ? "Visibility is not included in the list"
-              : undefined;
+      : typeof poll === "string"
+        ? poll
+        : poll && mediaIds.length > 0
+          ? "A post cannot have both a poll and media attachments"
+          : string("quoted_status_id")
+            ? "Quote posts are not supported"
+            : string("scheduled_at")
+              ? "Scheduled posts are not supported"
+              : raw["visibility"] && !visibility
+                ? "Visibility is not included in the list"
+                : undefined;
   return {
     ...(error ? { error } : {}),
     ...(visibility ? { visibility } : {}),
+    ...(typeof poll === "object" ? { poll } : {}),
     ...(inReplyToId ? { inReplyToId } : {}),
     ...(idempotencyKey ? { idempotencyKey } : {}),
     mediaIds,
