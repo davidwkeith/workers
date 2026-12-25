@@ -861,11 +861,11 @@ accounts are wanted. Ice Cubes searches `type=statuses` by itself for each link
 to a post that it shows, and the author of a post must not make this site send
 requests in that way.
 
-## Mastodon-compatible client API (design)
+## Mastodon-compatible client API
 
-A read-only Mastodon client API — so the owner can log in with an
-off-the-shelf fediverse app (Pixelfed, Tusky) and browse their own
-notifications and timeline — is designed in
+A Mastodon client API — so the owner can log in with an
+off-the-shelf fediverse app (Ice Cubes, Tusky) and use their own
+account — is designed in
 [mastodon-client-api.md](../mastodon-client-api.md) (#327). It lives in a
 separate package (`@dwk/mastodon-api`); this package's additive part is a
 `createActivitypubMastodonApi` adapter export plus internal-header-gated

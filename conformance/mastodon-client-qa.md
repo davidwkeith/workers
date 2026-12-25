@@ -15,9 +15,9 @@ Motivation section). Run this doc, record results here, then update
 - **Out of scope:** Follow notifications — `GET /api/v1/notifications` only
   returns `favourite`/`reblog`/`mention`, because incoming Follows are not
   persisted in the inbox. This remains a documented fidelity gap, not a bug
-  to file. Also out of scope: posting or any write action
-  (non-goal, no write endpoint exists), streaming (non-goal, no
-  `urls.streaming_api` is advertised).
+  to file. Also out of scope for this run: posting or any write action, and live
+  updates. Both are goals of the package now
+  ([Full support](../spec/mastodon-client-api.md#full-support)).
 - **Descoped 2026-07-23: the official Pixelfed app.** Its login preflight
   (`loginPreflightCheck` in
   [pixelfed-rn `src/requests.ts`](https://github.com/pixelfed/pixelfed-rn/blob/main/src/requests.ts))
