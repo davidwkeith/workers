@@ -67,6 +67,35 @@ function call(path: string, init: CallInit = {}): Promise<Response> {
   );
 }
 
+describe("orphans that GC_DB does not take", () => {
+  it("answers success for a write that is committed", async () => {
+    const db = (testEnv as unknown as { GC_DB: D1Database }).GC_DB;
+    const put = (body: string) =>
+      call("/documents/a.txt", {
+        method: "PUT",
+        scope: "documents:rw",
+        body,
+        headers: { "content-type": "text/plain" },
+      });
+    expect((await put("one")).status).toBe(201);
+
+    // A view takes no writes, so each forward to it fails.
+    await db.prepare("DROP TABLE orphan_blobs").run();
+    await db.prepare("CREATE VIEW orphan_blobs AS SELECT 1 AS id").run();
+    try {
+      expect((await put("two")).status).toBe(200);
+      const del = await call("/documents/a.txt", {
+        method: "DELETE",
+        scope: "documents:rw",
+      });
+      expect(del.status).toBe(200);
+    } finally {
+      await db.prepare("DROP VIEW orphan_blobs").run();
+      await ensureGcSchema(db);
+    }
+  });
+});
+
 describe("documents", () => {
   it("PUTs, GETs, overwrites, and DELETEs a document with ETags", async () => {
     const created = await call("/documents/note.txt", {

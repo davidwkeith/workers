@@ -5,6 +5,7 @@ import type { ClientRecord } from "@dwk/oauth";
 
 import type { MastodonApiEnv } from "./config.js";
 import { createMastodonStore } from "./store.js";
+import { resetDb } from "./test-harness.js";
 
 const testEnv = env as unknown as MastodonApiEnv;
 
@@ -23,16 +24,7 @@ function appRecord(id = "client-1"): ClientRecord {
 }
 
 describe("createMastodonStore", () => {
-  beforeEach(async () => {
-    for (const table of [
-      "mastodon_apps",
-      "mastodon_codes",
-      "mastodon_tokens",
-      "mastodon_markers",
-    ]) {
-      await testEnv.AUTH_DB.exec(`DROP TABLE IF EXISTS ${table}`);
-    }
-  });
+  beforeEach(resetDb);
 
   it("fails loudly without AUTH_DB", () => {
     expect(() => createMastodonStore({} as MastodonApiEnv)).toThrow(/AUTH_DB/);

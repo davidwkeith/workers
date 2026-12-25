@@ -182,9 +182,9 @@ non-acked message (default exponential backoff, or the delay from an
 explicit `retry({ delaySeconds })`), which is the contract-conforming
 behavior and is stricter than `@dwk/cf-shims`' `QueueBroker` (which
 auto-acks a quiet return). A per-consumer `maxAttempts` (default 5) drops a
-message instead of requeuing it past that cap, as a dead-letter backstop —
-the production consumers (`webmention`, `microsub`, `websub`) self-limit via
-`message.attempts` already and don't depend on one existing.
+message instead of requeuing it past that cap. The production consumers
+(`webmention`, `microsub`, `websub`) do not stop by themselves, so set at least
+11 (10 retries) for `webmention` and `websub`: their retry delays then cover about 4 hours.
 
 ## `createS3Bucket(options)` — host-contract §3.4
 

@@ -115,15 +115,19 @@ export async function handleAuthorize(
   // Approved: mint a single-use code bound to the request.
   const code = randomToken();
   const grantedScope = decision.scope ?? scope;
-  await codes.save(code, {
-    clientId,
-    redirectUri: redirectUri.toString(),
-    scope: grantedScope,
-    webid: decision.webid,
-    codeChallenge,
-    nonce: nonce ?? null,
-    expiresAt:
-      Math.floor(config.now() / 1000) + config.authorizationCodeLifetimeSeconds,
-  });
+  const now = Math.floor(config.now() / 1000);
+  await codes.save(
+    code,
+    {
+      clientId,
+      redirectUri: redirectUri.toString(),
+      scope: grantedScope,
+      webid: decision.webid,
+      codeChallenge,
+      nonce: nonce ?? null,
+      expiresAt: now + config.authorizationCodeLifetimeSeconds,
+    },
+    now,
+  );
   return redirect(redirectUri, { code, ...(state ? { state } : {}) });
 }

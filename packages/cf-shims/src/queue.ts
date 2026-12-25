@@ -196,7 +196,12 @@ class SqliteJobStore implements JobStore {
 export interface ConsumerOptions {
   /** Maximum messages delivered in one batch (default 10). */
   readonly maxBatchSize?: number;
-  /** Attempts before a message is dead-lettered (default 5). */
+  /**
+   * Attempts before a message is dead-lettered (default 5). The first delivery
+   * counts too, unlike in the `max_retries` of Cloudflare. The consumers of
+   * `webmention` and `websub` need at least 11, which is 10 retries: their delays
+   * then cover about 4 hours.
+   */
   readonly maxRetries?: number;
   /** Base backoff in ms; doubles per attempt (default 1000). */
   readonly baseRetryDelayMs?: number;

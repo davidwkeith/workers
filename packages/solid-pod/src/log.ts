@@ -37,6 +37,11 @@ export const SolidPodLogEvent = {
   AnonymousWriteRefused: "solid.write.anonymous_refused",
   /** A write's DPoP `jti` was replayed and the write was refused. Field: `method`. */
   ReplayRejected: "solid.dpop.replay_rejected",
+  /**
+   * `GC_DB` did not take the files to clean up; they are sent again later. The
+   * Durable Object writes it to the console itself. Field: `error`.
+   */
+  OrphansNotForwarded: "solid.gc.forward_failed",
 } as const;
 
 /** Union of the event-name string literals in {@link SolidPodLogEvent}. */

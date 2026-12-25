@@ -78,8 +78,10 @@
       { "binding": "MICROSUB_QUEUE", "queue": "conformance-microsub" },
     ],
     "consumers": [
-      { "queue": "conformance-webmention" },
-      { "queue": "conformance-websub" },
+      // The packages wait up to one hour before a retry. The default of 3 retries
+      // would end them after 3.5 minutes; 10 are about 4 hours.
+      { "queue": "conformance-webmention", "max_retries": 10 },
+      { "queue": "conformance-websub", "max_retries": 10 },
       { "queue": "conformance-microsub" },
     ],
   },

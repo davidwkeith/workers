@@ -38,8 +38,9 @@ cannot provide:
   body with **HMAC-SHA256** and send it in the `X-Hub-Signature` header
   (`sha256=<hex>`). Fan-out is **two-stage**: a `distribute` job fetches the
   topic snapshot once and enqueues one `deliver` job per active subscriber, so
-  each subscriber retries on its own queue checkpoint (a callback down for a
-  while no longer misses the update, a large subscriber set no longer exceeds a
+  each subscriber retries on its own queue checkpoint (a callback that is down
+  for a short time gets the update later, for as long as the `max_retries` of the
+  queue permit, a large subscriber set no longer exceeds a
   single invocation's subrequest ceiling, and a single failure no longer
   re-delivers to everyone). The snapshot rides inline in each `deliver` message
   when small (base64-encoded, since Queues JSON-serialize the message and would

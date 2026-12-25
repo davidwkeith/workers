@@ -145,10 +145,9 @@ export type QueueConsumerHandler<T = unknown> = (
 export interface ConsumerOptions {
   /** Maximum messages delivered in one poll pass (default 10). */
   readonly maxBatchSize?: number;
-  /** Delivery attempts before a message is dropped as a dead-letter
-   *  backstop — host-contract §3.6 "SHOULD apply a bounded redelivery cap"
-   *  (default 5). The consumers this package backs self-limit via
-   *  `message.attempts` already and never rely on a DLQ existing. */
+  /** Delivery attempts before a message is dropped — the bounded redelivery
+   *  cap of host-contract §3.6 (default 5). The consumers do not stop by
+   *  themselves; `webmention` and `websub` need at least 11 (10 retries). */
   readonly maxAttempts?: number;
   /** Base backoff in ms for a redelivery with no explicit `delaySeconds`;
    *  doubles per attempt (default 1000). */

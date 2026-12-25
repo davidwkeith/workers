@@ -404,8 +404,12 @@ const firstContact = (actor: string): string => `(SELECT MIN(at) FROM (
 const INBOX_TYPE = "COALESCE(type, json_extract(json, '$.type'))";
 /** A type in the list of notifications. A request to follow is a `follow` there. */
 type ListedNotification = Exclude<PushNotification["type"], "follow_request">;
-/** SQL for the inbox rows that any client read can show. */
-const READABLE_ROW = "verify_state IS NOT 'failed' AND removed_at IS NULL";
+/**
+ * SQL for the inbox rows that any client read can show. The `+` keeps SQLite from
+ * the index on `removed_at`: almost each row has no value there, so that index
+ * reads and sorts the full inbox where another one gives a page in order.
+ */
+const READABLE_ROW = "verify_state IS NOT 'failed' AND +removed_at IS NULL";
 /** The `kv` key of the owner's notification policy, as JSON. */
 const NOTIFICATION_POLICY = "notificationPolicy";
 /** The `kv` key of the last inbox `seq` that `notifications/clear` dismissed. */
@@ -509,7 +513,7 @@ const MAX_THREAD_DEPTH = 100;
  * SQL for the {@link READABLE_ROW}s that are not in doubt: a row that a group
  * relayed is, until its origin confirmed it.
  */
-const CONFIRMED_ROW = `removed_at IS NULL
+const CONFIRMED_ROW = `+removed_at IS NULL
   AND (verify_state IS NULL OR verify_state = 'verified')`;
 /** The object types that are posts. */
 const POST_SHAPES: readonly (string | undefined)[] = [
@@ -3169,7 +3173,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     for (const row of this.#sql
       .exec<{
         inbox: string | null;
-      }>(`SELECT inbox FROM followers WHERE inbox IS NOT NULL`)
+      }>(`SELECT DISTINCT inbox FROM followers WHERE inbox IS NOT NULL`)
       .toArray()) {
       if (row.inbox) {
         this.#enqueueDelivery(row.inbox, body);
@@ -3220,7 +3224,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     for (const row of this.#sql
       .exec<{
         inbox: string | null;
-      }>(`SELECT inbox FROM followers WHERE inbox IS NOT NULL`)
+      }>(`SELECT DISTINCT inbox FROM followers WHERE inbox IS NOT NULL`)
       .toArray()) {
       if (row.inbox) {
         this.#enqueueDelivery(row.inbox, body);
@@ -4389,7 +4393,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     for (const row of this.#sql
       .exec<{
         inbox: string | null;
-      }>(`SELECT inbox FROM followers WHERE inbox IS NOT NULL`)
+      }>(`SELECT DISTINCT inbox FROM followers WHERE inbox IS NOT NULL`)
       .toArray()) {
       if (row.inbox) this.#enqueueDelivery(row.inbox, deliveredBody);
     }
@@ -12025,10 +12029,14 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     return row.length > 0 ? (row[0] as { v: string }).v : null;
   }
 
+  /**
+   * Set a value. A value that did not change is not written: the config of each
+   * request comes here, and a written row costs more than a read one.
+   */
   #kvPut(key: string, value: string): void {
     this.#sql.exec(
       `INSERT INTO kv (k, v) VALUES (?, ?)
-         ON CONFLICT(k) DO UPDATE SET v = excluded.v`,
+         ON CONFLICT(k) DO UPDATE SET v = excluded.v WHERE kv.v IS NOT excluded.v`,
       key,
       value,
     );

@@ -29,20 +29,15 @@ export function api(
   return (request) => handler(request, bindings, testCtx);
 }
 
-/** Drop every package table so each test starts from a fresh schema. */
+/** Empty every package table so each test starts without data. */
 export async function resetDb(): Promise<void> {
-  for (const table of [
-    "mastodon_apps",
-    "mastodon_codes",
-    "mastodon_tokens",
-    "mastodon_markers",
-    "mastodon_media",
-    "mastodon_push_subscriptions",
-    "mastodon_filters",
-    "mastodon_filter_keywords",
-    "mastodon_filter_statuses",
-  ]) {
-    await testEnv.AUTH_DB.exec(`DROP TABLE IF EXISTS ${table}`);
+  // The tables stay: the stores make them one time for each isolate.
+  const { results } = await testEnv.AUTH_DB.prepare(
+    `SELECT name FROM sqlite_master WHERE type = 'table'
+       AND (name LIKE 'mastodon_%' OR name = 'sqlite_sequence')`,
+  ).all<{ name: string }>();
+  for (const { name } of results) {
+    await testEnv.AUTH_DB.exec(`DELETE FROM ${name}`);
   }
 }
 

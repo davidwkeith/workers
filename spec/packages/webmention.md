@@ -29,8 +29,10 @@ Receives and sends Webmentions for the user's domain.
 - **Limits of the inbox:** strangers fill it, so each value has a size: 2048
   characters for `source`, `target` and each link, 200 for the name of an author.
   The D1 inbox takes 1000 mentions in 24 hours (`dailyLimit`); over that, the queue
-  tries a new one again each 9 hours. The three tries of a queue with the default
-  `max_retries` are longer than the 24 hours. A mention that is refused each time
+  tries a new one again each 9 hours. With the default `max_retries` of 3 that is 27
+  hours, and with the recommended 10 it is 90 hours: longer than the 24 hours, and
+  shorter than the 4 days that a queue on the paid plan keeps a message by default.
+  The free plan keeps it for only 24 hours. A mention that is refused each time
   is lost, or goes to the dead letter queue when the deployment has one. `list()` gives the newest 1000 (`listLimit`).
 
 ### Indie RSVP

@@ -43,6 +43,11 @@ const MEDIA = createR2Bucket("./data/r2/MEDIA");
 const SESSION_CACHE = createKVNamespace({ location: "./data/kv/SESSION_CACHE.sqlite" });
 ```
 
+`QueueBroker` gives up on a message after `maxRetries` attempts (default 5). The
+first delivery counts too, unlike in the `max_retries` of Cloudflare. Set it to at
+least 11 (10 retries) for the queues of `webmention` and `websub`: their retry delays
+then cover about 4 hours, and with the default only 7.5 minutes.
+
 Durable Objects: redirect the `cloudflare:workers` bare specifier before
 importing a package that extends it, then build a namespace per DO class:
 

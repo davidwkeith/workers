@@ -7,6 +7,7 @@
 
 import type { StoredQuad } from "@dwk/rdf";
 
+import { STORED_AT } from "./gc.js";
 import {
   SCHEMA,
   quadToRow,
@@ -383,7 +384,7 @@ export function createStore(
    *   2. read the staged object back through a `DigestStream` (a WritableStream
    *      that retains no data) to compute its content hash;
    *   3. promote the staged object to its content-addressed key — skipped when
-   *      an identical body already exists, so writes still dedupe.
+   *      a live resource already has an identical body, so writes still dedupe.
    *
    * R2 has no server-side copy, so the promotion re-streams through the Worker;
    * that is still bounded and never fully buffered. The content-addressed
@@ -428,16 +429,19 @@ export function createStore(
       const digest = new crypto.DigestStream("SHA-256");
       await staged.body.pipeTo(digest);
       const hash = toHex(await digest.digest);
-      // 3. Promote to the content-addressed key, deduping on an existing body.
+      // 3. Promote to the content-addressed key. Reuse an existing object only
+      //    while a resource still points at it. An object that no resource
+      //    points at is waiting for the garbage collector, which deletes it by
+      //    its upload date, so it gets a new upload (and a new date) here.
       const blobKey = `${blobPrefix}/sha256-${hash}`;
-      if ((await env.BLOBS.head(blobKey)) === null) {
+      if (!isReferenced(blobKey) || (await env.BLOBS.head(blobKey)) === null) {
         const toCopy = await env.BLOBS.get(stagingKey);
         if (!toCopy) {
           throw new Error(
             "@dwk/store: staged blob disappeared before promotion",
           );
         }
-        await env.BLOBS.put(blobKey, toCopy.body);
+        await env.BLOBS.put(blobKey, toCopy.body, storedNow(blobKey));
       }
       return { hash, size };
     } finally {
@@ -460,18 +464,43 @@ export function createStore(
     // Already-resident bytes (small RDF offload): hash and write directly.
     const bytes = toBytes(body);
     const hash = await sha256Hex(bytes);
-    await env.BLOBS.put(`${blobPrefix}/sha256-${hash}`, bytes);
+    const blobKey = `${blobPrefix}/sha256-${hash}`;
+    await env.BLOBS.put(blobKey, bytes, storedNow(blobKey));
     return { hash, size: bytes.byteLength };
+  }
+
+  /**
+   * The time of an upload, by the clock that also dates the orphans of this
+   * object, and always later than an orphan of the same key. `collectGarbage`
+   * compares the two to see that the object is in use again.
+   */
+  function storedNow(blobKey: string): R2PutOptions {
+    const { orphanedAt } = sql
+      .exec<{
+        orphanedAt: number | null;
+      }>(
+        "SELECT MAX(enqueued_at) AS orphanedAt FROM orphan_outbox WHERE blob_key = ?",
+        blobKey,
+      )
+      .one();
+    const at = Math.max(Date.now(), (orphanedAt ?? 0) + 1);
+    return { customMetadata: { [STORED_AT]: String(at) } };
+  }
+
+  /** Whether a resource points at this blob key. */
+  function isReferenced(blobKey: string): boolean {
+    return (
+      sql
+        .exec<{
+          n: number;
+        }>("SELECT COUNT(*) AS n FROM resources WHERE blob_key = ?", blobKey)
+        .one().n > 0
+    );
   }
 
   /** Outbox a blob key iff no surviving resource still points at it. */
   function outboxIfUnreferenced(blobKey: string) {
-    const { n } = sql
-      .exec<{
-        n: number;
-      }>("SELECT COUNT(*) AS n FROM resources WHERE blob_key = ?", blobKey)
-      .one();
-    if (n === 0) {
+    if (!isReferenced(blobKey)) {
       sql.exec(
         "INSERT INTO orphan_outbox (blob_key, enqueued_at) VALUES (?, ?)",
         blobKey,
@@ -706,18 +735,13 @@ export function createStore(
           );
           // Resurrection guard: this content-addressed key is referenced again.
           // Cancel its orphan record so GC cannot reclaim a now-live object.
-          // A not-yet-forwarded outbox row can simply be dropped; a row already
-          // forwarded to the shared GC store also needs an "un-orphan" tombstone
-          // so the forwarder deletes the forwarded GC row before the cron GC runs.
-          const orphanRows = sql
-            .exec<{
-              forwarded_at: number | null;
-            }>(
-              "SELECT forwarded_at FROM orphan_outbox WHERE blob_key = ?",
-              blobKey,
-            )
+          // Leave an "un-orphan" tombstone too, so that the forwarder deletes the
+          // row in the shared GC store. That row can be there also when this
+          // object does not know it: the answer of D1 can be lost.
+          const orphaned = sql
+            .exec("SELECT 1 FROM orphan_outbox WHERE blob_key = ?", blobKey)
             .toArray();
-          if (orphanRows.some((r) => r.forwarded_at !== null)) {
+          if (orphaned.length > 0) {
             sql.exec(
               "INSERT OR IGNORE INTO orphan_cancels (blob_key) VALUES (?)",
               blobKey,
