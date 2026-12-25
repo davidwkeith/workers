@@ -79,8 +79,12 @@ else under `/api/` answers `404` with Mastodon's error shape
   (RFC 8252) and `urn:ietf:wg:oauth:2.0:oob` are accepted; no `https:`-only
   policy. Client secrets are stored SHA-256-hashed (the `ClientRecord.
   clientSecret` field holds the hash); the plaintext appears exactly once, in
-  the registration response. Never-authorized registrations are swept after
-  30 days, opportunistically on the registration write path.
+  the registration response. Registrations that the owner did not authorize are
+  swept after 30 days, opportunistically on the registration write path, and only
+  the newest 200 are kept. A token that an app got with `client_credentials` does
+  not count as authorized, and an app keeps its 5 newest ones. The routes that
+  need no token (`/api/v1/apps`, `/oauth/token`, `/oauth/revoke`) accept a body of
+  8 KB (`413`).
 - **Authorize** (`GET /oauth/authorize`): exact-match redirect URI against
   the registration; client/redirect failures are `400`s, never redirects
   (RFC 6749 §4.1.2.1). Owner authentication + consent is the config-injected

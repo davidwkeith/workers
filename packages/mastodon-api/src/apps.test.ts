@@ -60,6 +60,19 @@ describe("POST /api/v1/apps", () => {
     expect(body.error).toMatch(/client_name/);
   });
 
+  it("refuses a body that is too large on each route without a token", async () => {
+    for (const path of ["/api/v1/apps", "/oauth/token", "/oauth/revoke"]) {
+      const res = await api()(
+        new Request(`https://owner.example${path}`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ client_name: "x".repeat(8 * 1024) }),
+        }),
+      );
+      expect([path, res.status]).toEqual([path, 413]);
+    }
+  });
+
   it("rejects missing redirect_uris", async () => {
     const res = await api()(
       new Request("https://owner.example/api/v1/apps", {

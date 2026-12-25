@@ -72,6 +72,38 @@ describe("createMastodonStore", () => {
     expect(await store.getClient("fresh")).not.toBeNull();
   });
 
+  it("keeps few apps and tokens that the owner did not authorize", async () => {
+    const store = createMastodonStore(testEnv);
+    const now = Math.floor(Date.now() / 1000);
+    const save = (id: string, createdAt: number) =>
+      store.saveClient({ ...appRecord(id), clientIdIssuedAt: createdAt });
+    const token = (tokenHash: string, clientId: string, isOwner = false) =>
+      store.saveToken({
+        tokenHash,
+        clientId,
+        scope: "read",
+        accountId: isOwner ? "1" : null,
+        createdAt: now,
+        revoked: false,
+      });
+    await save("mine", now - 5000);
+    await token("owner", "mine", true);
+    // An app gets a token of its own without the owner.
+    await save("old", 1_000);
+    await token("old-token", "old");
+    for (let i = 0; i < 7; i++) await token(`many-${i}`, "mine");
+    for (let i = 0; i < 201; i++) await save(`app-${i}`, now - 300 + i);
+
+    expect(await store.getClient("old")).toBeNull();
+    expect(await store.getToken("old-token")).toBeNull();
+    expect(await store.getClient("app-0")).toBeNull();
+    expect(await store.getClient("app-1")).not.toBeNull();
+    expect(await store.getClient("mine")).not.toBeNull();
+    expect(await store.getToken("owner")).not.toBeNull();
+    expect(await store.getToken("many-1")).toBeNull();
+    expect(await store.getToken("many-2")).not.toBeNull();
+  });
+
   it("redeems a code exactly once and never after expiry", async () => {
     const store = createMastodonStore(testEnv);
     const record = {
