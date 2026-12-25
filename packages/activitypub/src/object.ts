@@ -10079,7 +10079,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
   #stream(event: StreamEvent): void {
     const stored = this.#kvGet("streams");
     if (!stored) return;
-    const { actor, ...config } = JSON.parse(stored) as StreamSettings;
+    const { actor, settings, ...config } = JSON.parse(stored) as StreamSettings;
     this.#streams.emit(
       event,
       {
@@ -10092,6 +10092,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
             following: this.#count("following"),
             statuses: this.#countPosts(),
           },
+          ...(settings ? { settings } : {}),
           // `actor` is there only with `editableProfile`. The config is not, when
           // the alarm publishes a scheduled post.
           ...(actor

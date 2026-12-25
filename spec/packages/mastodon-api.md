@@ -109,7 +109,7 @@ routes are in the next section.
 
 | Route (`GET` when no method is given) | Scope |
 | --- | --- |
-| `accounts/verify_credentials` | `read:accounts` or `profile` |
+| `accounts/verify_credentials`, `profile` | `read:accounts` or `profile` |
 | `accounts/:id`, `accounts/:id/followers`, `accounts/:id/following`, `accounts/search`, `accounts/lookup`, `preferences`, `suggestions` (v1 and v2) | `read:accounts` |
 | `timelines/home`, `timelines/public`, `timelines/tag/:hashtag`, `timelines/direct`, `timelines/link`, `statuses` (several by id), `statuses/:id`, `statuses/:id/context`, `statuses/:id/source`, `statuses/:id/history`, `statuses/:id/favourited_by`, `statuses/:id/reblogged_by`, `polls/:id`, `accounts/:id/statuses`, `scheduled_statuses`, `scheduled_statuses/:id`, `conversations`, `markers` | `read:statuses` |
 | `POST markers` | `write:statuses` |
@@ -349,6 +349,21 @@ That extension is therefore **opt-in and owner-scoped**, not on by default:
     and would take a `200` as done.
   - Limits: name 100, note 2000, field label and value 255 characters each, 10
     fields. A field needs both parts, and a URL with credentials is refused.
+- **`PATCH /api/v1/profile`, `DELETE /api/v1/profile/avatar` and `DELETE
+  /api/v1/profile/header`**
+  ([Mastodon's documentation](https://docs.joinmastodon.org/methods/profile/))
+  change the same stored profile, with the same opt-in, token and scope as
+  `update_credentials`. A change through one call MUST show in the others.
+  - `PATCH` reads the same parameters with the same rules, and answers with a
+    [`Profile`](#entity-fields-emitted-phase-1). It ignores `avatar_description`,
+    `header_description`, `attribution_domains`, `show_media` and the other
+    settings that an app cannot change here.
+  - `DELETE` takes the owner's picture away (`null` in `BackendProfileUpdate`),
+    and **the configured picture shows again**, or none. An app cannot take the
+    configured one away, because it belongs to the configuration. Without an
+    uploaded picture nothing changes, and the answer is also `200`, as in
+    Mastodon. It answers with a `CredentialAccount`. The file stays for one more
+    day, as a replaced one does.
 
 ## Filters
 
@@ -646,16 +661,26 @@ because other servers show it.
   `scopes`; plus `client_id`/`client_secret` only in the registration
   response, and `vapid_key` only with `webPush`.
 - **`CredentialAccount`**: `id` (constant `"1"` — single owner), `username`,
-  `acct` (local), `display_name`, `locked:false`, `bot:false`,
-  `discoverable:true`, `group:false`, `created_at`, `note`, `url`, `uri` (the
-  actor IRI),
+  `acct` (local), `display_name`, `locked`, `bot:false`, `discoverable`,
+  `group:false`, `created_at`, `note`, `url`, `uri` (the actor IRI),
   `avatar`/`avatar_static`/`header`/`header_static` (transparent-pixel data
   URI fallback), `followers_count`/`following_count`/`statuses_count`
   (backend counts or zeros), `last_status_at:null`, `emojis:[]`,
   `fields` (`[]` without a backend profile), `source{privacy,sensitive,language,
   note,fields,follow_requests_count}`. A backend `profile` wins over the
   configured `account` for the name, bio and fields, wherever the owner's
-  account is shown.
+  account is shown. `locked` and `discoverable` come from
+  `BackendAccount.settings`, which MUST say what the account publishes; without
+  it they are `false` and `true`.
+- **`Profile`** (`/api/v1/profile`): what an edit screen starts from, with the same
+  values as `CredentialAccount`. `note` and `fields` are the text of `source`, and
+  not HTML. `avatar`, `avatar_static`, `header` and `header_static` are `null` when
+  there is no picture, also no configured one. `locked`, `discoverable`,
+  `show_media`, `show_media_replies` and `show_featured` come from
+  `BackendAccount.settings`; the last three are `true` without it. Fixed:
+  `bot:false`, `hide_collections:false` (the lists of followers and followed
+  accounts are public), `indexable:false`, `attribution_domains:[]`,
+  `featured_tags:[]`, and an empty `avatar_description` and `header_description`.
 - **`Instance` v1**: `uri`, `title`, `short_description`, `description`,
   `email`, `version` (`"4.2.0 (compatible; dwk-workers/<v>)"`), `urls`
   (`{streaming_api}` with [live updates](#live-updates), else `{}`), `stats`, `thumbnail`, `languages`,
@@ -724,6 +749,7 @@ entry endpoints) rather than erroring.
 | `GET /api/v1/statuses/:id/favourited_by`, `/reblogged_by` | account token | `MastodonBackend.interactedBy()`; `404` for a status that is not held (see [Likes, boosts, pins and muted threads](#likes-boosts-pins-and-muted-threads)) |
 | `GET /api/v1/polls/:id` | account token | the poll of `MastodonBackend.entry(id)`; `404` for a status that is not held or has no poll (see [Polls](#polls)) |
 | `GET /api/v1/statuses/:id/context` | account token | `MastodonBackend.context(id)`: the held posts above (at most 40) and below (at most 60) in the thread; what is not held is left out |
+| `GET /api/v1/profile` | account token | `MastodonBackend.account()`, as a `Profile`; also where the owner cannot edit the profile |
 | `GET /api/v1/accounts/:id` | bearer | owner (config) or reversibly-decoded remote id + `MastodonBackend.actorProfile()` (cached profile and counts) |
 | `GET /api/v1/accounts/:id/statuses` | account token | owner id → `MastodonBackend.ownStatuses()` (own outbox posts); remote ids → `MastodonBackend.accountStatuses()` (only the posts already held; nothing is fetched); undecodable ids → `404` |
 | `GET /api/v1/favourites`, `GET /api/v1/bookmarks` | account token | `MastodonBackend.interactedWith()`: the held posts that the owner liked or bookmarked, the latest first. The `Link` cursors belong to the list, not to the statuses; without a backend member it answers `[]` |

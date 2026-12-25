@@ -315,7 +315,12 @@ a release. In Ice Cubes: open your own profile, then **Edit profile**.
 - [ ] After 5 minutes, a Mastodon server that follows the account shows the
       change.
 - [ ] Choose a new avatar and header: the profile shows them.
-- [ ] Privacy, sensitive, private, bot and discoverable do not change. **Expected, not a bug**: this server does not have these settings.
+- [ ] In an app that can remove a picture (the source of
+      [Flare](https://github.com/flaresocialapp/Flare) has it), remove the avatar and
+      then the header. The configured picture shows again, or none. After 5 minutes
+      the other server shows the same.
+- [ ] Privacy, sensitive, private, bot and discoverable do not change. **Expected, not a bug**: an app cannot change these settings here. Private and
+      discoverable show what the configuration says.
 
 ### Pictures
 

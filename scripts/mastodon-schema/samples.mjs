@@ -317,6 +317,7 @@ const backend = {
         fields: [{ name: "Site", value: "https://a.example" }],
       },
     },
+    settings: { locked: false, discoverable: true, showMedia: true },
   }),
   updateProfile: async () => {},
   timeline: page(timeline),
@@ -657,6 +658,17 @@ export const SAMPLES = [
     path: "/api/v1/accounts/update_credentials",
     init: { ...json({ display_name: "Owner" }), method: "PATCH" },
   },
+  get("GET /api/v1/profile"),
+  {
+    call: "PATCH /api/v1/profile",
+    path: "/api/v1/profile",
+    init: { ...json({ display_name: "Owner" }), method: "PATCH" },
+  },
+  ...["avatar", "header"].map((name) => ({
+    call: `DELETE /api/v1/profile/${name}`,
+    path: `/api/v1/profile/${name}`,
+    init: { method: "DELETE" },
+  })),
   get(
     "GET /api/v1/accounts/relationships",
     `/api/v1/accounts/relationships?id[]=${REMOTE_ACCOUNT_ID}`,

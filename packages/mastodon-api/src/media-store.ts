@@ -71,6 +71,8 @@ export interface MediaStore {
     readonly pictures: readonly StoredPicture[];
     readonly isRepeat: boolean;
   } | null>;
+  /** The ids of the pictures that a claim has. */
+  claimed(claim: string): Promise<readonly string[]>;
   /** Give pictures back, as if they were uploaded at `now`. */
   release(ids: readonly string[], now: number): Promise<void>;
   /** Give back the pictures of a claim, except those in `keep`. */
@@ -248,6 +250,14 @@ export function createMediaStore(env: MastodonHandlerEnv): MediaStore | null {
         now,
       );
       return null;
+    },
+
+    async claimed(claim) {
+      const rows = await run<{ id: string }>(
+        `SELECT id FROM mastodon_media WHERE claim = ?`,
+        claim,
+      );
+      return rows.map(({ id }) => id);
     },
 
     async release(ids, now) {

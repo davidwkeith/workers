@@ -226,7 +226,8 @@ of a Mastodon app, such as Ice Cubes. The bio is
 
 - A saved change is in the actor's Durable Object and **wins over `actor`** in
   the config. What you did not change still follows the config. To follow it
-  again for one part, save the text that the config has.
+  again for one part, save the text that the config has. For a picture, remove it in
+  the app: the one in the config shows again.
 - Followers are told as for any other profile change, 5 minutes after the last
   save.
 - Set `editableProfile: false` to go back to the configured profile.
