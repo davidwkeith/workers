@@ -1,5 +1,20 @@
 # @dwk/conformance-target
 
+## 1.0.0-beta.16
+
+### Patch Changes
+
+- Updated dependencies [664048f]
+- Updated dependencies [2c9f696]
+- Updated dependencies [1805497]
+- Updated dependencies [639af70]
+- Updated dependencies [db9dfd8]
+- Updated dependencies [e97f8b1]
+- Updated dependencies [6febfb2]
+- Updated dependencies [48ca411]
+  - @dwk/activitypub@1.0.0-beta.30
+  - @dwk/mastodon-api@1.0.0-beta.11
+
 ## 1.0.0-beta.15
 
 ### Patch Changes

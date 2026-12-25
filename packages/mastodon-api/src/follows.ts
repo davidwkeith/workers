@@ -8,6 +8,7 @@
 
 import { ownerCredentialAccount } from "./accounts.js";
 import { refuseUnlessOwner } from "./authorize.js";
+import type { BackendCursorPage, BackendListedAccount } from "./backend.js";
 import { OWNER_ACCOUNT_ID } from "./config.js";
 import {
   decodeRemoteAccountId,
@@ -21,6 +22,27 @@ import { refuseWrite } from "./statuses-write.js";
 
 /** Most ids that one `familiar_followers` request may ask for. */
 const MAX_FAMILIAR = 80;
+
+/** One page of a list of accounts, with the cursors of the list in `Link`. */
+export async function accountPage(
+  ctx: RouteContext,
+  { entries, firstCursor, lastCursor }: BackendCursorPage<BackendListedAccount>,
+): Promise<Response> {
+  const owner = entries.some(({ isOwner }) => isOwner)
+    ? await ownerCredentialAccount(ctx)
+    : undefined;
+  const response = Response.json(
+    entries.map(({ profile, isOwner }) =>
+      isOwner ? owner : remoteAccountEntity(profile.actor, profile),
+    ),
+  );
+  const link = buildLinkHeader(ctx.url, {
+    firstId: firstCursor,
+    lastId: lastCursor,
+  });
+  if (link) response.headers.set("link", link);
+  return response;
+}
 
 /**
  * `GET /api/v1/accounts/:id/followers` and `/following`. The list is for the
@@ -43,25 +65,14 @@ export async function handleAccountFollows(
   const { backend } = ctx.config;
   if (isAppToken || !backend?.accountFollows) return Response.json([]);
 
-  const { entries, firstCursor, lastCursor } = await backend.accountFollows(
-    kind,
-    pageQuery(ctx.url, { limit: 40, max: 80 }, ctx.config.pageSize?.max),
-    actorIri,
-  );
-  const owner = entries.some(({ isOwner }) => isOwner)
-    ? await ownerCredentialAccount(ctx)
-    : undefined;
-  const response = Response.json(
-    entries.map(({ profile, isOwner }) =>
-      isOwner ? owner : remoteAccountEntity(profile.actor, profile),
+  return accountPage(
+    ctx,
+    await backend.accountFollows(
+      kind,
+      pageQuery(ctx.url, { limit: 40, max: 80 }, ctx.config.pageSize?.max),
+      actorIri,
     ),
   );
-  const link = buildLinkHeader(ctx.url, {
-    firstId: firstCursor,
-    lastId: lastCursor,
-  });
-  if (link) response.headers.set("link", link);
-  return response;
 }
 
 /**

@@ -13,7 +13,7 @@ const MAX_ANCESTORS = 40;
 export interface DirectPost {
   readonly object: string;
   /** The post that it answers. */
-  readonly parent?: string;
+  readonly parent: string | null;
   readonly author: string;
   /** Everyone but the owner who can read it, with its author. */
   readonly participants: readonly string[];
@@ -118,7 +118,7 @@ export class ClientConversations {
    * Put a post in its conversation, once. `parentOf` gives the address that a held
    * post answers, for a thread that starts with posts that are not direct.
    */
-  add(post: DirectPost, parentOf: (iri: string) => string | undefined): void {
+  add(post: DirectPost, parentOf: (iri: string) => string | null): void {
     if (this.#threadOf(post.object)) return;
     const thread = this.#findThread(post, parentOf);
     this.#joinReplies(post.object, thread);
@@ -261,7 +261,7 @@ export class ClientConversations {
 
   #findThread(
     { object, parent }: DirectPost,
-    parentOf: (iri: string) => string | undefined,
+    parentOf: (iri: string) => string | null,
   ): string {
     // Peers choose what a post answers, so a thread can be a loop.
     const seen = new Set([object]);

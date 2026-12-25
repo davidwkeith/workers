@@ -130,17 +130,10 @@
       "DELETE /api/v1/scheduled_statuses/{id}": "planned"
     },
     "statuses": {
-      "GET /api/v1/statuses": "planned (new in 4.3.0)",
-      "GET /api/v1/statuses/{id}/favourited_by": "planned",
       "PUT /api/v1/statuses/{id}/interaction_policy": "planned (new in 4.5.0)",
-      "POST /api/v1/statuses/{id}/mute": "planned",
-      "POST /api/v1/statuses/{id}/pin": "planned",
       "GET /api/v1/statuses/{id}/quotes": "planned (new in 4.5.0)",
       "POST /api/v1/statuses/{id}/quotes/{quoting_status_id}/revoke": "planned (new in 4.5.0)",
-      "GET /api/v1/statuses/{id}/reblogged_by": "planned",
-      "POST /api/v1/statuses/{id}/translate": "left out: it needs an external service; it can come later as an option",
-      "POST /api/v1/statuses/{id}/unmute": "planned",
-      "POST /api/v1/statuses/{id}/unpin": "planned"
+      "POST /api/v1/statuses/{id}/translate": "left out: it needs an external service; it can come later as an option"
     },
     "streaming": {
       "GET /api/v1/streaming/direct": "left out: apps use the WebSocket address, and an open HTTP stream keeps the Durable Object in memory",

@@ -122,19 +122,21 @@ async function makeReader() {
 
 describe("conversations", () => {
   it("puts the direct posts of a thread in one conversation", async () => {
-    const { send, write, show, list, direct } = await makeReader();
+    const { send, write, show, list, direct, outbox } = await makeReader();
     const first = await send(ALICE, "hi");
     await send(BOB, "hello");
     expect(await show()).toEqual(["*hello (alice)", "*hi (alice)"]);
-    const answer = await write([ALICE], "hi you", { inReplyTo: first });
+    await write([ALICE], "hi you", { inReplyTo: first });
+    const { id: activity } = (await outbox()).at(-1)!;
     expect(await show()).toEqual(["hi you (alice)", "*hello (alice)"]);
     const [before] = await list();
-    await send(ALICE, "how are you", { inReplyTo: answer });
+    // Some servers name the activity in place of the post.
+    await send(ALICE, "how are you", { inReplyTo: activity });
     expect(await show()).toEqual(["*how are you (alice)", "*hello (alice)"]);
     expect((await list())[0]).toMatchObject({
       id: before!.id,
       participants: [{ actor: ALICE }],
-      lastPost: { source: 0, inReplyTo: { authorIsOwner: true } },
+      lastPost: { source: 0 },
     });
     expect(await direct()).toEqual(["how are you", "hi you", "hello", "hi"]);
   });
@@ -150,13 +152,12 @@ describe("conversations", () => {
     await send(ALICE, "hi");
     const [{ lastPost } = { lastPost: { id: "" } }] = await list();
     await tick();
-    const status = "@alice@a.friend.example hi you";
     const answer = await backend.publishStatus!({
-      status,
+      status: "@alice@a.friend.example hi you",
       visibility: "direct",
       inReplyToId: lastPost.id,
     });
-    expect(await show()).toEqual([`${status} (alice)`]);
+    expect(await show()).toEqual(["@alice hi you (alice)"]);
     expect((await list())[0]!.lastPost).toEqual(answer);
     await backend.deleteStatus!((await list())[0]!.lastPost.id);
     expect(await show()).toEqual(["hi (alice)"]);
@@ -368,7 +369,7 @@ describe("conversations", () => {
     expect(await show()).toEqual(["*bob (alice)"]);
   });
 
-  it("does not become unread for a muted account", async () => {
+  it("does not become unread for a muted account or in a muted thread", async () => {
     const { conversations, send, show, list, backend } = await makeReader();
     await send(ALICE, "hi");
     await conversations.markRead((await list())[0]!.id);
@@ -376,6 +377,9 @@ describe("conversations", () => {
     await send(ALICE, "hi again", { inReplyTo: `${ALICE}/hi` });
     await backend.setMuting!(ALICE, false);
     expect(await show()).toEqual(["hi again (alice)"]);
+    await backend.setThreadMuted!((await list())[0]!.lastPost.id, true);
+    await send(ALICE, "and again", { inReplyTo: `${ALICE}/hi` });
+    expect(await show()).toEqual(["and again (alice)"]);
   });
 
   it("leaves out what a group relayed", async () => {

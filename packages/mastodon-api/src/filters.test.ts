@@ -74,6 +74,7 @@ const backend: MastodonBackend = {
     posts: page,
   } as unknown as MastodonBackend["conversations"],
   ownStatuses: page,
+  pinnedStatuses: async () => posts,
   accountStatuses: page,
   interactedWith: page,
   setInteraction: async () => football,
@@ -465,6 +466,8 @@ describe("Status.filtered", () => {
     "GET v1/timelines/list/1",
     "GET v1/timelines/direct",
     "GET v1/accounts/1/statuses",
+    "GET v1/accounts/1/statuses?pinned=true",
+    "GET v1/statuses?id[]=10&id[]=11&id[]=12",
     "GET v1/favourites",
     "GET v1/bookmarks",
   ])("is there in %s", async (call) => {
