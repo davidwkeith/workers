@@ -225,7 +225,7 @@ Worker wires to its `queue` entry point.
 | `queue.sendBatch(entries)` | Enqueue `{ body }` entries; MUST accept batches at least as large as Cloudflare's limits (100 messages / 256 KiB) — the producers already self-chunk to stay inside those. |
 | `batch.messages` | The delivered messages. |
 | `message.body` | The deserialized body. |
-| `message.attempts` | Delivery attempt counter, starting at 1 and incremented on each redelivery — the consumers compute their retry backoff and give-up caps from it. |
+| `message.attempts` | Delivery attempt counter, starting at 1 and incremented on each redelivery — the consumers compute their retry backoff from it. |
 | `message.ack()` | Marks this message consumed; an acked message MUST NOT be redelivered. |
 | `message.retry({ delaySeconds })` | Requests redelivery no sooner than roughly `delaySeconds` later. |
 
@@ -234,9 +234,15 @@ Worker wires to its `queue` entry point.
 delivered (and redelivered) until acked. A message neither acked nor retried
 when the consumer invocation ends (including by throwing) MUST be redelivered.
 Ordering is NOT guaranteed and duplicates are permitted; the consumers are
-written to tolerate both. A host SHOULD apply a bounded redelivery cap /
-dead-letter policy as a backstop, but the consumers self-limit via `attempts`
-and never rely on a DLQ existing.
+written to tolerate both. The consumers compute their retry delay from
+`attempts`, but they do not stop by themselves, so a host SHOULD apply a bounded
+redelivery cap, of at least 10 retries: the delays of `webmention`
+and `websub` (30 seconds, doubled up to one hour) then cover about 4 hours. On
+Cloudflare the cap is the `max_retries` of the queue consumer, 3 by default. The
+caps of `cf-shims` (`maxRetries`) and `deno-host` (`maxAttempts`) also count the
+first delivery, so 10 retries are 11 there.
+A message over the cap is lost unless the host has a dead-letter queue. The
+consumers never rely on one.
 
 **Not required:** `ackAll()`, `retryAll()`, `batch.queue`, per-message
 `contentType`, `delaySeconds` on `send`/`sendBatch`.

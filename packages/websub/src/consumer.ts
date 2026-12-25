@@ -14,7 +14,7 @@
  *   to inline).
  * - **deliver** — POST the snapshot to one subscriber's callback (signed when a
  *   secret is set). A failed POST retries on this subscriber's own queue
- *   checkpoint, so a callback down for a while no longer misses the update, and a
+ *   checkpoint, so a callback that is down for a short time gets it later, and a
  *   store-throw no longer re-delivers to every subscriber.
  *
  * A job whose store/fetch work throws — or a distribution that cannot fetch the
@@ -432,7 +432,7 @@ export function createWebSubQueueConsumer(
           continue;
         }
         // Enqueue one deliver job per subscriber. Each retries on its own queue
-        // checkpoint, so a callback down for a while no longer misses the update
+        // checkpoint, so a callback that is down for a short time gets it later
         // and a large subscriber set no longer blows one invocation's subrequest
         // ceiling or re-delivers to everyone on a single failure.
         await planDistribution(

@@ -265,10 +265,15 @@ particular do not follow a domain move automatically.
 
 1. **Queues**: in the dashboard, **Storage & Databases → Queues** — is the
    backlog growing? Each producer binding (`WEBMENTION_QUEUE`, `WEBSUB_QUEUE`,
-   `MICROSUB_QUEUE`) needs a matching **consumer** pointing at this Worker, or
-   messages pile up forever. Consider a
+   `MICROSUB_QUEUE`) needs a matching **consumer** pointing at this Worker.
+   Without one, the messages wait until the queue
+   [deletes them](https://developers.cloudflare.com/queues/platform/limits/):
+   after 24 hours on the free plan, and after 4 days by default on the paid one.
+   A consumer stops after `max_retries`, 3 by default, which is only 3.5 minutes
+   for these packages, and then deletes the message. Set `max_retries` to 10
+   (about 4 hours) for `WEBMENTION_QUEUE` and `WEBSUB_QUEUE`, and add a
    [dead-letter queue](https://developers.cloudflare.com/queues/configuration/dead-letter-queues/)
-   so poison messages don't loop.
+   to keep what still fails.
 2. **Cron**: is a Cron Trigger set on the Worker? Without one, feed polling
    and blob cleanup never run.
 3. **Fediverse delivery** runs inside the `ACTOR` Durable Object on a retry
