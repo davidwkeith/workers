@@ -31,7 +31,7 @@ export function hasLink(
   if (wanted === null) return false;
   const anchors =
     typeof content === "string"
-      ? [...content.matchAll(/<a\s[^>]*?href=(?:"([^"]*)"|'([^']*)')/gi)].map(
+      ? [...content.matchAll(/<a\s[^<>]*?href=(?:"([^"]*)"|'([^']*)')/gi)].map(
           ([, double, single]) =>
             (double ?? single ?? "").replaceAll("&amp;", "&"),
         )

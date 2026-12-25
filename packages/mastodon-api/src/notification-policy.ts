@@ -19,9 +19,10 @@ import {
   statusEntity,
 } from "./entities.js";
 import { recordNotFound, unprocessable } from "./errors.js";
+import { statusFilters } from "./filters.js";
 import type { RouteContext } from "./handler.js";
 import { buildLinkHeader, pageQuery } from "./pagination.js";
-import { readFields } from "./statuses-write.js";
+import { asList, asText, readParams } from "./params.js";
 
 /** Mastodon's own bounds for the list of requests. */
 const DEFAULT_LIMIT = 40;
@@ -77,19 +78,16 @@ export async function handleUpdatePolicy(ctx: RouteContext): Promise<Response> {
   const refusal = await refuseUnlessOwner(ctx, "write:notifications");
   if (refusal) return refusal;
 
-  const fields = {
-    ...Object.fromEntries(ctx.url.searchParams),
-    ...(await readFields(ctx.request)),
-  };
+  const params = await readParams(ctx);
   const change: Partial<
     Record<keyof BackendNotificationPolicy, (typeof POLICY_VALUES)[number]>
   > = {};
   for (const [field, key] of Object.entries(POLICY_FIELDS)) {
-    if (fields[field] === undefined) continue;
-    const value = POLICY_VALUES.find((each) => each === fields[field]);
+    if (params[field] === undefined) continue;
+    const value = POLICY_VALUES.find((each) => each === params[field]);
     if (!value) {
       return unprocessable(
-        `'${String(fields[field])}' is not a valid ${field}`,
+        `${field} must be one of ${POLICY_VALUES.join(", ")}`,
       );
     }
     change[key] = value;
@@ -99,21 +97,25 @@ export async function handleUpdatePolicy(ctx: RouteContext): Promise<Response> {
 
 /** The `NotificationRequest` entities, whose count is a text in Mastodon. */
 async function requestEntities(
-  { config }: RouteContext,
+  ctx: RouteContext,
   requests: readonly BackendNotificationRequest[],
 ): Promise<Record<string, unknown>[]> {
+  const { config } = ctx;
   const { backend, baseUrl } = config;
   const ownerAccount =
     backend && requests.some(({ post }) => post && entryNeedsOwnerAccount(post))
       ? credentialAccountEntity(config, await backend.account())
       : undefined;
+  const filters = await statusFilters(ctx);
   return requests.map(({ id, profile, count, firstAt, lastAt, post }) => ({
     id,
     created_at: new Date(firstAt).toISOString(),
     updated_at: new Date(lastAt).toISOString(),
     notifications_count: String(count),
     account: remoteAccountEntity(profile.actor, profile),
-    last_status: post ? statusEntity(post, { baseUrl, ownerAccount }) : null,
+    last_status: post
+      ? statusEntity(post, { baseUrl, ownerAccount, filters })
+      : null,
   }));
 }
 
@@ -181,14 +183,9 @@ export async function handleAnswerRequests(
       ? Response.json({})
       : recordNotFound();
   }
-  const { searchParams } = ctx.url;
-  const { id: sent } = await readFields(ctx.request);
-  const ids = [
-    ...searchParams.getAll("id[]"),
-    ...searchParams.getAll("id"),
-    ...[sent ?? []].flat().map(String),
-  ];
-  const wanted = [...new Set(ids)].slice(0, MAX_ANSWERED);
-  if (wanted.length > 0) await filter.answer(wanted, answer);
+  const { id: sent } = await readParams(ctx);
+  const ids = new Set(asList(sent).flatMap((each) => asText(each) ?? []));
+  if (ids.size > 0)
+    await filter.answer([...ids].slice(0, MAX_ANSWERED), answer);
   return Response.json({});
 }

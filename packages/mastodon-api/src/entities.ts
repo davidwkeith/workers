@@ -10,6 +10,7 @@ import type { ClientRecord } from "@dwk/oauth";
 
 import type { MastodonApiConfig } from "./config.js";
 import { OWNER_ACCOUNT_ID } from "./config.js";
+import { filterResults, type StatusFilter } from "./filter-match.js";
 import { IMAGE_TYPES } from "./images.js";
 import {
   MAX_ATTACHMENTS,
@@ -28,7 +29,7 @@ import type {
   BackendRelationship,
   Visibility,
 } from "./backend.js";
-import { htmlToMarkdown } from "./markdown.js";
+import { htmlToMarkdown, htmlToText } from "./markdown.js";
 import { sanitizeStatusHtml } from "./sanitize.js";
 import { vapidPublicKey, type WebPushConfig } from "./web-push.js";
 
@@ -594,11 +595,27 @@ const ISO_DATE_RE =
  * post, the time it was received).
  */
 function createdAt(published: unknown, fallback: number): string {
-  const match = typeof published === "string" && ISO_DATE_RE.exec(published);
-  const time = match
+  const time = parseTime(published);
+  return new Date(Number.isNaN(time) ? fallback : time).toISOString();
+}
+
+/** An AS2 time in ms since the epoch, or `NaN`. */
+function parseTime(value: unknown): number {
+  const match = typeof value === "string" && ISO_DATE_RE.exec(value);
+  return match
     ? Date.parse(match[1] && !match[2] ? `${match[0]}Z` : match[0])
     : NaN;
-  return new Date(Number.isNaN(time) ? fallback : time).toISOString();
+}
+
+/**
+ * When a post was last edited, or `null`. Some servers give `updated` in each
+ * post, with the time of `published`.
+ */
+function editedAt(published: unknown, updated: unknown): string | null {
+  const time = parseTime(updated);
+  return Number.isNaN(time) || time <= parseTime(published)
+    ? null
+    : new Date(time).toISOString();
 }
 
 const PUBLIC: ReadonlySet<string> = new Set([
@@ -623,7 +640,7 @@ function iris(value: unknown): string[] {
  * for a reply, so a post that names no public must never read as `"public"`:
  * the reply to a direct post would then go to everyone.
  */
-function visibility(
+export function visibility(
   activity: Record<string, unknown>,
   object: Record<string, unknown>,
 ): Visibility {
@@ -707,6 +724,10 @@ export function statusEntity(
     readonly baseUrl: string;
     /** The configured local account, used for owner outbox statuses. */
     readonly ownerAccount?: Record<string, unknown>;
+    /** The owner's filters: those that match are in `filtered`. */
+    readonly filters?: readonly StatusFilter[];
+    /** The id of the boost that this post is in: a filter can name either. */
+    readonly boostId?: string;
   },
 ): Record<string, unknown> {
   // Every field below is attacker-controlled remote-server JSON (AS2 from
@@ -727,6 +748,7 @@ export function statusEntity(
       readonly inReplyTo?: unknown;
       readonly attachment?: unknown;
       readonly published?: unknown;
+      readonly updated?: unknown;
       readonly tag?: unknown;
     };
   };
@@ -757,9 +779,11 @@ export function statusEntity(
         : null
     : null;
 
+  const media = mediaAttachments(object.attachment, opts.baseUrl);
   const inner: Record<string, unknown> = {
     id: entry.id,
     created_at: createdAt(object.published, entry.receivedAt),
+    edited_at: editedAt(object.published, object.updated),
     in_reply_to_id: inReplyToId,
     in_reply_to_account_id: inReplyToAccountId,
     sensitive,
@@ -785,13 +809,27 @@ export function statusEntity(
         : actorIri
           ? remoteAccountEntity(actorIri, entry.actorProfiles?.[actorIri])
           : remoteAccountEntity(opts.baseUrl),
-    media_attachments: mediaAttachments(object.attachment, opts.baseUrl),
+    media_attachments: media,
     mentions: mentions(object.tag, opts.baseUrl),
     tags: hashtags(object.tag, opts.baseUrl),
     emojis: [],
     card: null,
     poll: null,
     quote: entry.quote ? quoteEntity(entry, entry.quote, opts) : null,
+    // The same texts as in Mastodon, which also compares the owner's own posts.
+    filtered: filterResults(
+      opts.filters ?? [],
+      () =>
+        [
+          summary,
+          htmlToText(content),
+          ...media.map(({ description }) => description ?? ""),
+        ]
+          .join("\n\n")
+          // As in the keywords.
+          .replace(/[^\S\n]+/g, " "),
+      [...(opts.boostId ? [opts.boostId] : []), entry.id],
+    ),
   };
 
   if (entry.relayedBy) {
@@ -822,6 +860,10 @@ export function statusEntity(
     activity.type === "Announce" &&
     entry.boost
   ) {
+    const reblog = heldStatusEntity(entry, entry.boost, {
+      ...opts,
+      boostId: entry.id,
+    });
     return {
       ...inner,
       content: "",
@@ -829,10 +871,35 @@ export function statusEntity(
       media_attachments: [],
       tags: [],
       quote: null,
-      reblog: heldStatusEntity(entry, entry.boost, opts),
+      filtered: reblog["filtered"],
+      reblog,
     };
   }
   return inner;
+}
+
+/**
+ * One version of a post (`statuses/:id/history`) → `StatusEdit`. `created_at` is
+ * when this version was made.
+ */
+export function statusEditEntity(
+  entry: BackendEntry,
+  opts: Parameters<typeof statusEntity>[1],
+): Record<string, unknown> {
+  const status = statusEntity(entry, opts);
+  return {
+    content: status.content,
+    spoiler_text: status.spoiler_text,
+    sensitive: status.sensitive,
+    created_at:
+      status.edited_at ??
+      (entry.activity.type === "Update"
+        ? new Date(entry.receivedAt).toISOString()
+        : status.created_at),
+    account: status.account,
+    media_attachments: status.media_attachments,
+    emojis: status.emojis,
+  };
 }
 
 /**
@@ -850,6 +917,8 @@ export function notificationEntity(
     /** Passed through to the status: the owner's own post that was liked or
      * boosted, or a reply to one, names the real owner account. */
     readonly ownerAccount?: Record<string, unknown>;
+    /** Passed through to the status. */
+    readonly filters?: readonly StatusFilter[];
   },
 ): Record<string, unknown> | null {
   // Same discipline as statusEntity: every field read off entry.activity is

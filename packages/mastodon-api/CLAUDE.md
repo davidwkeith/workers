@@ -33,8 +33,9 @@ removed from `conformance/mastodon-client-api/calls.json`; else CI fails. Run
 - **Read-only by default; opt-in owner-scoped write surface.** With
   `config.allowWrites` absent/`false`, every write route answers `404` and
   the bearer-token exception stays strictly read-only. When enabled, a
-  `write`-scoped, owner-bound bearer may post, reply and delete
-  (`POST /api/v1/statuses`, `DELETE /api/v1/statuses/:id`), like,
+  `write`-scoped, owner-bound bearer may post, reply, edit and
+  delete (`POST /api/v1/statuses`, `PUT`/`DELETE /api/v1/statuses/:id`; never a
+  post that came from the site), like,
   boost and bookmark (`POST /api/v1/statuses/:id/favourite`/`reblog`/`bookmark`
   and their undos), block and mute (`POST /api/v1/accounts/:id/block`/`mute` and
   their undos), change the notification policy and answer its requests
@@ -79,6 +80,11 @@ removed from `conformance/mastodon-client-api/calls.json`; else CI fails. Run
   they show whom the owner reads. The backend decides what is public; never add a
   post there that it did not give. `GET /api/v1/tags/:name` is public, so it must
   say nothing about the owner without their token.
+- **Filters only mark a post.** `filter-match.ts` fills `Status.filtered`, and the
+  app hides the post. Each route that answers with a post gives
+  `await statusFilters(ctx)` to `statusEntity`; a route that forgets it shows what
+  the owner does not want to see. Never add an action that apps for the reported
+  version do not know: Ice Cubes drops the whole page.
 - **D1 for auth state** (`AUTH_DB`, shared binding name, `mastodon_`-prefixed
   tables) — never KV. Codes are single-use via conditional UPDATE.
 - **No login UI.** Owner authentication/consent is the config-injected

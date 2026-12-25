@@ -20,6 +20,7 @@ import {
   type BackendAccount,
   type BackendActorProfile,
   type BackendContext,
+  type BackendEditInput,
   type BackendEntry,
   type BackendCursorPage,
   type BackendHashtag,
@@ -40,6 +41,7 @@ import {
   type BackendSearchQuery,
   type BackendSearchResults,
   type BackendStatusFilter,
+  type BackendStatusSource,
   type MastodonApiConfig,
   type MastodonHandlerEnv,
   type MastodonBackend,
@@ -814,6 +816,67 @@ export function buildMastodonBackend(options: {
     };
   };
 
+  /** What the owner typed, as the body of `__client/publish` or `/edit`. */
+  const postBody = (
+    input: BackendEditInput,
+    mentions: ReadonlyMap<string, Mention>,
+  ): Record<string, unknown> => ({
+    kind: "note",
+    content: input.status ? textToHtml(input.status, mentions) : "",
+    ...(input.pictures
+      ? {
+          attachments: input.pictures.map(
+            ({ description, focus, ...picture }) => ({
+              type: "Image",
+              ...picture,
+              ...(description ? { name: description } : {}),
+              ...(focus ? { focalPoint: focus } : {}),
+            }),
+          ),
+        }
+      : {}),
+    mentions: [...mentions].map(([handle, { actor: iri }]) => ({
+      actor: iri,
+      name: `@${handle}`,
+    })),
+    tags: hashtags(input.status).slice(0, MAX_TAGS),
+    // The content warning federates as the Note's `summary`, which AP peers
+    // treat as HTML on the wire — escape it like `content` so a `<`/`&` typed
+    // into a CW never becomes literal markup on a receiving instance.
+    ...(input.spoilerText ? { summary: escapeHtml(input.spoilerText) } : {}),
+    ...(input.sensitive === undefined ? {} : { sensitive: input.sensitive }),
+    typed: { text: input.status, spoilerText: input.spoilerText ?? "" },
+  });
+
+  /** The answer of a route that can refuse, with its own words for the app. */
+  const refusalOf = async (
+    route: string,
+    response: Response,
+  ): Promise<BackendRefusal | null> => {
+    if (response.status === 404) return null;
+    if (response.status !== 422) {
+      throw new Error(
+        `__client/${route} failed (${response.status}): ${await response.text()}`,
+      );
+    }
+    const { error } = (await response.json()) as { error: string };
+    return { refused: 422, message: error };
+  };
+
+  /** What the owner typed in the app, or why an app cannot change the post. */
+  const typedText = async (
+    id: string,
+  ): Promise<BackendStatusSource | BackendRefusal | null> => {
+    const url = entryUrl("typed", id);
+    if (!url) return null;
+    const response = await stub().fetch(
+      new Request(url.toString(), { headers: internalHeaders() }),
+    );
+    return response.ok
+      ? ((await response.json()) as BackendStatusSource)
+      : refusalOf("typed", response);
+  };
+
   /** Publish a post. `known` are handles that need no lookup. */
   const publish = async (
     input: BackendPublishInput,
@@ -845,40 +908,14 @@ export function buildMastodonBackend(options: {
         message: "Validation failed: Mention who gets this direct post",
       };
     }
-    const tags = hashtags(input.status);
-    const body: Record<string, unknown> = {
-      kind: "note",
-      content: input.status ? textToHtml(input.status, mentions) : "",
-      ...(input.pictures
-        ? {
-            attachments: input.pictures.map(
-              ({ description, focus, ...picture }) => ({
-                type: "Image",
-                ...picture,
-                ...(description ? { name: description } : {}),
-                ...(focus ? { focalPoint: focus } : {}),
-              }),
-            ),
-          }
-        : {}),
+    const body = {
+      ...postBody(input, mentions),
       visibility,
-      mentions: [...mentions].map(([handle, { actor: iri }]) => ({
-        actor: iri,
-        name: `@${handle}`,
-      })),
-      tags: tags.slice(0, MAX_TAGS),
       ...(parent ? { inReplyTo: parent.object } : {}),
       // As in Mastodon, the author gets a reply that does not name them too.
       ...(parent?.author && isOpen ? { cc: [parent.author] } : {}),
       ...(parent?.audience && isOpen ? { audience: parent.audience } : {}),
     };
-    // The content warning federates as the Note's `summary`, which AP peers
-    // treat as HTML on the wire — escape it like `content` so a `<`/`&` typed
-    // into a CW never becomes literal markup on a receiving instance.
-    if (input.spoilerText !== undefined) {
-      body.summary = escapeHtml(input.spoilerText);
-    }
-    if (input.sensitive !== undefined) body.sensitive = input.sensitive;
     const url = new URL(`${config.iris.id}/__client/publish`);
     url.searchParams.set(
       "key",
@@ -1161,7 +1198,66 @@ export function buildMastodonBackend(options: {
       return publish(input, parent);
     },
 
-    async deleteStatus(id: string): Promise<BackendEntry | null> {
+    async editStatus(
+      id: string,
+      input: BackendEditInput,
+    ): Promise<BackendEntry | BackendRefusal | null> {
+      const url = entryUrl("edit", id);
+      if (!url) return null;
+      // First, because the lookup of a handle asks another server.
+      const typed = await typedText(id);
+      if (!typed || "refused" in typed) return typed;
+      const named = mentionedHandles(input.status);
+      const mentions = new Map(await resolveMentions(named));
+      // Someone that the post names already can be on a server that is down now.
+      const { object } = (await entry(id))?.activity ?? {};
+      const { tag } = (object ?? {}) as { tag?: unknown };
+      for (const item of Array.isArray(tag) ? (tag as unknown[]) : []) {
+        const { type, href, name } = (item ?? {}) as Record<string, unknown>;
+        const handle = typeof name === "string" ? name.slice(1) : "";
+        if (
+          type === "Mention" &&
+          typeof href === "string" &&
+          named.includes(handle) &&
+          !mentions.has(handle)
+        ) {
+          mentions.set(handle, { actor: href, url: href });
+        }
+      }
+      const response = await stub().fetch(
+        new Request(url.toString(), {
+          method: "POST",
+          headers: publishHeaders(),
+          body: JSON.stringify({
+            ...postBody(input, mentions),
+            lost: named.filter((h) => !mentions.has(h) && !isOwnHandle(h)),
+          }),
+        }),
+      );
+      return response.ok
+        ? toBackendEntry((await response.json()) as ClientEntryRow)
+        : refusalOf("edit", response);
+    },
+
+    statusSource: typedText,
+
+    async statusHistory(id: string): Promise<readonly BackendEntry[] | null> {
+      const url = entryUrl("versions", id);
+      if (!url) return null;
+      const response = await stub().fetch(
+        new Request(url.toString(), { headers: internalHeaders() }),
+      );
+      if (response.status === 404) return null;
+      if (!response.ok) {
+        throw new Error(`__client/versions failed (${response.status})`);
+      }
+      const { items } = (await response.json()) as { items: ClientEntryRow[] };
+      return items.map(toBackendEntry);
+    },
+
+    async deleteStatus(
+      id: string,
+    ): Promise<BackendEntry | BackendRefusal | null> {
       const url = entryUrl("delete", id);
       if (!url) return null;
       const response = await stub().fetch(
@@ -1170,13 +1266,9 @@ export function buildMastodonBackend(options: {
           headers: publishHeaders(),
         }),
       );
-      if (response.status === 404) return null;
-      if (!response.ok) {
-        throw new Error(
-          `__client/delete failed (${response.status}): ${await response.text()}`,
-        );
-      }
-      return toBackendEntry((await response.json()) as ClientEntryRow);
+      return response.ok
+        ? toBackendEntry((await response.json()) as ClientEntryRow)
+        : refusalOf("delete", response);
     },
 
     named: {

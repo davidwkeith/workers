@@ -267,6 +267,9 @@ const backend = {
   followRequests: async () => [{ actor: REMOTE, addedAt: AT }],
   respondToFollowRequest: async () => {},
   publishStatus: async () => ownerPost,
+  editStatus: async () => ownerPost,
+  statusSource: async () => ({ text: "Hello", spoilerText: "A greeting" }),
+  statusHistory: async () => [ownerPost, timeline[0]],
   deleteStatus: async () => ownerPost,
   setInteraction: async (id, kind, active) => ({
     ...timeline.find((item) => item.id === id),
@@ -455,8 +458,34 @@ function upload() {
 const uploaded = (answers) =>
   `/api/v1/media/${answers["POST /api/v2/media"].id}`;
 
+/** The filter that the first sample of them made, and what was added to it. */
+const FILTER = "/api/v2/filters";
+const filterPath = (answers) => `${FILTER}/${answers[`POST ${FILTER}`].id}`;
+const filterPartPath = (part) => (answers) =>
+  `${FILTER}/${part}/${answers[`POST ${FILTER}/{filter_id}/${part}`].id}`;
+
 /** @type {Sample[]} */
 export const SAMPLES = [
+  // First, so that the posts in the later answers have a `filtered` result.
+  {
+    call: `POST ${FILTER}`,
+    path: FILTER,
+    init: json({
+      title: "Posts",
+      context: ["home", "notifications", "public", "thread", "account"],
+      filter_action: "warn",
+      expires_in: 3600,
+      keywords_attributes: [{ keyword: "post", whole_word: true }],
+    }),
+  },
+  ...[
+    ["keywords", { keyword: "hello", whole_word: false }],
+    ["statuses", { status_id: "101" }],
+  ].map(([part, body]) => ({
+    call: `POST ${FILTER}/{filter_id}/${part}`,
+    path: (answers) => `${filterPath(answers)}/${part}`,
+    init: json(body),
+  })),
   get("GET /api/v1/apps/verify_credentials"),
   get("GET /api/v1/instance"),
   get("GET /api/v2/instance"),
@@ -568,6 +597,8 @@ export const SAMPLES = [
   ]),
   get("GET /api/v1/statuses/{id}", "/api/v1/statuses/101"),
   get("GET /api/v1/statuses/{id}/context", "/api/v1/statuses/101/context"),
+  get("GET /api/v1/statuses/{id}/source", "/api/v1/statuses/100/source"),
+  get("GET /api/v1/statuses/{id}/history", "/api/v1/statuses/100/history"),
   { call: "POST /api/v1/media", path: "/api/v1/media", init: upload() },
   { call: "POST /api/v2/media", path: "/api/v2/media", init: upload() },
   { call: "GET /api/v1/media/{id}", path: uploaded },
@@ -585,6 +616,11 @@ export const SAMPLES = [
     call: "POST /api/v1/statuses",
     path: "/api/v1/statuses",
     init: json({ status: "Hello" }),
+  },
+  {
+    call: "PUT /api/v1/statuses/{id}",
+    path: "/api/v1/statuses/100",
+    init: { ...json({ status: "Hello again" }), method: "PUT" },
   },
   {
     call: "DELETE /api/v1/statuses/{id}",
@@ -639,6 +675,34 @@ export const SAMPLES = [
   },
   get("GET /api/v1/filters"),
   get("GET /api/v2/filters"),
+  { call: `GET ${FILTER}/{id}`, path: filterPath },
+  ...["keywords", "statuses"].flatMap((part) => [
+    {
+      call: `GET ${FILTER}/{filter_id}/${part}`,
+      path: (answers) => `${filterPath(answers)}/${part}`,
+    },
+    { call: `GET ${FILTER}/${part}/{id}`, path: filterPartPath(part) },
+  ]),
+  {
+    call: `PUT ${FILTER}/keywords/{id}`,
+    path: filterPartPath("keywords"),
+    init: { ...json({ keyword: "hi" }), method: "PUT" },
+  },
+  {
+    call: `PUT ${FILTER}/{id}`,
+    path: filterPath,
+    init: { ...json({ title: "Some posts" }), method: "PUT" },
+  },
+  ...["keywords", "statuses"].map((part) => ({
+    call: `DELETE ${FILTER}/${part}/{id}`,
+    path: filterPartPath(part),
+    init: { method: "DELETE" },
+  })),
+  {
+    call: `DELETE ${FILTER}/{id}`,
+    path: filterPath,
+    init: { method: "DELETE" },
+  },
   get("GET /api/v1/lists"),
   get("GET /api/v1/custom_emojis"),
   get("GET /api/v1/announcements"),
@@ -698,4 +762,7 @@ export const ANSWER_SCHEMAS = {
       { type: "object", maxProperties: 0 },
     ]),
   ),
+  [`DELETE ${FILTER}/{id}`]: { type: "object", maxProperties: 0 },
+  [`DELETE ${FILTER}/keywords/{id}`]: { type: "object", maxProperties: 0 },
+  [`DELETE ${FILTER}/statuses/{id}`]: { type: "object", maxProperties: 0 },
 };
