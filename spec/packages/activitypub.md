@@ -1013,6 +1013,31 @@ in the DO, with no fetch, and nothing is sent to anyone.
   its own, or what it relayed as a group. The profile of the account, the
   notifications and the public timelines do not change.
 
+## Conversations
+
+The owner's direct messages in the Mastodon client API (`client-conversations.ts`).
+All of it is SQL in the DO, with no fetch, and nothing is sent to anyone.
+
+- **`client_direct`** has a row for each stored `Create` of a direct post. It is
+  written with the post. A direct post names readers, and neither the Public
+  collection nor a followers collection, in the activity and in the object, `bto`,
+  `bcc` and `audience` included. One in
+  the `inbox` MUST also name the owner, or answer a post of the owner. What a group
+  relayed is never direct.
+- **`client_conversation`** has a row for each thread and set of participants. The
+  thread is the address of the first post in it that is known, found through the
+  held posts above (at most 40). When a post arrives after its replies, their
+  conversations join its thread.
+- **Triggers delete the row of a post** with its `inbox` row, or when a `Delete` by
+  the owner goes into the `outbox`. A conversation goes with its last post.
+- To remove a conversation deletes its row, and `client_direct.conversation` becomes
+  `NULL`. The row of the post stays, so that the next reply finds the thread.
+- `__client/conversations` lists them, marks one as read (`POST`) or removes it
+  (`DELETE`), and `__client/direct` lists the posts. A write needs the publish
+  marker, like the other client writes. The order and the cursors are status ids.
+- The first request after the upgrade fills both tables once from the stored posts.
+  All of those count as read, because nothing says which ones the owner read.
+
 ## Scheduled posts
 
 A post from a Mastodon app that goes out later

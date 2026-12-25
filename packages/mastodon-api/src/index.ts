@@ -66,6 +66,10 @@ export type {
 } from "./backend.js";
 export { MAX_PINNED_STATUSES, repeatSeconds } from "./backend.js";
 export type {
+  BackendConversation,
+  BackendConversations,
+} from "./backend-conversations.js";
+export type {
   BackendList,
   BackendLists,
   BackendListSettings,

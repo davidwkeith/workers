@@ -61,6 +61,18 @@ const backend: MastodonBackend = {
     get: async (id: string) => ({ id }),
     timeline: page,
   } as unknown as MastodonBackend["lists"],
+  // The rest of the conversations is in `conversations.test.ts`.
+  conversations: {
+    all: async () => ({
+      entries: (await page()).entries.map((lastPost, index) => ({
+        id: String(index),
+        unread: false,
+        participants: [],
+        lastPost,
+      })),
+    }),
+    posts: page,
+  } as unknown as MastodonBackend["conversations"],
   ownStatuses: page,
   pinnedStatuses: async () => posts,
   accountStatuses: page,
@@ -452,6 +464,7 @@ describe("Status.filtered", () => {
     "GET v1/timelines/public",
     "GET v1/timelines/tag/sport",
     "GET v1/timelines/list/1",
+    "GET v1/timelines/direct",
     "GET v1/accounts/1/statuses",
     "GET v1/accounts/1/statuses?pinned=true",
     "GET v1/statuses?id[]=10&id[]=11&id[]=12",
@@ -469,6 +482,10 @@ describe("Status.filtered", () => {
     );
     expect(context["ancestors"]?.map(ids)).toEqual([["1"]]);
     expect(context["descendants"]?.map(ids)).toEqual([[]]);
+    const conversations = await ok<Json[]>("GET v1/conversations");
+    expect(
+      conversations.map(({ last_status }) => ids(last_status as Json)),
+    ).toEqual([["1"], [], ["1"]]);
     const search = await ok<Record<string, Json[]>>("GET v2/search?q=o");
     expect(search["statuses"]?.map(ids)).toEqual([["1"], [], ["1"]]);
     const [notification] = await ok<Json[]>("GET v1/notifications");
