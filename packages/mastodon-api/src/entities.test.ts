@@ -761,7 +761,7 @@ describe("remote account id round trip", () => {
   });
 });
 
-describe("statusEntity visibility and mentions", () => {
+describe("statusEntity visibility, mentions and hashtags", () => {
   const PUBLIC = "https://www.w3.org/ns/activitystreams#Public";
   const followers = "https://remote.example/users/alice/followers";
   const status = (object: Record<string, unknown>) =>
@@ -834,6 +834,117 @@ describe("statusEntity visibility and mentions", () => {
         url: "https://owner.example/users/owner",
       },
     ]);
+  });
+
+  it("lists the hashtags of a post, each one once", () => {
+    const { tags } = status({
+      tag: [
+        { type: "Mention", href: "https://a.example/users/bob", name: "@bob" },
+        {
+          type: "Hashtag",
+          href: "https://remote.example/tags/web",
+          name: "#Web",
+        },
+        {
+          type: "Hashtag",
+          href: "https://remote.example/tags/web",
+          name: "#web",
+        },
+        { type: "Hashtag", href: "http://remote.example/t/a1", name: "a1" },
+      ],
+    });
+    expect(tags).toEqual([
+      { name: "Web", url: "https://remote.example/tags/web" },
+      { name: "a1", url: "http://remote.example/t/a1" },
+    ]);
+  });
+
+  it("reads one hashtag that is not in a list", () => {
+    const tag = { type: "Hashtag", href: "https://a.example/t/x", name: "#x" };
+    expect(status({ tag }).tags).toEqual([
+      { name: "x", url: "https://a.example/t/x" },
+    ]);
+  });
+
+  it("gives an address to a hashtag without one, as in the owner's posts", () => {
+    const tag = [
+      { type: "Hashtag", name: "#Web" },
+      { type: "Hashtag", name: "#日本", href: null },
+      { type: "Hashtag", name: "#a/b?c" },
+    ];
+    expect(status({ tag }).tags).toEqual([
+      { name: "Web", url: "https://owner.example/tags/Web" },
+      {
+        name: "日本",
+        url: "https://owner.example/tags/%E6%97%A5%E6%9C%AC",
+      },
+      { name: "a/b?c", url: "https://owner.example/tags/a%2Fb%3Fc" },
+    ]);
+  });
+
+  it.each([
+    [undefined],
+    [[]],
+    ["#x"],
+    [[null, 5, "#x"]],
+    [[{ type: "Hashtag", href: "https://a.example/t/x" }]],
+    [[{ type: "Hashtag", href: "https://a.example/t/x", name: 5 }]],
+    [[{ type: "Hashtag", href: "https://a.example/t/x", name: "#" }]],
+    [[{ type: "Hashtag", href: "https://a.example/t/x", name: "#two words" }]],
+    [[{ type: "Hashtag", href: "javascript:alert(1)", name: "#x" }]],
+    [[{ type: "Hashtag", href: 5, name: "#x" }]],
+    [[{ type: "Hashtag", name: "#\ud800" }]],
+    [[{ type: "Hashtag", name: "#.." }]],
+  ])("answers no hashtag, and still the post, for %j", (tag) => {
+    const post = status({ content: "<p>hi</p>", tag });
+    expect(post.tags).toEqual([]);
+    expect(post.content).toBe("<p>hi</p>");
+  });
+
+  it("gives the hashtags of a boosted post on the post, not on the boost", () => {
+    const object = {
+      id: "https://remote.example/o/1",
+      type: "Note",
+      tag: [{ type: "Hashtag", href: "https://a.example/t/x", name: "#x" }],
+    };
+    const entry: BackendEntry = {
+      id: encodeSnowflake(1_753_000_000_021, 1),
+      receivedAt: 1_753_000_000_021,
+      objectType: "Note",
+      relayedBy: null,
+      activity: {
+        id: "https://remote.example/activities/b1",
+        type: "Announce",
+        actor: "https://remote.example/users/alice",
+        object: object.id,
+      },
+    };
+    const boost = statusEntity(
+      {
+        ...entry,
+        boost: {
+          id: encodeSnowflake(1_753_000_000_020, 1),
+          authorIri: "https://remote.example/users/bob",
+          authorIsOwner: false,
+          object,
+        },
+      },
+      { baseUrl: "https://owner.example" },
+    );
+    const relayed = statusEntity(
+      {
+        ...entry,
+        relayedBy: "https://group.example/groups/g",
+        activity: { ...entry.activity, type: "Create", object },
+      },
+      { baseUrl: "https://owner.example" },
+    );
+    for (const shell of [boost, relayed]) {
+      expect(shell.tags).toEqual([]);
+      expect((shell.reblog as { tags: unknown }).tags).toEqual([
+        { name: "x", url: "https://a.example/t/x" },
+      ]);
+    }
   });
 });
 
@@ -987,6 +1098,49 @@ describe("notificationEntity", () => {
     };
     expect(notificationEntity(entry, { baseUrl })!.type).toBe("reblog");
   });
+
+  it.each(["Like", "EmojiReact", "Announce"])(
+    "gives a notification for a held post the post (%s)",
+    (type) => {
+      const post = `${baseUrl}/users/owner/outbox/1`;
+      const entry: BackendEntry = {
+        id: encodeSnowflake(1_753_000_000_003, 1),
+        receivedAt: 1_753_000_000_003,
+        objectType: null,
+        relayedBy: null,
+        activity: {
+          type,
+          actor: "https://remote.example/users/dave",
+          object: post,
+        },
+      };
+      // The backend does not hold it, or the owner deleted it.
+      expect(notificationEntity(entry, { baseUrl })!.status).toBeNull();
+
+      const ownerAccount = { id: "1", acct: "owner" };
+      const notification = notificationEntity(
+        {
+          ...entry,
+          boost: {
+            id: encodeSnowflake(1_753_000_000_000, 1, 1),
+            authorIri: `${baseUrl}/users/owner`,
+            authorIsOwner: true,
+            object: { id: post, type: "Note", content: "<p>mine</p>" },
+          },
+        },
+        { baseUrl, ownerAccount },
+      );
+      expect(notification!.status).toMatchObject({
+        id: encodeSnowflake(1_753_000_000_000, 1, 1),
+        content: "<p>mine</p>",
+        account: ownerAccount,
+        reblog: null,
+      });
+      expect((notification!.account as { acct: string }).acct).toContain(
+        "dave",
+      );
+    },
+  );
 
   it("maps a reply Create into this actor's namespace to a mention notification", () => {
     const entry: BackendEntry = {

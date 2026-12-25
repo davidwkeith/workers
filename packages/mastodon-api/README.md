@@ -97,6 +97,9 @@ With `allowWrites: true` in the config, an app that the owner approved with the
   it as followed, but it brings no more posts
 - answer follow requests: `POST /api/v1/follow_requests/:id/authorize` and
   `/reject`
+- dismiss notifications: `POST /api/v1/notifications/:id/dismiss` and
+  `POST /api/v1/notifications/clear`. The replies, likes and boosts stay on the
+  posts
 
 Without it, each of these answers `404`. A stolen token can then do these things
 too, until you revoke it.

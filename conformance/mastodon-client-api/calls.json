@@ -126,9 +126,6 @@
       "DELETE /api/v1/lists/{id}/accounts": "planned"
     },
     "notifications": {
-      "GET /api/v1/notifications/{id}": "planned",
-      "POST /api/v1/notifications/{id}/dismiss": "planned",
-      "POST /api/v1/notifications/clear": "planned",
       "GET /api/v1/notifications/requests": "planned (new in 4.3.0)",
       "GET /api/v1/notifications/requests/{id}": "planned (new in 4.3.0)",
       "POST /api/v1/notifications/requests/{id}/accept": "planned (new in 4.3.0)",
@@ -136,7 +133,6 @@
       "POST /api/v1/notifications/requests/accept": "planned (new in 4.3.0)",
       "POST /api/v1/notifications/requests/dismiss": "planned (new in 4.3.0)",
       "GET /api/v1/notifications/requests/merged": "planned (new in 4.3.0)",
-      "GET /api/v1/notifications/unread_count": "planned",
       "GET /api/v2/notifications/policy": "planned (new in 4.3.0)",
       "PATCH /api/v2/notifications/policy": "planned (new in 4.3.0)"
     },

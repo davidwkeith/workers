@@ -103,7 +103,8 @@ Also contributes a read-only `@dwk/mcp` tool (`createActivitypubMcpTools` →
 - **Web Push.** With `webPush`, `#storeInbox` queues a notification in
   `push_queue`, and the alarm sends it (`#processPushes`). What is a notification
   is decided by `notificationRows`, as for the list that the app shows; do not add
-  a second rule. A push cannot be taken back, so `#pushNotification` reads the row
+  a second rule. What the owner dismissed is part of it (`NOT_DISMISSED`): never
+  delete the `inbox` row, because threads and counts read it. A push cannot be taken back, so `#pushNotification` reads the row
   again before each try. The encryption, the message and the D1 table are
   `@dwk/mastodon-api`'s (`createPushSender`). Never log a push address: it names
   the owner's device. Log only the host.

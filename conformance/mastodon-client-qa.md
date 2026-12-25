@@ -242,8 +242,17 @@ and a real device. In Ice Cubes: **Settings**, then **Push Notifications**.
 - [ ] Block that account and mention the owner again: no alert.
 - [ ] Turn off one switch: no alert of that type.
 - [ ] Sign out of the app: no more alerts.
-- [ ] An alert has no avatar, and a tap does not open the post. **Expected, not a
-      bug**, until #681.
+- [ ] Tap the alert of a mention, a like and a boost: the app opens the post, also
+      when the app was closed. The alert of a follow opens the account.
+- [ ] An alert has no avatar. **Expected, not a bug**: see `icon` in
+      `spec/packages/mastodon-api.md`.
+- [ ] The list of notifications shows the owner's post under each like and boost.
+
+Ice Cubes has no button to dismiss a notification. In an app that has one, such as
+Tusky:
+
+- [ ] Clear all notifications. They do not come back after a restart of the app,
+      and the replies are still in the threads.
 
 ## Hashtags (not run yet)
 

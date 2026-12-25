@@ -107,8 +107,8 @@ const TITLES: Readonly<
  * - `access_token` is there: an app with more accounts finds the right one by
  *   it, and Ice Cubes cannot read a message without it.
  * - `icon` is not there. Ice Cubes then shows the message at once. With an icon,
- *   it first asks for the notification by its id, and shows nothing of ours when
- *   the site has no answer: that route is #681.
+ *   it first loads the picture from the other server, and shows nothing of ours
+ *   when the answer is not a picture.
  *
  * A content warning stands in place of the post that it hides.
  */

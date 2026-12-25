@@ -54,6 +54,7 @@ export type {
   BackendSearchQuery,
   BackendSearchResults,
   BackendStatusFilter,
+  BackendUnreadQuery,
   BackendViewer,
   BackendPicture,
   BackendPublishInput,
