@@ -378,6 +378,19 @@ const DEFAULT_REPORT_RETENTION_DAYS = 30;
 const JOIN_DATE_RE =
   /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2}))?$/;
 
+/** Whether `value` is such a date, and one that exists. */
+function isJoinDate(value: unknown): value is string {
+  if (typeof value !== "string" || !JOIN_DATE_RE.test(value)) return false;
+  // `Date.parse` reads February 30 as March 2.
+  const day = value.slice(0, 10);
+  const parsed = new Date(day);
+  return (
+    !Number.isNaN(Date.parse(value)) &&
+    !Number.isNaN(parsed.getTime()) &&
+    parsed.toISOString().slice(0, 10) === day
+  );
+}
+
 const DEFAULT_SOFTWARE: SoftwareInfo = {
   name: "dwk-activitypub",
   version: "0.0.0",
@@ -692,12 +705,7 @@ export function resolveConfig(config: ActivityPubConfig): ResolvedConfig {
   // The join date is sent to every peer. A time without an offset would mean
   // another moment on each host, and free text such as "July 5" is no date.
   const { published } = config.actor;
-  if (
-    published !== undefined &&
-    (typeof published !== "string" ||
-      !JOIN_DATE_RE.test(published) ||
-      Number.isNaN(Date.parse(published)))
-  ) {
+  if (published !== undefined && !isJoinDate(published)) {
     throw new Error(
       "@dwk/activitypub: `actor.published` must be an ISO 8601 date, or a date-time with an offset",
     );

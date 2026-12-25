@@ -3099,31 +3099,38 @@ describe("actor_cache counts migration", () => {
 });
 
 describe("actor_cache first_seen_at migration", () => {
-  it("starts from the last read of the document, and keeps that date", async () => {
+  it("starts from the first contact, or the last read of the document, and keeps that date", async () => {
     const { stub } = freshUser();
     const firstSeen = () =>
-      runInDurableObject(
-        stub,
-        (_instance, state) =>
-          state.storage.sql
-            .exec<{ at: number }>(`SELECT first_seen_at AS at FROM actor_cache`)
-            .one().at,
+      runInDurableObject(stub, (_instance, state) =>
+        state.storage.sql
+          .exec<{ at: number }>(
+            `SELECT first_seen_at AS at FROM actor_cache ORDER BY at`,
+          )
+          .toArray()
+          .map(({ at }) => at),
       );
     await runInDurableObject(stub, (_instance, state) => {
       const { sql } = state.storage;
       sql.exec(`ALTER TABLE actor_cache DROP COLUMN first_seen_at`);
       sql.exec(
-        `INSERT INTO actor_cache (actor, json, fetched_at) VALUES (?, '{}', 1234)`,
+        `INSERT INTO actor_cache (actor, json, fetched_at)
+           VALUES (?, '{}', 1234), ('https://other.example/bob', '{}', 1234)`,
+        REMOTE,
+      );
+      sql.exec(
+        `INSERT INTO followers (actor, inbox, added_at) VALUES (?, NULL, 500)`,
         REMOTE,
       );
     });
     await evictDurableObject(stub);
-    expect(await firstSeen()).toBe(1234);
+    expect(await firstSeen()).toEqual([500, 1234]);
     await runInDurableObject(stub, (_instance, state) => {
       state.storage.sql.exec(`UPDATE actor_cache SET fetched_at = 5678`);
+      state.storage.sql.exec(`DELETE FROM followers`);
     });
     await evictDurableObject(stub);
-    expect(await firstSeen()).toBe(1234);
+    expect(await firstSeen()).toEqual([500, 1234]);
   });
 });
 

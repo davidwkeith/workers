@@ -1,6 +1,10 @@
 import { env, runInDurableObject } from "cloudflare:test";
 import type { MastodonApiEnv } from "@dwk/mastodon-api";
-import { decodeSnowflake, encodeSnowflake } from "@dwk/mastodon-api";
+import {
+  decodeSnowflake,
+  encodeSnowflake,
+  remoteAccountEntity,
+} from "@dwk/mastodon-api";
 import {
   afterEach,
   beforeAll,
@@ -689,25 +693,38 @@ describe("buildMastodonBackend", () => {
       expect(profile?.preferredUsername).toBe("bob");
       expect(profile?.firstSeenAt).toBe(first);
 
-      // A later read, or the end of the post, does not move the date.
-      await runInDurableObject(stubFor(config), (_instance, state) => {
-        const { sql } = state.storage;
-        sql.exec(`UPDATE actor_cache SET first_seen_at = 1000`);
-        sql.exec(`DELETE FROM inbox`);
-      });
-      await readDocument();
-      expect((await backend.actorProfile?.(BOB))?.firstSeenAt).toBe(1000);
-      // An earlier follow does.
-      await runInDurableObject(stubFor(config), (_instance, state) => {
-        state.storage.sql.exec(
-          `INSERT INTO followers (actor, inbox, added_at) VALUES (?, NULL, 500)`,
-          BOB,
-        );
-      });
-      expect((await backend.actorProfile?.(BOB))?.firstSeenAt).toBe(500);
       expect(
         await backend.actorProfile?.("https://remote.example/users/stranger"),
       ).toBeNull();
+    });
+
+    it("keeps the date of the first contact when the follow ends, for any date that cannot be used", async () => {
+      const config = freshConfig();
+      const backend = buildMastodonBackend({ config, actor: testEnv.ACTOR });
+      // `Date.parse` reads this one, but the client API does not.
+      const published = "April 26, 2022";
+      serve({ [BOB]: { ...bobDocs[BOB], published } });
+      const readDocument = (before: string, ...bindings: unknown[]) =>
+        runInDurableObject(stubFor(config), async (instance, state) => {
+          const { sql } = state.storage;
+          sql.exec(before, ...bindings);
+          sql.exec(
+            `INSERT INTO actor_profile_queue (actor, attempts, next_at)
+               VALUES (?, 0, 1) ON CONFLICT(actor) DO UPDATE SET next_at = 1`,
+            BOB,
+          );
+          await instance.alarm();
+        });
+      await readDocument(
+        `INSERT INTO followers (actor, inbox, added_at) VALUES (?, NULL, 500)`,
+        BOB,
+      );
+      await readDocument(`DELETE FROM followers`);
+      const profile = await backend.actorProfile?.(BOB);
+      expect(profile).toMatchObject({ published, firstSeenAt: 500 });
+      expect(remoteAccountEntity(BOB, profile).created_at).toBe(
+        "1970-01-01T00:00:00.500Z",
+      );
     });
 
     it("does not read the counts again with each activity", async () => {

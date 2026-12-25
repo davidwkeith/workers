@@ -186,7 +186,7 @@ export interface BackendActorProfile {
   readonly published?: string;
   /**
    * When the backend first saw the account (epoch ms): the join date of one
-   * whose server sends no `published`, as Mastodon does.
+   * whose server sends no usable `published`, as Mastodon does.
    */
   readonly firstSeenAt?: number;
   /** `manuallyApprovesFollowers`. */
