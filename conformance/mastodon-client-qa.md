@@ -240,6 +240,56 @@ In Ice Cubes, and then in Tusky, with `allowWrites` on:
       timeline either.
 - [ ] Delete the list. The accounts are in the home timeline again.
 
+## Reports (not run yet)
+
+Use a second account of your own, on a Mastodon server where you can read the
+reports. Never report a real person as a test. With `allowWrites` on:
+
+- [ ] In Tusky, report the second account with one post and a comment, and forward
+      it: its server shows one report, with the comment and the post.
+- [ ] That report names your domain as the sender. **Expected, not a bug**: the app
+      calls it anonymized, but this server has only your account to sign with.
+- [ ] Report it again and do not forward it: its server shows nothing new.
+- [ ] In Ice Cubes, report a post: the app closes the form with no error. Nothing
+      goes to the other server. **Expected, not a bug**: Ice Cubes does not ask for
+      that.
+- [ ] Your outbox and your profile do not show a report.
+
+## Direct messages (not run yet)
+
+In Ice Cubes (Messages), and then in Tusky (Direct messages), with `allowWrites`
+on and a second account on another server:
+
+- [ ] After the upgrade, the direct messages from before are there, and none is
+      marked as new.
+- [ ] Send yourself a direct message from the other account: it is at the top, and
+      marked as new. Open it: the mark goes, and does not come back after you start
+      the app again.
+- [ ] Answer in the app: the answer is in the same conversation.
+- [ ] Send a direct message that names a third account too: it is a conversation of
+      its own, with both accounts.
+- [ ] Remove a conversation. Its posts are still in the thread. Send another message
+      in it: a new conversation shows, with only that message.
+- [ ] Mute the other account: its conversation goes. End the mute: it is there again.
+- [ ] A public reply and a followers-only post do not show here.
+- [ ] A new message shows only after you load the list again. **Expected, not a
+      bug**: live updates are a separate task.
+
+## Scheduled posts (not run yet)
+
+In Tusky and then in Phanpy, with `allowWrites` on. Ice Cubes cannot schedule a post
+on the server. Another account on a Mastodon server follows the owner.
+
+- [ ] Write a post with a picture, and schedule it for 10 minutes from now. It is in
+      the list of scheduled posts, and not on the profile.
+- [ ] After that time it is in the home timeline of the other account, one time, with
+      the picture. It is no longer in the list of scheduled posts.
+- [ ] Schedule a post, and change its text and its time in the app: only the new one
+      is in the list, and only that one goes out.
+- [ ] Schedule a post for 6 minutes from now, and delete it: it never goes out.
+- [ ] Schedule a post for 2 minutes from now: the app does not permit it, or shows
+      "The scheduled date must be in the future".
+
 ## Profile editing (not run yet)
 
 `conformance.dwk.io` sets `editableProfile`, so this can be tested there before
@@ -308,6 +358,26 @@ from version 4.3.0 on
 - [ ] Set the policy to "drop" and like a post from a third account: it shows nowhere.
 - [ ] Set all settings back to "accept".
 
+## Grouped notifications (not run yet)
+
+Ice Cubes and Phanpy use the groups for their list only from version 4.3.0 on
+([#698](https://github.com/davidwkeith/workers/issues/698)). The Metrics view of Ice
+Cubes uses them now.
+
+- [ ] The Metrics view of Ice Cubes shows the same numbers of likes, boosts and
+      followers as before. A group counts for the day of its newest notification, so
+      a day can get some from the evening before. On the day of the upgrade, some can
+      count two times, because the app keeps what it read before.
+
+With version 4.3.0, from two other accounts:
+
+- [ ] Like and boost one post from both. The app shows one line for the likes and one
+      for the boosts, with both accounts.
+- [ ] Scroll to the end of the list: no line shows two times.
+- [ ] Like the post from a third account and pull to refresh: the line goes to the
+      top, with three accounts.
+- [ ] In Phanpy, open a group: all its accounts show.
+
 ## Hashtags (not run yet)
 
 In Ice Cubes, and then in Tusky:
@@ -336,6 +406,18 @@ that an account on that server liked and boosted.
 - [ ] Mute the thread of the post, and reply from the Mastodon server: the reply
       is in the thread, with no notification and no alert.
 - [ ] End the mute and reply again: only the second reply gives a notification.
+
+## Live updates (not run yet)
+
+Use Ice Cubes, and Phanpy in a browser. An account that the owner follows is on a
+Mastodon server. Do not refresh the app.
+
+- [ ] Open the home timeline, and post from the Mastodon account: the post appears.
+- [ ] Edit the post there, and then delete it: the app shows each change.
+- [ ] Mention the owner: the notification appears.
+- [ ] Leave the app open for some minutes with nothing new, and post again: the post
+      still appears.
+- [ ] Mute the account and post again: nothing appears.
 
 ## Edit a post (not run yet)
 

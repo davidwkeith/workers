@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 
-import type { MastodonBackend } from "./backend.js";
+import type { BackendEntry, MastodonBackend } from "./backend.js";
 import { api, obtainAccessToken, resetDb, testConfig } from "./test-harness.js";
 
 /** Each route that needs a scope, and the granular scope in Mastodon's docs. */
@@ -27,6 +27,8 @@ const SCOPED: readonly (readonly [string, string])[] = [
   ["/api/v1/statuses/1/context", "read:statuses"],
   ["/api/v1/statuses/1/source", "read:statuses"],
   ["/api/v1/statuses/1/history", "read:statuses"],
+  ["/api/v1/scheduled_statuses", "read:statuses"],
+  ["/api/v1/scheduled_statuses/1", "read:statuses"],
   ["/api/v1/notifications", "read:notifications"],
   ["/api/v2/notifications", "read:notifications"],
   ["/api/v1/notifications/1", "read:notifications"],
@@ -35,6 +37,8 @@ const SCOPED: readonly (readonly [string, string])[] = [
   ["/api/v1/notifications/requests", "read:notifications"],
   ["/api/v1/notifications/requests/1", "read:notifications"],
   ["/api/v1/notifications/requests/merged", "read:notifications"],
+  ["/api/v2/notifications/unread_count", "read:notifications"],
+  ["/api/v2/notifications/follow-1", "read:notifications"],
   ["/api/v1/markers", "read:statuses"],
   ["/api/v1/follow_requests", "read:follows"],
   ["/api/v1/favourites", "read:favourites"],
@@ -49,6 +53,7 @@ const SCOPED: readonly (readonly [string, string])[] = [
   ["/api/v1/timelines/list/1", "read:lists"],
   ["/api/v1/accounts/1/lists", "read:lists"],
   ["/api/v1/conversations", "read:statuses"],
+  ["/api/v1/timelines/direct", "read:statuses"],
   ["/api/v1/preferences", "read:accounts"],
   ["/api/v1/suggestions", "read:accounts"],
   ["/api/v2/suggestions", "read:accounts"],
@@ -66,6 +71,14 @@ const noPolicy = async () => ({
   pendingNotifications: 0,
 });
 
+const like = (id: string): BackendEntry => ({
+  id,
+  activity: { type: "Like", actor: "https://remote.example/users/alice" },
+  receivedAt: 0,
+  objectType: null,
+  relayedBy: null,
+});
+
 /** Holds one post and one like, and finds nothing. */
 const backend: MastodonBackend = {
   account: async () => ({
@@ -73,13 +86,7 @@ const backend: MastodonBackend = {
   }),
   timeline: async () => ({ entries: [] }),
   notifications: async () => ({ entries: [] }),
-  notification: async (id) => ({
-    id,
-    activity: { type: "Like", actor: "https://remote.example/users/alice" },
-    receivedAt: 0,
-    objectType: null,
-    relayedBy: null,
-  }),
+  notification: async (id) => like(id),
   unreadNotifications: async () => 1,
   notificationFilter: {
     policy: noPolicy,
@@ -94,6 +101,14 @@ const backend: MastodonBackend = {
     }),
     answer: async () => 0,
   },
+  notificationGroup: async (key) => ({
+    key,
+    count: 1,
+    latest: like("1"),
+    pageMinId: "1",
+    accounts: [],
+  }),
+  unreadNotificationGroups: async () => 1,
   entry: async (id) => ({
     id,
     activity: {
@@ -123,6 +138,13 @@ const backend: MastodonBackend = {
     delete: async () => {},
     add: async () => null,
     remove: async () => {},
+  },
+  scheduled: {
+    create: async () => ({ refused: 422, message: "" }),
+    page: async () => ({ entries: [] }),
+    get: async (id) => ({ id, scheduledAt: 0, input: { status: "later" } }),
+    reschedule: async () => null,
+    cancel: async () => null,
   },
 };
 

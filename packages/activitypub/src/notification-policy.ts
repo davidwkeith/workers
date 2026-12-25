@@ -223,7 +223,7 @@ export function settle(
 ): void {
   if (decision === "drop") {
     sql.exec(
-      `UPDATE inbox SET filtered = NULL, dismissed_at = ? WHERE seq = ?`,
+      `UPDATE inbox SET filtered = ${FILTERED}, dismissed_at = ? WHERE seq = ?`,
       now,
       seq,
     );

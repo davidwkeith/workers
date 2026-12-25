@@ -150,6 +150,23 @@ const notifications = [
   timeline[2],
 ];
 
+const notificationGroups = [
+  {
+    key: "favourite-100-1",
+    count: 12,
+    latest: notifications[0],
+    pageMinId: "201",
+    accounts: Object.values(actorProfiles),
+  },
+  {
+    key: "follow-1",
+    count: 1,
+    latest: notifications[2],
+    pageMinId: "203",
+    accounts: [actorProfiles[REMOTE]],
+  },
+];
+
 const relationship = (actor) => ({
   actor,
   following: true,
@@ -208,6 +225,40 @@ const list = {
   exclusive: false,
 };
 
+const directPost = entry("120", {
+  to: [`${ORIGIN}/users/owner`],
+  object: note("120"),
+});
+
+const conversation = {
+  id: "1",
+  unread: true,
+  participants: [actorProfiles[REMOTE]],
+  lastPost: directPost,
+};
+
+const scheduledStatus = {
+  id: "1",
+  scheduledAt: AT,
+  input: {
+    status: "Later",
+    visibility: "private",
+    inReplyToId: "100",
+    spoilerText: "Content warning",
+    sensitive: true,
+    pictures: [
+      {
+        url: `${ORIGIN}/api/v1/media/files/${"0".repeat(32)}.png`,
+        mediaType: "image/png",
+        width: 4,
+        height: 2,
+        description: "Alternative text",
+        focus: [0, 0.5],
+      },
+    ],
+  },
+};
+
 const page = (entries) => async () => ({ entries });
 
 /** @type {import("../../packages/mastodon-api/src/backend.js").MastodonBackend} */
@@ -251,12 +302,34 @@ const backend = {
     remove: async () => {},
     timeline: page([timeline[1]]),
   },
+  conversations: {
+    all: page([conversation]),
+    markRead: async () => ({ ...conversation, unread: false }),
+    remove: async () => true,
+    posts: page([directPost]),
+  },
+  scheduled: {
+    create: async (input, scheduledAt) => ({ id: "1", scheduledAt, input }),
+    page: page([scheduledStatus]),
+    get: async () => scheduledStatus,
+    reschedule: async (_id, scheduledAt) => ({
+      ...scheduledStatus,
+      scheduledAt,
+    }),
+    cancel: async () => scheduledStatus,
+  },
   notifications: page(notifications),
   notification: async (id) =>
     notifications.find((item) => item.id === id) ?? null,
   unreadNotifications: async () => 2,
   dismissNotification: async () => true,
   clearNotifications: async () => {},
+  notificationGroups: page(notificationGroups),
+  notificationGroup: async (key) =>
+    notificationGroups.find((group) => group.key === key) ?? null,
+  notificationGroupAccounts: page(Object.values(actorProfiles)),
+  unreadNotificationGroups: async () => 2,
+  dismissNotificationGroup: async () => {},
   entry: async (id) => timeline.find((item) => item.id === id) ?? null,
   context: async () => ({
     ancestors: [ownerPost],
@@ -278,6 +351,7 @@ const backend = {
     followedBy: false,
   }),
   setNote: async (actor, note) => ({ ...relationship(actor), note }),
+  report: async () => ({ id: "1", createdAt: AT }),
   search: async () => ({
     accounts: [actorProfiles[REMOTE]],
     statuses: [ownerPost, timeline[1]],
@@ -330,6 +404,8 @@ const backend = {
     { profile: actorProfiles[REMOTE], until: AT },
     { profile: { actor: "https://remote.example/users/bob" } },
   ]),
+  // `check.mjs` opens no connection.
+  streams: { open: async () => new Response(), close: async () => {} },
 };
 
 const base = {
@@ -494,6 +570,8 @@ const FILTER = "/api/v2/filters";
 const filterPath = (answers) => `${FILTER}/${answers[`POST ${FILTER}`].id}`;
 const filterPartPath = (part) => (answers) =>
   `${FILTER}/${part}/${answers[`POST ${FILTER}/{filter_id}/${part}`].id}`;
+const olderFilterPath = (answers) =>
+  `/api/v1/filters/${answers["POST /api/v1/filters"].id}`;
 
 /** @type {Sample[]} */
 export const SAMPLES = [
@@ -520,6 +598,7 @@ export const SAMPLES = [
   get("GET /api/v1/apps/verify_credentials"),
   get("GET /api/v1/instance"),
   get("GET /api/v2/instance"),
+  get("GET /api/v1/streaming/health"),
   get("GET /api/v1/accounts/verify_credentials"),
   {
     call: "PATCH /api/v1/accounts/update_credentials",
@@ -566,6 +645,17 @@ export const SAMPLES = [
     call: "POST /api/v1/accounts/{id}/note",
     path: `/api/v1/accounts/${REMOTE_ACCOUNT_ID}/note`,
     init: json({ comment: "Met in Lisbon" }),
+  },
+  {
+    call: "POST /api/v1/reports",
+    path: "/api/v1/reports",
+    init: json({
+      account_id: REMOTE_ACCOUNT_ID,
+      status_ids: ["101"],
+      comment: "Sells pills",
+      category: "spam",
+      forward: true,
+    }),
   },
   get(
     "GET /api/v1/accounts/{id}/featured_tags",
@@ -630,6 +720,22 @@ export const SAMPLES = [
       init: { method: "POST", body: new URLSearchParams({ "id[]": "7" }) },
     },
   ]),
+  ...notificationGroups.map(({ key }) =>
+    get(
+      "GET /api/v2/notifications/{group_key}",
+      `/api/v2/notifications/${key}`,
+    ),
+  ),
+  get(
+    "GET /api/v2/notifications/{group_key}/accounts",
+    "/api/v2/notifications/follow-1/accounts",
+  ),
+  get("GET /api/v2/notifications/unread_count"),
+  {
+    call: "POST /api/v2/notifications/{group_key}/dismiss",
+    path: "/api/v2/notifications/follow-1/dismiss",
+    init: { method: "POST" },
+  },
   get("GET /api/v1/statuses", "/api/v1/statuses?id[]=100&id[]=101"),
   get("GET /api/v1/statuses/{id}", "/api/v1/statuses/101"),
   ...["favourited_by", "reblogged_by"].map((list) =>
@@ -717,7 +823,27 @@ export const SAMPLES = [
     path: `/api/v1/follow_requests/${REMOTE_ACCOUNT_ID}/reject`,
     init: { method: "POST" },
   },
+  // One keyword of the filter is one filter here.
   get("GET /api/v1/filters"),
+  {
+    call: "POST /api/v1/filters",
+    path: "/api/v1/filters",
+    init: json({ phrase: "old", context: ["home"], expires_in: 3600 }),
+  },
+  { call: "GET /api/v1/filters/{id}", path: olderFilterPath },
+  {
+    call: "PUT /api/v1/filters/{id}",
+    path: olderFilterPath,
+    init: {
+      ...json({ phrase: "older", context: ["home"], irreversible: true }),
+      method: "PUT",
+    },
+  },
+  {
+    call: "DELETE /api/v1/filters/{id}",
+    path: olderFilterPath,
+    init: { method: "DELETE" },
+  },
   get("GET /api/v2/filters"),
   { call: `GET ${FILTER}/{id}`, path: filterPath },
   ...["keywords", "statuses"].flatMap((part) => [
@@ -747,6 +873,21 @@ export const SAMPLES = [
     path: filterPath,
     init: { method: "DELETE" },
   },
+  get("GET /api/v1/scheduled_statuses"),
+  get("GET /api/v1/scheduled_statuses/{id}", "/api/v1/scheduled_statuses/1"),
+  {
+    call: "PUT /api/v1/scheduled_statuses/{id}",
+    path: "/api/v1/scheduled_statuses/1",
+    init: {
+      ...json({ scheduled_at: "2030-01-01T00:00:00.000Z" }),
+      method: "PUT",
+    },
+  },
+  {
+    call: "DELETE /api/v1/scheduled_statuses/{id}",
+    path: "/api/v1/scheduled_statuses/1",
+    init: { method: "DELETE" },
+  },
   get("GET /api/v1/lists"),
   { call: "POST /api/v1/lists", path: "/api/v1/lists", init: json(list) },
   get("GET /api/v1/lists/{id}", "/api/v1/lists/1"),
@@ -774,6 +915,17 @@ export const SAMPLES = [
   get("GET /api/v1/custom_emojis"),
   get("GET /api/v1/announcements"),
   get("GET /api/v1/conversations"),
+  {
+    call: "POST /api/v1/conversations/{id}/read",
+    path: "/api/v1/conversations/1/read",
+    init: { method: "POST" },
+  },
+  {
+    call: "DELETE /api/v1/conversations/{id}",
+    path: "/api/v1/conversations/1",
+    init: { method: "DELETE" },
+  },
+  get("GET /api/v1/timelines/direct"),
   get("GET /api/v1/favourites"),
   get("GET /api/v1/bookmarks"),
   { ...get("GET /api/v1/preferences"), fixed: true },
@@ -806,6 +958,9 @@ export const SAMPLES = [
 
 const ref = (name) => ({ $ref: `#/components/schemas/${name}` });
 
+/** Answers that are text, not JSON. The schema gives no shape for them. */
+export const TEXT_ANSWERS = { "GET /api/v1/streaming/health": "OK" };
+
 /** Shapes that the schema leaves out, or has wrong. */
 export const ANSWER_SCHEMAS = {
   // The schema gives no shape, although it has the entity.
@@ -814,10 +969,16 @@ export const ANSWER_SCHEMAS = {
   "GET /api/v1/filters": { type: "array", items: ref("V1Filter") },
   // The schema gives no shape. Mastodon answers an empty object.
   "DELETE /api/v1/media/{id}": { type: "object" },
+  "DELETE /api/v1/conversations/{id}": { type: "object", maxProperties: 0 },
   "DELETE /api/v1/lists/{id}": { type: "object", maxProperties: 0 },
   "POST /api/v1/lists/{id}/accounts": { type: "object", maxProperties: 0 },
   "DELETE /api/v1/lists/{id}/accounts": { type: "object", maxProperties: 0 },
-  // The schema also permits a ScheduledStatus, which no sample asks for.
+  "DELETE /api/v1/scheduled_statuses/{id}": {
+    type: "object",
+    maxProperties: 0,
+  },
+  // The schema also permits a ScheduledStatus, which no sample asks for here:
+  // the samples of `scheduled_statuses` have its shape.
   "POST /api/v1/statuses": ref("Status"),
   // The schema gives no shape; the documentation says an empty object.
   "DELETE /api/v1/push/subscription": { type: "object", maxProperties: 0 },
@@ -832,6 +993,11 @@ export const ANSWER_SCHEMAS = {
       { type: "object", maxProperties: 0 },
     ]),
   ),
+  "POST /api/v2/notifications/{group_key}/dismiss": {
+    type: "object",
+    maxProperties: 0,
+  },
+  "DELETE /api/v1/filters/{id}": { type: "object", maxProperties: 0 },
   [`DELETE ${FILTER}/{id}`]: { type: "object", maxProperties: 0 },
   [`DELETE ${FILTER}/keywords/{id}`]: { type: "object", maxProperties: 0 },
   [`DELETE ${FILTER}/statuses/{id}`]: { type: "object", maxProperties: 0 },

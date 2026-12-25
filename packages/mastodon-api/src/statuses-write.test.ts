@@ -213,7 +213,6 @@ describe("POST /api/v1/statuses", () => {
     ["media_ids[]=1", "picture was not found"],
     ["poll[options][]=a&poll[options][]=b", "Polls"],
     ["quoted_status_id=1", "Quote"],
-    ["scheduled_at=2027-01-01T00:00:00Z", "Scheduled"],
     ["visibility=friends", "Visibility"],
   ])("422s %s, and publishes nothing", async (field, message) => {
     await resetDb();

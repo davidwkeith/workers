@@ -24,6 +24,7 @@ import {
   type BackendEditInput,
   type BackendEntry,
   type BackendCursorPage,
+  type BackendGroupQuery,
   type BackendHashtag,
   type BackendHiddenAccount,
   type BackendInteraction,
@@ -31,6 +32,7 @@ import {
   type BackendNotificationFilter,
   type BackendNotificationPolicy,
   type BackendNotificationRequest,
+  type BackendNotificationGroup,
   type BackendPage,
   type BackendPageQuery,
   type BackendPolicyState,
@@ -39,10 +41,12 @@ import {
   type BackendPublishInput,
   type BackendRefusal,
   type BackendRelationship,
+  type BackendReportInput,
   type BackendSearchQuery,
   type BackendSearchResults,
   type BackendStatusFilter,
   type BackendStatusSource,
+  type BackendStreams,
   type MastodonApiConfig,
   type MastodonHandlerEnv,
   type MastodonBackend,
@@ -55,6 +59,7 @@ import {
   objectId,
   objectType,
   type ActivityObject,
+  type ActorProfile,
   type JsonValue,
 } from "./as2.js";
 import {
@@ -71,7 +76,9 @@ import {
 } from "./config.js";
 import { lookupHandle } from "./discovery.js";
 import { currentProfile, forwardedConfig, readProfileEdit } from "./handler.js";
+import { createConversations } from "./mastodon-conversations.js";
 import { createLists } from "./mastodon-lists.js";
+import { createScheduled } from "./mastodon-scheduled.js";
 import type { ActivityPubObject } from "./object.js";
 import { classifyActivity } from "./objects.js";
 import {
@@ -120,6 +127,18 @@ export interface ActivitypubMastodonApiOptions {
   readonly mastodonConfig: Omit<MastodonApiConfig, "backend" | "webPush">;
 }
 
+/**
+ * What the Durable Object needs to render a live event, because the client API
+ * has its own config. It keeps this, so it must be plain JSON.
+ */
+export interface StreamSettings extends Pick<
+  MastodonApiConfig,
+  "account" | "baseUrl"
+> {
+  /** Set while the owner can edit the profile: it then comes from here. */
+  readonly actor?: ActorProfile;
+}
+
 /** What the owner did with a post (`#clientViewer`). */
 export interface ClientViewer {
   readonly liked: boolean;
@@ -146,7 +165,7 @@ interface ClientHeldPost {
  * `object.ts`'s `#listClientEntries`/`#clientEntry`. `activity` arrives
  * already `JSON.parse`d, not a raw string.
  */
-interface ClientEntryRow {
+export interface ClientEntryRow {
   readonly seq: number;
   readonly receivedAt: number;
   readonly activity: Record<string, unknown>;
@@ -210,7 +229,7 @@ function toHeldPost(row: ClientHeldPost): NonNullable<BackendEntry["boost"]> {
  * matching how `object.ts`'s `#classifyClientEntry` and
  * `@dwk/mastodon-api`'s entity mappers read it.
  */
-function toBackendEntry(row: ClientEntryRow): BackendEntry {
+export function toBackendEntry(row: ClientEntryRow): BackendEntry {
   return {
     id: encodeSnowflake(row.receivedAt, row.seq, row.source ?? 0),
     activity: row.activity,
@@ -241,6 +260,20 @@ function toBackendEntry(row: ClientEntryRow): BackendEntry {
     ...toViewer(row.viewer),
   };
 }
+
+/** Wire shape of one group from `__client/notification_groups`. */
+interface ClientGroupRow {
+  readonly key: string;
+  readonly count: number;
+  readonly pageMinId: string;
+  readonly latest: ClientEntryRow;
+  readonly accounts: readonly BackendActorProfile[];
+}
+
+const toBackendGroup = (row: ClientGroupRow): BackendNotificationGroup => ({
+  ...row,
+  latest: toBackendEntry(row.latest),
+});
 
 /**
  * Translate a Mastodon-shaped page query (snowflake cursors) into the DO's
@@ -483,6 +516,43 @@ export function buildMastodonBackend(options: {
     return response.ok;
   };
 
+  /**
+   * Ask `__client/notification_groups`; `null` when there is no such group. The
+   * ids go as they are: only that route compares them.
+   */
+  const askGroups = async <T>(
+    query: Partial<BackendGroupQuery>,
+    extraParams: Readonly<Record<string, string>> = {},
+    init: RequestInit = { headers: internalHeaders() },
+  ): Promise<T | null> => {
+    const url = new URL(`${config.iris.id}/__client/notification_groups`);
+    const params = {
+      limit: query.limit,
+      max_id: query.maxId,
+      since_id: query.sinceId,
+      min_id: query.minId,
+      types: query.types?.join(","),
+      grouped_types: query.groupedTypes?.join(","),
+      actor: query.actor,
+      filtered: query.includeFiltered ? 1 : undefined,
+      ...extraParams,
+    };
+    for (const [name, value] of Object.entries(params)) {
+      if (value !== undefined) url.searchParams.set(name, String(value));
+    }
+    const response = await stub().fetch(new Request(url.toString(), init));
+    if (response.status === 404) {
+      await response.body?.cancel();
+      return null;
+    }
+    if (!response.ok) {
+      throw new Error(
+        `__client/notification_groups failed (${response.status})`,
+      );
+    }
+    return (await response.json()) as T;
+  };
+
   /** The post that a reply answers, or `null` when it is not a held post. */
   const replyTarget = async (id: string): Promise<ReplyTarget | null> => {
     const activity = (await entry(id))?.activity as ActivityObject | undefined;
@@ -584,8 +654,9 @@ export function buildMastodonBackend(options: {
     }
     const { items, first, last } = (await response.json()) as {
       items: Item[];
-      first: number | null;
-      last: number | null;
+      // A string where the number is too large for JavaScript.
+      first: number | string | null;
+      last: number | string | null;
     };
     return {
       entries: items.map(render),
@@ -593,6 +664,30 @@ export function buildMastodonBackend(options: {
       ...(last === null ? {} : { lastCursor: String(last) }),
     };
   }
+
+  /** Send to `__client/<route>`; a `method` makes it a write. */
+  const call = (
+    route: string,
+    params: Readonly<Record<string, string>>,
+    write?: { readonly method: string; readonly body?: unknown },
+  ): Promise<Response> => {
+    const url = new URL(`${config.iris.id}/__client/${route}`);
+    for (const [name, value] of Object.entries(params)) {
+      url.searchParams.set(name, value);
+    }
+    return stub().fetch(
+      new Request(
+        url.toString(),
+        write
+          ? {
+              method: write.method,
+              headers: publishHeaders(),
+              body: JSON.stringify(write.body ?? null),
+            }
+          : { headers: internalHeaders() },
+      ),
+    );
+  };
 
   /** The notification policy, after `change` when that is given. */
   const notificationPolicy = async (
@@ -671,24 +766,7 @@ export function buildMastodonBackend(options: {
   };
 
   const lists = createLists({
-    call: (route, params, write) => {
-      const url = new URL(`${config.iris.id}/__client/${route}`);
-      for (const [name, value] of Object.entries(params)) {
-        url.searchParams.set(name, value);
-      }
-      return stub().fetch(
-        new Request(
-          url.toString(),
-          write
-            ? {
-                method: write.method,
-                headers: publishHeaders(),
-                body: JSON.stringify(write.body ?? null),
-              }
-            : { headers: internalHeaders() },
-        ),
-      );
-    },
+    call,
     members: (id, query, render) =>
       cursorPage(
         "list_members",
@@ -698,6 +776,18 @@ export function buildMastodonBackend(options: {
         render,
       ),
     timeline: (id, query) => listEntries("timeline", query, { list: id }),
+  });
+
+  const conversations = createConversations({
+    write: (id, method) => {
+      const url = new URL(`${config.iris.id}/__client/conversations`);
+      url.searchParams.set("id", id);
+      return stub().fetch(
+        new Request(url.toString(), { method, headers: publishHeaders() }),
+      );
+    },
+    page: (route, query, render) => cursorPage(route, "", query, render),
+    toEntry: toBackendEntry,
   });
 
   /** Read a hashtag, or first follow it or end that. */
@@ -923,12 +1013,15 @@ export function buildMastodonBackend(options: {
       : refusalOf("typed", response);
   };
 
-  /** Publish a post. `known` are handles that need no lookup. */
-  const publish = async (
+  /**
+   * The body of `__client/publish` for a new post, or why it is refused. `known`
+   * are handles that need no lookup.
+   */
+  const compose = async (
     input: BackendPublishInput,
     parent?: ReplyTarget,
     known?: ReadonlyMap<string, Mention>,
-  ): Promise<BackendEntry | BackendRefusal> => {
+  ): Promise<{ readonly body: unknown } | BackendRefusal> => {
     const { visibility = "public" } = input;
     // Whether anyone who has the address can read the post.
     const isOpen = visibility === "public" || visibility === "unlisted";
@@ -954,27 +1047,57 @@ export function buildMastodonBackend(options: {
         message: "Validation failed: Mention who gets this direct post",
       };
     }
-    const body = {
-      ...postBody(input, mentions),
-      visibility,
-      ...(parent ? { inReplyTo: parent.object } : {}),
-      // As in Mastodon, the author gets a reply that does not name them too.
-      ...(parent?.author && isOpen ? { cc: [parent.author] } : {}),
-      ...(parent?.audience && isOpen ? { audience: parent.audience } : {}),
+    return {
+      body: {
+        ...postBody(input, mentions),
+        visibility,
+        ...(parent ? { inReplyTo: parent.object } : {}),
+        // As in Mastodon, the author gets a reply that does not name them too.
+        ...(parent?.author && isOpen ? { cc: [parent.author] } : {}),
+        ...(parent?.audience && isOpen ? { audience: parent.audience } : {}),
+      },
     };
+  };
+
+  /** The same, with the post that `in_reply_to_id` names. */
+  const composeStatus = async (
+    input: BackendPublishInput,
+  ): Promise<{ readonly body: unknown } | BackendRefusal> => {
+    const parent = input.inReplyToId
+      ? await replyTarget(input.inReplyToId)
+      : undefined;
+    return parent === null
+      ? {
+          refused: 404,
+          message:
+            "The post you are trying to reply to does not appear to exist.",
+        }
+      : compose(input, parent);
+  };
+
+  /** What names a request, so that a repeat of it posts nothing. */
+  const requestKey = async (
+    input: unknown,
+    idempotencyKey?: string,
+  ): Promise<string> =>
+    idempotencyKey
+      ? `app:${idempotencyKey}`
+      : `post:${await sha256Hex(JSON.stringify(input))}`;
+
+  /** Publish a composed post. */
+  const publish = async (
+    input: BackendPublishInput,
+    composed: { readonly body: unknown } | BackendRefusal,
+  ): Promise<BackendEntry | BackendRefusal> => {
+    if ("refused" in composed) return composed;
     const url = new URL(`${config.iris.id}/__client/publish`);
-    url.searchParams.set(
-      "key",
-      input.idempotencyKey
-        ? `app:${input.idempotencyKey}`
-        : `post:${await sha256Hex(JSON.stringify(input))}`,
-    );
+    url.searchParams.set("key", await requestKey(input, input.idempotencyKey));
     url.searchParams.set("key_ttl", String(repeatSeconds(input) * 1000));
     const response = await stub().fetch(
       new Request(url.toString(), {
         method: "POST",
         headers: publishHeaders(),
-        body: JSON.stringify(body),
+        body: JSON.stringify(composed.body),
       }),
     );
     if (!response.ok) {
@@ -1056,6 +1179,7 @@ export function buildMastodonBackend(options: {
     followedHashtags: (query) =>
       cursorPage("followed_tags", "", query, (item: BackendHashtag) => item),
     lists,
+    conversations,
     notifications: ({ types, actor: from, includeFiltered, ...query }) =>
       listEntries("notifications", query, {
         ...(types ? { types: types.join(",") } : {}),
@@ -1088,6 +1212,52 @@ export function buildMastodonBackend(options: {
 
     async clearNotifications(): Promise<void> {
       await dismiss(new URL(`${config.iris.id}/__client/dismiss?all=1`));
+    },
+
+    async notificationGroups(query) {
+      const page = await askGroups<{
+        items: ClientGroupRow[];
+        first: string | null;
+        last: string | null;
+      }>(query);
+      return {
+        entries: page!.items.map(toBackendGroup),
+        firstCursor: page!.first ?? undefined,
+        lastCursor: page!.last ?? undefined,
+      };
+    },
+
+    async notificationGroup(key) {
+      const group = await askGroups<ClientGroupRow>({}, { key });
+      return group && toBackendGroup(group);
+    },
+
+    async notificationGroupAccounts(key, query) {
+      const page = await askGroups<{
+        items: BackendActorProfile[];
+        first: string | null;
+        last: string | null;
+      }>(query, { key, accounts: "1" });
+      return (
+        page && {
+          entries: page.items,
+          firstCursor: page.first ?? undefined,
+          lastCursor: page.last ?? undefined,
+        }
+      );
+    },
+
+    async unreadNotificationGroups(query) {
+      const answer = await askGroups<{ count: number }>(query, { count: "1" });
+      return answer!.count;
+    },
+
+    async dismissNotificationGroup(key) {
+      await askGroups(
+        {},
+        { key },
+        { method: "POST", headers: publishHeaders() },
+      );
     },
 
     entry,
@@ -1196,6 +1366,43 @@ export function buildMastodonBackend(options: {
       return relationship(actorIri);
     },
 
+    async report({
+      actor: reported,
+      statusIds,
+      ...report
+    }: BackendReportInput) {
+      const found = await Promise.all(statusIds.map(entry));
+      const posts = found.flatMap((post) => {
+        const { activity, relayedBy } = post ?? {};
+        if (
+          !activity ||
+          (actorIri(activity.actor as JsonValue) !== reported &&
+            relayedBy !== reported)
+        ) {
+          return [];
+        }
+        // A boost has only the address of the activity.
+        const iri =
+          activity.type === "Announce"
+            ? activity.id
+            : objectId(activity.object as JsonValue);
+        return typeof iri === "string" ? [iri] : [];
+      });
+      if (posts.length < statusIds.length) return null;
+      const response = await stub().fetch(
+        new Request(`${config.iris.id}/__client/report`, {
+          method: "POST",
+          headers: publishHeaders(),
+          body: JSON.stringify({ ...report, actor: reported, posts }),
+        }),
+      );
+      if (response.status === 404) return null;
+      if (!response.ok) {
+        throw new Error(`__client/report failed (${response.status})`);
+      }
+      return (await response.json()) as { id: string; createdAt: number };
+    },
+
     async setNote(
       actorIri: string,
       note: string,
@@ -1229,21 +1436,14 @@ export function buildMastodonBackend(options: {
       return relationship(actorIri);
     },
 
-    async publishStatus(
-      input: BackendPublishInput,
-    ): Promise<BackendEntry | BackendRefusal> {
-      const parent = input.inReplyToId
-        ? await replyTarget(input.inReplyToId)
-        : undefined;
-      if (parent === null) {
-        return {
-          refused: 404,
-          message:
-            "The post you are trying to reply to does not appear to exist.",
-        };
-      }
-      return publish(input, parent);
-    },
+    publishStatus: async (input) => publish(input, await composeStatus(input)),
+
+    scheduled: createScheduled({
+      call: (params, write) => call("scheduled", params, write),
+      page: (query, render) => cursorPage("scheduled", "", query, render),
+      compose: composeStatus,
+      requestKey,
+    }),
 
     async editStatus(
       id: string,
@@ -1364,14 +1564,17 @@ export function buildMastodonBackend(options: {
         return response.ok;
       },
 
-      reply: ({ author, ...post }, input) =>
-        author === config.iris.id
-          ? publish(input, post)
-          : publish(
-              input,
-              { ...post, author },
-              new Map([[post.handle, { actor: author, url: post.page }]]),
-            ),
+      reply: async ({ author, ...post }, input) =>
+        publish(
+          input,
+          author === config.iris.id
+            ? await compose(input, post)
+            : await compose(
+                input,
+                { ...post, author },
+                new Map([[post.handle, { actor: author, url: post.page }]]),
+              ),
+        ),
     },
 
     async setInteraction(
@@ -1600,6 +1803,63 @@ async function sha256Hex(value: string): Promise<string> {
     .join("");
 }
 
+/** The connections for live updates, which the Durable Object holds. */
+function createStreams({
+  config,
+  actor,
+  mastodonConfig: { account, baseUrl },
+}: ActivitypubMastodonApiOptions): BackendStreams {
+  const settings: StreamSettings = {
+    account,
+    baseUrl,
+    ...(config.editableProfile ? { actor: config.actor } : {}),
+  };
+  const call = async (
+    init: { readonly method: string; readonly body?: string },
+    params: Readonly<Record<string, string>> = {},
+    upgrade = false,
+  ): Promise<Response> => {
+    const response = await actor.get(actor.idFromName(config.iris.id)).fetch(
+      new Request(
+        `${config.iris.id}/__client/streams?${new URLSearchParams(params)}`,
+        {
+          ...init,
+          headers: {
+            [INTERNAL_HEADERS.config]: JSON.stringify(forwardedConfig(config)),
+            [INTERNAL_HEADERS.internal]: "1",
+            ...(upgrade ? { upgrade: "websocket" } : {}),
+          },
+        },
+      ),
+    );
+    if (response.status !== (upgrade ? 101 : 200)) {
+      throw new Error(
+        `__client/streams failed (${response.status}): ${await response.text()}`,
+      );
+    }
+    // The object cannot sleep while an answer of it is not read.
+    if (!upgrade) await response.body?.cancel();
+    return response;
+  };
+  return {
+    async open(connection, greeting) {
+      // At each connection, so that a new version of the site has its own.
+      await call({ method: "POST", body: JSON.stringify(settings) });
+      return call(
+        { method: "GET" },
+        {
+          connection: JSON.stringify(connection),
+          ...(greeting ? { greeting } : {}),
+        },
+        true,
+      );
+    },
+    async close(tokenHash) {
+      await call({ method: "DELETE" }, { token: tokenHash });
+    },
+  };
+}
+
 /**
  * Compose `@dwk/mastodon-api`'s router over this package's internal DO seam
  * (mirrors `createSolidPodWebdav`'s *export* shape — a factory returning a
@@ -1618,7 +1878,10 @@ export function createActivitypubMastodonApi(
   const backend = buildMastodonBackend({ config, actor });
   return createMastodonApi({
     ...mastodonConfig,
-    backend,
+    backend: {
+      ...backend,
+      streams: createStreams(options),
+    },
     ...(config.webPush ? { webPush: config.webPush } : {}),
   });
 }

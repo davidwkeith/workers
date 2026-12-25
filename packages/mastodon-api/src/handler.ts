@@ -21,7 +21,13 @@ import {
 } from "./accounts-more.js";
 import { handleCreateApp, handleVerifyAppCredentials } from "./apps.js";
 import type { MastodonApiConfig, MastodonHandlerEnv } from "./config.js";
+import {
+  handleConversations,
+  handleReadConversation,
+  handleRemoveConversation,
+} from "./conversations.js";
 import { mastodonError, recordNotFound } from "./errors.js";
+import { FILTER_V1_ID_ROUTES, FILTER_V1_ROUTES } from "./filters-v1.js";
 import { FILTER_ID_ROUTES, FILTER_ROUTES } from "./filters.js";
 import {
   handleFollowRequestRespond,
@@ -49,10 +55,16 @@ import {
 import { handleGetMarkers, handleSaveMarkers } from "./markers.js";
 import { handleMedia, handleMediaFile, handleUploadMedia } from "./media.js";
 import {
+  handleDismissGroup,
+  handleGetGroup,
+  handleGroupAccounts,
+  handleGroupedNotifications,
+  handleUnreadGroupCount,
+} from "./notification-groups.js";
+import {
   handleClearNotifications,
   handleDismissNotification,
   handleGetNotification,
-  handleGroupedNotifications,
   handleNotifications,
   handleUnreadCount,
 } from "./notifications.js";
@@ -71,6 +83,13 @@ import {
   handleGetPush,
   handleUpdatePush,
 } from "./push.js";
+import { handleCreateReport } from "./reports.js";
+import {
+  handleCancelScheduled,
+  handleGetScheduledStatus,
+  handleReschedule,
+  handleScheduledStatuses,
+} from "./scheduled-statuses.js";
 import { handleAccountSearch, handleSearch } from "./search.js";
 import { handleGetStatus, handleGetStatusContext } from "./statuses.js";
 import {
@@ -85,6 +104,7 @@ import {
   handleStatuses,
 } from "./statuses-more.js";
 import { handleCreateStatus, handleDeleteStatus } from "./statuses-write.js";
+import { handleStreaming, handleStreamingHealth } from "./streaming.js";
 import { stubRouteEntries } from "./stubs.js";
 import {
   handleFollowedTags,
@@ -92,6 +112,7 @@ import {
   handleSetTagFollowing,
 } from "./tags.js";
 import {
+  handleDirectTimeline,
   handleHomeTimeline,
   handleLinkTimeline,
   handleListTimeline,
@@ -132,15 +153,20 @@ const ROUTES: ReadonlyMap<string, RouteHandler> = new Map<string, RouteHandler>(
     ["GET /api/v1/timelines/home", handleHomeTimeline],
     ["GET /api/v1/timelines/public", handlePublicTimeline],
     ["GET /api/v1/timelines/link", handleLinkTimeline],
+    ["GET /api/v1/timelines/direct", handleDirectTimeline],
+    ["GET /api/v1/conversations", handleConversations],
     ["GET /api/v1/followed_tags", handleFollowedTags],
+    ...FILTER_V1_ROUTES,
     ["GET /api/v1/statuses", handleStatuses],
     ...FILTER_ROUTES,
     ["POST /api/v1/statuses", handleCreateStatus],
+    ["GET /api/v1/scheduled_statuses", handleScheduledStatuses],
     ["POST /api/v1/media", handleUploadMedia],
     ["POST /api/v2/media", handleUploadMedia],
     ["GET /api/v1/notifications", handleNotifications],
     ["GET /api/v2/notifications", handleGroupedNotifications],
     ["GET /api/v1/notifications/unread_count", handleUnreadCount],
+    ["GET /api/v2/notifications/unread_count", handleUnreadGroupCount],
     ["POST /api/v1/notifications/clear", handleClearNotifications],
     ["GET /api/v2/notifications/policy", handleGetPolicy],
     ["PATCH /api/v2/notifications/policy", handleUpdatePolicy],
@@ -158,12 +184,15 @@ const ROUTES: ReadonlyMap<string, RouteHandler> = new Map<string, RouteHandler>(
     ["GET /api/v1/bookmarks", (ctx) => handleInteractedWith(ctx, "bookmark")],
     ["GET /api/v1/blocks", (ctx) => handleHiddenAccounts(ctx, "blocked")],
     ["GET /api/v1/mutes", (ctx) => handleHiddenAccounts(ctx, "muted")],
+    ["POST /api/v1/reports", handleCreateReport],
     ["GET /api/v1/lists", handleLists],
     ["POST /api/v1/lists", handleCreateList],
     ["POST /api/v1/push/subscription", handleCreatePush],
     ["GET /api/v1/push/subscription", handleGetPush],
     ["PUT /api/v1/push/subscription", handleUpdatePush],
     ["DELETE /api/v1/push/subscription", handleDeletePush],
+    ["GET /api/v1/streaming", handleStreaming],
+    ["GET /api/v1/streaming/health", handleStreamingHealth],
     ["GET /oauth/authorize", handleAuthorize],
     ["POST /oauth/token", handleToken],
     ["POST /oauth/revoke", handleRevoke],
@@ -188,6 +217,9 @@ const DYNAMIC_ROUTES: readonly [string, RegExp, DynamicRouteHandler][] = [
   ["PUT", /^\/api\/v1\/statuses\/([^/]+)$/, handleEditStatus],
   ["GET", /^\/api\/v1\/statuses\/([^/]+)\/source$/, handleStatusSource],
   ["GET", /^\/api\/v1\/statuses\/([^/]+)\/history$/, handleStatusHistory],
+  ["GET", /^\/api\/v1\/scheduled_statuses\/([^/]+)$/, handleGetScheduledStatus],
+  ["PUT", /^\/api\/v1\/scheduled_statuses\/([^/]+)$/, handleReschedule],
+  ["DELETE", /^\/api\/v1\/scheduled_statuses\/([^/]+)$/, handleCancelScheduled],
   ...(["favourite", "reblog", "bookmark"] as const).flatMap((kind) =>
     [true, false].map((active): (typeof DYNAMIC_ROUTES)[number] => [
       "POST",
@@ -227,6 +259,19 @@ const DYNAMIC_ROUTES: readonly [string, RegExp, DynamicRouteHandler][] = [
     "POST",
     /^\/api\/v1\/notifications\/(\d+)\/dismiss$/,
     handleDismissNotification,
+  ],
+  // Each key has a hyphen, and `policy` is another call in Mastodon. Only the
+  // first hyphen can match, so that a long path of them costs nothing.
+  ["GET", /^\/api\/v2\/notifications\/([^/-]+-[^/]+)$/, handleGetGroup],
+  [
+    "GET",
+    /^\/api\/v2\/notifications\/([^/-]+-[^/]+)\/accounts$/,
+    handleGroupAccounts,
+  ],
+  [
+    "POST",
+    /^\/api\/v2\/notifications\/([^/-]+-[^/]+)\/dismiss$/,
+    handleDismissGroup,
   ],
   [
     "GET",
@@ -278,6 +323,8 @@ const DYNAMIC_ROUTES: readonly [string, RegExp, DynamicRouteHandler][] = [
   ["POST", /^\/api\/v1\/lists\/([^/]+)\/accounts$/, handleAddToList],
   ["DELETE", /^\/api\/v1\/lists\/([^/]+)\/accounts$/, handleRemoveFromList],
   ["GET", /^\/api\/v1\/accounts\/([^/]+)\/lists$/, handleAccountLists],
+  ["POST", /^\/api\/v1\/conversations\/([^/]+)\/read$/, handleReadConversation],
+  ["DELETE", /^\/api\/v1\/conversations\/([^/]+)$/, handleRemoveConversation],
   // Ice Cubes asks for `/api/v1/tags/<name>/`.
   ["GET", /^\/api\/v1\/tags\/([^/]+)\/?$/, handleGetTag],
   ...[true, false].map((following): (typeof DYNAMIC_ROUTES)[number] => [
@@ -319,6 +366,7 @@ const DYNAMIC_ROUTES: readonly [string, RegExp, DynamicRouteHandler][] = [
     /^\/api\/v1\/follow_requests\/([^/]+)\/reject$/,
     (ctx, id) => handleFollowRequestRespond(ctx, id, "reject"),
   ],
+  ...FILTER_V1_ID_ROUTES,
   ...FILTER_ID_ROUTES,
 ];
 

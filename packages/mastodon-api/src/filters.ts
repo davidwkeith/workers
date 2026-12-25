@@ -1,6 +1,7 @@
 /**
  * `/api/v2/filters` — the owner says which posts an app hides, by keyword or one
- * by one. What a filter does to a post is in `filter-match.ts`.
+ * by one. What a filter does to a post is in `filter-match.ts`, and the calls for
+ * older apps are in `filters-v1.ts`.
  *
  * The writes are part of the opt-in write surface (`config.allowWrites`).
  *
@@ -45,7 +46,7 @@ const MAX_EXPIRES_IN_SECONDS = 100 * 366 * 24 * 60 * 60;
 /** The filters that a page of posts is compared with. */
 export async function statusFilters({
   env,
-}: RouteContext): Promise<readonly StatusFilter[]> {
+}: Pick<RouteContext, "env">): Promise<readonly StatusFilter[]> {
   return activeFilters(await createFilterStore(env).list(), Date.now());
 }
 
@@ -77,10 +78,10 @@ async function refuseFilters(
   return refuseUnlessOwner(ctx, `${access}:filters`);
 }
 
-/** Thrown for a request with a wrong value; the route answers `422`. */
 class InvalidFilter extends Error {}
 
-const invalid = (message: string): never => {
+/** Refuses a request with a wrong value; {@link filterHandler} answers `422`. */
+export const invalid = (message: string): never => {
   throw new InvalidFilter(`Validation failed: ${message}`);
 };
 
@@ -99,7 +100,10 @@ function requiredText(value: unknown, name: string, max: number): string {
 }
 
 /** What the request sets on a filter; what it does not name is left out. */
-function readSettings(params: Params, now: number): Partial<FilterSettings> {
+export function readSettings(
+  params: Params,
+  now: number,
+): Partial<FilterSettings> {
   const { title, context, filter_action: action, expires_in: end } = params;
   const contexts = [
     ...new Set(asList(context).map((item) => asText(item)?.trim() ?? "")),
@@ -137,7 +141,7 @@ function readSettings(params: Params, now: number): Partial<FilterSettings> {
 }
 
 /** The settings of a new filter. */
-function newSettings(settings: Partial<FilterSettings>): FilterSettings {
+export function newSettings(settings: Partial<FilterSettings>): FilterSettings {
   const { title, context, action = "warn", expiresAt = null } = settings;
   if (title === undefined) return invalid("Title can't be blank");
   if (!context) return invalid("Context None or invalid context supplied");
@@ -145,7 +149,7 @@ function newSettings(settings: Partial<FilterSettings>): FilterSettings {
 }
 
 /** What the request sets on a keyword; what it does not name is left out. */
-function readKeyword({
+export function readKeyword({
   keyword,
   whole_word: wholeWord,
 }: Params): Partial<NewKeyword> {
@@ -159,7 +163,7 @@ function readKeyword({
 }
 
 /** A new keyword. It is a whole word when the request does not say, as in Mastodon. */
-function newKeyword({
+export function newKeyword({
   keyword,
   wholeWord = true,
 }: Partial<NewKeyword>): NewKeyword {
@@ -203,7 +207,7 @@ function readKeywordChanges(
 }
 
 /** What one route does, after the check of the token. */
-type FilterRoute = (
+export type FilterRoute = (
   request: {
     readonly ctx: RouteContext;
     readonly store: FilterStore;
@@ -219,7 +223,7 @@ type FilterHandler = (ctx: RouteContext, id?: string) => Promise<Response>;
  * The handler of a route. `null` from `route` is a `404`, and anything else is
  * the JSON of the answer.
  */
-function filterHandler(
+export function filterHandler(
   access: "read" | "write",
   route: FilterRoute,
 ): FilterHandler {
@@ -300,7 +304,7 @@ const addKeyword: FilterRoute = async ({ ctx, store, filters }, filterId) => {
 };
 
 /** The keyword with this id, and the filter that has it. */
-function findKeyword(
+export function findKeyword(
   filters: readonly FilterRecord[],
   id: string,
 ): { filter: FilterRecord; keyword: KeywordRecord } | null {

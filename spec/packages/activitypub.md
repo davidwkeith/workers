@@ -123,7 +123,8 @@ large media; bodies **MUST** stream and **MUST NOT** be buffered in the DO.
   sets `inbox.dismissed_at`; all of them move the `kv` entry
   `notificationsClearedSeq` up to the last `inbox` row, and later rows are above
   it. `notificationRows` leaves both out, so the list, a single entry
-  (`__client/notification`), the unread count (`__client/unread`) and Web Push
+  (`__client/notification`), the unread count (`__client/unread`), the groups
+  (`__client/notification_groups`) and Web Push
   agree. The rows MUST stay: threads, counts and the backfeed read them.
 - **A like or a boost names the post by an address**, and the client reads add
   the post from the copy that the actor holds. They never use a copy inside the
@@ -785,8 +786,11 @@ the composer, so a composer that only reads the catalog cannot mount it.
 
 - **Durable Object namespace** for the per-actor class (exported by this package).
 - **R2 bucket** for media bodies.
-- **D1 database `AUTH_DB`**, only with `webPush`: the push subscriptions of
-  [`@dwk/mastodon-api`](mastodon-api.md). The handler fails loudly without it.
+- **D1 database `AUTH_DB`**, only with `webPush` or with
+  `createActivitypubMastodonApi`: the push subscriptions and the access tokens of
+  [`@dwk/mastodon-api`](mastodon-api.md). The Worker that has the Durable Object
+  needs the binding, because the object sends the pushes and the
+  [live updates](#live-updates). Each handler fails loudly without it.
 - A **queue** (optional) for outbound delivery fan-out.
 
 ## Config
@@ -852,6 +856,16 @@ missing there is queued for the alarm.
 **Private notes** are rows in `account_note`, read with the relationship. They
 are never part of an activity or a document.
 
+**Reports by the owner** (`__client/report`) are rows in `client_report`. Each says
+if it was forwarded. A forwarded one is a `Flag` in the form that
+[Mastodon sends](https://github.com/mastodon/mastodon/blob/v4.3.0/app/serializers/activitypub/flag_serializer.rb):
+the comment in `content`, the account and then the posts in `object`, and no `to`. It
+MUST go to the account's own `inbox` alone, and MUST NOT be in the outbox. When the
+account moved, it goes to the old address, whose server has the posts. No route
+reads the rows, and the alarm MUST delete each one after `reportRetentionDays`
+(30 by default). For the
+reports that others send, see [Owner report review](#owner-follower-control-447).
+
 ## Client search
 
 The search behind [`@dwk/mastodon-api`](./mastodon-api.md#search) has two parts.
@@ -897,6 +911,26 @@ of a remote actor's `followers`, `following` and `outbox` collections (same
 origin as the actor only, never their pages), at most every 6 hours per actor
 and for 5 actors per alarm run.
 
+## Grouped notifications
+
+`__client/notification_groups` (internal, `notification-groups.ts`) gives the
+notifications of the client API in groups. What the app gets is in
+[its spec](mastodon-api.md#grouped-notifications).
+
+- A group has one type (`favourite`, `reblog` or `follow`), one post of the owner
+  for the first two, and one period of 12 hours. The periods start at 0:00 and
+  12:00 UTC. Mastodon also ends a group after 12 hours, but it starts one with the
+  first notification, and keeps the start.
+- **Nothing is stored for a group.** The key has all that is necessary to find the
+  rows: `favourite-{status id}-{period}`, `follow-{period}`. So a row is in the same
+  group each time, also a row that is older than this feature.
+- A group MUST count only what the list of notifications shows, with the same SQL.
+  A dismissed activity, or one from a muted account, is in none.
+- A like or a boost of a post that the app cannot open, for example a deleted one,
+  has no group.
+- One page reads 10,000 notifications at most. The cursor is the last row that was
+  read, so the next page goes on from there.
+
 ## Notification policy
 
 Which notifications the owner's Mastodon apps show (`notification-policy.ts`). What the
@@ -907,7 +941,10 @@ app gets is in [its spec](mastodon-api.md#notification-policy).
 - **It is decided once, in `#storeInbox`**, for a row that is a notification. The
   activity MUST be stored in each case: threads, counts and the backfeed read it.
   `inbox.filtered` is `NULL` for one that shows, and 1 for one that waits in the request
-  of its account. A dropped one gets `dismissed_at`, as when the owner dismisses it.
+  of its account. A dropped one has 1 too, and `dismissed_at`, as when the owner
+  dismisses it.
+- A direct post with `filtered` is not in the [conversations](#conversations), as in
+  Mastodon, until the owner accepts its account.
 - The age of an account is `published` in its actor document. For a server that sends
   none, it is the time of the first contact.
 - **An account that is not known yet:** when only its age can decide, `filtered` is 2.
@@ -952,6 +989,37 @@ sent, and when.
 - The key is persisted in the Durable Object, like `integrityKey`, because an alarm
   can start with no request. It is deleted, and the queue emptied, when the config
   has no `webPush` any more.
+
+## Live updates
+
+The actor's Durable Object holds the WebSockets of the owner's Mastodon apps and
+sends them what is new. [`@dwk/mastodon-api`](mastodon-api.md#live-updates) has the
+protocol, the streams and the scopes. This package decides what is new.
+
+- The object MUST use the
+  [WebSocket Hibernation API](https://developers.cloudflare.com/durable-objects/best-practices/websockets/),
+  so that an open app does not keep it in memory. All that it knows about a
+  connection is in the attachment of the socket.
+- An event goes out only for what the lists show: a post when the home timeline has
+  it, and a notification when the list of notifications has it. The same SQL
+  decides both. So a blocked or muted account and a muted thread send nothing. One that
+  the [notification policy](#notification-policy) filters sends nothing, and one that
+  waits for the age of its account goes out when that is known.
+- What the owner writes, edits or deletes sends an event too, for the other apps. A
+  post that is stored with `skipDelivery` sends none, because it is old.
+- An `Update` from a peer sends `status.update` with the id of the post. One that a
+  group relayed and that its origin did not confirm yet sends nothing: the lists do
+  not use its text either.
+- `delete` goes out when an author deletes a post, a moderator removes one from a
+  group of the owner, or the origin of a relayed post does not have it.
+- When the author is new here, the event waits for the first try to read their
+  profile, about one second. An app keeps the name that the event has.
+- Without the binding `AUTH_DB` in the Worker of the object, a connection MUST NOT
+  open: no event could go out, and an app with an open connection may stop asking.
+- Nothing waits for an event: not the answer to the peer, nor a delivery. One that
+  fails is logged (`activitypub.stream.failed`) and lost.
+- The address and the account of the client API are in its own config, so each new
+  connection stores them in the object.
 
 ## Pinned posts
 
@@ -1043,6 +1111,55 @@ in the DO, with no fetch, and nothing is sent to anyone.
 - The home timeline leaves out each row that a member of an exclusive list shows:
   its own, or what it relayed as a group. The profile of the account, the
   notifications and the public timelines do not change.
+
+## Conversations
+
+The owner's direct messages in the Mastodon client API (`client-conversations.ts`).
+All of it is SQL in the DO, with no fetch, and nothing is sent to anyone.
+
+- **`client_direct`** has a row for each stored `Create` of a direct post. It is
+  written with the post. A direct post names readers, and neither the Public
+  collection nor a followers collection, in the activity and in the object, `bto`,
+  `bcc` and `audience` included. One in
+  the `inbox` MUST also name the owner, or answer a post of the owner. What a group
+  relayed is never direct.
+- **`client_conversation`** has a row for each thread and set of participants. The
+  thread is the address of the first post in it that is known, found through the
+  held posts above (at most 40). When a post arrives after its replies, their
+  conversations join its thread.
+- **Triggers delete the row of a post** with its `inbox` row, or when a `Delete` by
+  the owner goes into the `outbox`. A conversation goes with its last post.
+- To remove a conversation deletes its row, and `client_direct.conversation` becomes
+  `NULL`. The row of the post stays, so that the next reply finds the thread.
+- `__client/conversations` lists them, marks one as read (`POST`) or removes it
+  (`DELETE`), and `__client/direct` lists the posts. A write needs the publish
+  marker, like the other client writes. The order and the cursors are status ids.
+- The first request after the upgrade fills both tables once from the stored posts.
+  All of those count as read, because nothing says which ones the owner read.
+
+## Scheduled posts
+
+A post from a Mastodon app that goes out later
+([`@dwk/mastodon-api`](mastodon-api.md#scheduled-posts)) is a row of
+`scheduled_post` until then (`client-scheduled.ts`). It is in no other table, so no
+collection, count, search or timeline can show it.
+
+- `__client/scheduled` lists, makes, moves and drops them. A write needs the publish
+  marker, like the other client writes.
+- The row has the whole body of `__client/publish`. The adapter makes it when the
+  post is scheduled: it looks up the handles and the post that a reply answers. Thus
+  the alarm needs no other server to publish.
+- The table is one of the queues that arm the alarm. When the time comes, one
+  transaction deletes the row, inserts the `Create` in the outbox and queues its
+  deliveries. So a second alarm finds nothing to do, and a run that dies halfway
+  publishes nothing. The id of the activity is chosen when the post is scheduled,
+  and the outbox has each id one time.
+- `published` is the time when the post went out, not the time that the owner chose.
+  An alarm can be some seconds late.
+- A post that cannot be stored waits 5 minutes and is tried again. It does not hold
+  up the others. The log event is `activitypub.scheduled_post.failed`.
+- The addresses of the actor are kept in `kv` (`iris`), because an alarm can start
+  with no request and thus no config.
 
 ## Multi-platform interop (design)
 

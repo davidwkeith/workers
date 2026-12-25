@@ -20,8 +20,8 @@ profile: see `editableProfile` in `@dwk/activitypub`).
 - `GET /api/v1/accounts/verify_credentials` — the owner account (live counts
   arrive with the phase-2 backend; zeros until then).
 - `GET`/`POST /api/v1/markers` — saved read positions, persisted in D1.
-- A data-driven roster of valid-but-empty stubs (`conversations`,
-  `custom_emojis`, …) that real clients call at startup.
+- A data-driven roster of valid-but-empty stubs (`custom_emojis`,
+  `announcements`, …) that real clients call at startup.
 
 The read surface (timelines, notifications, statuses) arrives in phase 2 via
 the `MastodonBackend` seam, implemented by `@dwk/activitypub`'s
@@ -90,6 +90,10 @@ With `allowWrites: true` in the config, an app that the owner approved with the
   position and other data about the owner are taken out before a file is stored.
   Anyone who has the address of a picture can see it, also when the post is
   private, as in Mastodon
+- write a post now that goes out later: `scheduled_at` in `POST /api/v1/statuses`,
+  at least 5 minutes ahead. `GET /api/v1/scheduled_statuses` lists the posts that
+  wait, `PUT /api/v1/scheduled_statuses/:id` changes the time and `DELETE` cancels
+  the post. Nobody else can see the post before its time
 - edit a post that came from an app: `PUT /api/v1/statuses/:id`. It cannot change
   who sees the post
 - delete a post that came from an app: `DELETE /api/v1/statuses/:id`. An app can
@@ -110,19 +114,29 @@ With `allowWrites: true` in the config, an app that the owner approved with the
   `POST /api/v1/lists/:id/accounts` to add accounts. A list has a timeline of its
   own, and with `exclusive` its accounts are not in the home timeline. Nobody else
   knows about it
+- mark a direct conversation as read, or take it out of the list:
+  `POST /api/v1/conversations/:id/read` and `DELETE /api/v1/conversations/:id`. The
+  posts stay
 - remove a follower: `POST /api/v1/accounts/:id/remove_from_followers`
 - keep a private note about an account: `POST /api/v1/accounts/:id/note`
 - choose which notifications to filter, and accept or dismiss the accounts that
   wait: `PATCH /api/v2/notifications/policy`, and `POST
   /api/v1/notifications/requests/:id/accept` and `/dismiss`
+- report an account to its server: `POST /api/v1/reports`. When the app forwards the
+  report, it goes to that server alone. The app can call the copy anonymous, but the
+  moderators there see that it comes from you. A report that is not forwarded
+  only goes into your storage. You cannot read it there, and `@dwk/activitypub`
+  deletes each report after `reportRetentionDays` (30 days)
 - answer follow requests: `POST /api/v1/follow_requests/:id/authorize` and
   `/reject`
 - filter posts by a keyword, or one by one: the calls under
   [`/api/v2/filters`](https://docs.joinmastodon.org/methods/filters/). Your server
-  marks a post that matches, and the app hides it. Nothing is sent to anyone
-- dismiss notifications: `POST /api/v1/notifications/:id/dismiss` and
-  `POST /api/v1/notifications/clear`. The replies, likes and boosts stay on the
-  posts
+  marks a post that matches, and the app hides it. Nothing is sent to anyone.
+  Older apps can use `/api/v1/filters` for the same filters
+- dismiss notifications: `POST /api/v1/notifications/:id/dismiss`,
+  `POST /api/v1/notifications/clear`, and `POST
+  /api/v2/notifications/:group_key/dismiss` for a group. The replies, likes and
+  boosts stay on the posts
 
 Without it, each of these answers `404`. A stolen token can then do these things
 too, until you revoke it.
@@ -137,6 +151,21 @@ does, and its README tells how to make the key. Set `webPush` there and not here
 
 A different backend can send with `createPushSender`. Messages are encrypted for
 the app, and an app that you sign out gets no more of them.
+
+## Live updates
+
+An open app shows new posts and notifications at once, without a refresh. It uses
+the [WebSocket address](https://docs.joinmastodon.org/methods/streaming/#websocket)
+`/api/v1/streaming`, which both instance documents give. The streams are `user` and
+`user:notification`.
+
+The backend must hold the connections. `@dwk/activitypub` does, with no
+configuration, in the Durable Object of the actor. A different backend needs the
+`streams` member of `MastodonBackend`, and sends with `sendStreamEvent`.
+
+If your Worker puts headers on each response, give a `101` response back as it is, or
+copy it with `new Response(null, response)`. A copy without the `webSocket` closes
+the connection.
 
 ## Spec
 

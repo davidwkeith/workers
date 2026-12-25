@@ -52,9 +52,9 @@ calls stay out and when the reported version goes up.
 | `GET`/`POST /api/v1/markers` | account token | D1 `mastodon_markers` |
 | stub roster (below) | per-route | static bodies |
 
-**Stubs** (`200`, empty-but-valid, data-driven roster): `/api/v1/filters`,
+**Stubs** (`200`, empty-but-valid, data-driven roster):
 `/api/v1/custom_emojis` (public),
-`/api/v1/announcements`, `/api/v1/follow_requests`, `/api/v1/conversations`,
+`/api/v1/announcements`, `/api/v1/follow_requests`,
 `/api/v1/preferences` (defaults
 object), `/api/v1/trends/{tags,statuses,links}` (public, as in Mastodon), and
 `/api/v1/suggestions` and `/api/v2/suggestions`. The last five are what the
@@ -111,9 +111,10 @@ routes are in the next section.
 | --- | --- |
 | `accounts/verify_credentials` | `read:accounts` or `profile` |
 | `accounts/:id`, `accounts/:id/followers`, `accounts/:id/following`, `accounts/search`, `accounts/lookup`, `preferences`, `suggestions` (v1 and v2) | `read:accounts` |
-| `timelines/home`, `timelines/public`, `timelines/tag/:hashtag`, `timelines/link`, `statuses` (several by id), `statuses/:id`, `statuses/:id/context`, `statuses/:id/source`, `statuses/:id/history`, `statuses/:id/favourited_by`, `statuses/:id/reblogged_by`, `accounts/:id/statuses`, `conversations`, `markers` | `read:statuses` |
+| `timelines/home`, `timelines/public`, `timelines/tag/:hashtag`, `timelines/direct`, `timelines/link`, `statuses` (several by id), `statuses/:id`, `statuses/:id/context`, `statuses/:id/source`, `statuses/:id/history`, `statuses/:id/favourited_by`, `statuses/:id/reblogged_by`, `accounts/:id/statuses`, `scheduled_statuses`, `scheduled_statuses/:id`, `conversations`, `markers` | `read:statuses` |
 | `POST markers` | `write:statuses` |
-| `notifications` (v1 and v2), `notifications/:id`, `notifications/unread_count` | `read:notifications` |
+| `notifications` (v1 and v2), `notifications/:id`, `notifications/:group_key` (v2), `notifications/unread_count` (v1 and v2) | `read:notifications` |
+| `notifications/:group_key/accounts` (v2) | `read:notifications` or `write:notifications`: [Mastodon's documentation](https://docs.joinmastodon.org/methods/grouped_notifications/#get-group-accounts) has the second one, and [its code](https://github.com/mastodon/mastodon/blob/v4.3.0/app/controllers/api/v2/notifications/accounts_controller.rb) the first |
 | `search` (v2) | `read:search` |
 | `notifications/policy` (v2), `notifications/requests`, `notifications/requests/:id`, `notifications/requests/merged` | `read:notifications` |
 | `accounts/relationships`, `accounts/familiar_followers`, `follow_requests`, `followed_tags` | `read:follows` or `follow` |
@@ -124,13 +125,15 @@ routes are in the next section.
 | `filters` (v1 and v2), and each filter, keyword and post in it | `read:filters` |
 | `lists`, `lists/:id`, `lists/:id/accounts`, `accounts/:id/lists`, `timelines/list/:id` | `read:lists` |
 | `push/subscription` (all methods) | `push` |
+| `streaming` | any valid token of the owner; [each stream](#live-updates) has its scope |
 | `apps/verify_credentials`, `accounts/:id/featured_tags`, `announcements` | any valid token |
 | `accounts` (several by id) | no token, or a token with `read:accounts` |
-| `instance` (v1 and v2), `custom_emojis`, `trends/*`, `tags/:name` | no token |
+| `instance` (v1 and v2), `custom_emojis`, `trends/*`, `tags/:name`, `streaming/health` | no token |
 
 - Without the scope the answer is `403` with Mastodon's text:
   `{"error": "This action is outside the authorized scopes"}`.
-- The read routes, `POST markers` and the two that dismiss notifications check in
+- The read routes, `POST markers`, the three that dismiss notifications and the two
+  that change a conversation check in
   Mastodon's order: `401` without a valid token, then `403`, then `422` for an
   app-level token on a route that needs the owner. The other write routes check the owner (`422`) before the
   scope (`403`).
@@ -175,8 +178,9 @@ That extension is therefore **opt-in and owner-scoped**, not on by default:
     post. A `direct` post that names nobody is `422` too.
   - `media_ids` names at most 4 uploaded [pictures](#pictures), which show in
     that order.
-  - What the package cannot do yet is `422`, never a post without it: `poll`,
-    `quoted_status_id` and `scheduled_at`. `language` is ignored.
+  - `scheduled_at` keeps the post for later: see [Scheduled posts](#scheduled-posts).
+  - What the package cannot do yet is `422`, never a post without it: `poll` and
+    `quoted_status_id`. `language` is ignored.
   - A blank text without a picture is `422`, and so is one over 500 characters, counted [as
     Mastodon does](https://docs.joinmastodon.org/user/posting/#text): 23 for a
     web address, and a mention without its server.
@@ -209,6 +213,9 @@ That extension is therefore **opt-in and owner-scoped**, not on by default:
   before this was kept, they come from the HTML.
 - **`GET /api/v1/statuses/:id/history`** answers each version of a held post, oldest
   first, also of someone else's post. Neither call needs `allowWrites`.
+- **`PUT`** and **`DELETE /api/v1/scheduled_statuses/:id`**, with the scope
+  `write:statuses` (`MastodonBackend.scheduled?`): see
+  [Scheduled posts](#scheduled-posts).
 - **`POST /api/v1/statuses/:id/favourite`, `/reblog`, `/bookmark`** and their
   undos (`/unfavourite`, `/unreblog`, `/unbookmark`), with the scope
   `write:favourites`, `write:statuses` or `write:bookmarks`. Backed by `MastodonBackend.setInteraction?`, which MUST send
@@ -232,6 +239,9 @@ That extension is therefore **opt-in and owner-scoped**, not on by default:
 - **`POST /api/v1/lists`**, **`PUT`** and **`DELETE /api/v1/lists/:id`**, and
   **`POST`** and **`DELETE /api/v1/lists/:id/accounts`**, with the scope
   `write:lists` (`MastodonBackend.lists?`): see [Lists](#lists).
+- **`POST /api/v1/conversations/:id/read`** and
+  **`DELETE /api/v1/conversations/:id`**, with the scope `write:conversations`
+  (`MastodonBackend.conversations?`): see [Conversations](#conversations).
 - **`POST /api/v1/accounts/:id/block`, `/mute`** and their undos (`/unblock`,
   `/unmute`), with the scope `write:blocks` or `write:mutes`, or Mastodon's
   older `follow`. Each answers the new `Relationship`. The owner's own account
@@ -255,12 +265,16 @@ That extension is therefore **opt-in and owner-scoped**, not on by default:
   - The activity behind it MUST stay stored. The thread, the counts of the post
     and the backfeed still read it. Nothing is sent to anyone.
   - An id that the list does not show is `404`, also a second time.
+- **`POST /api/v2/notifications/:group_key/dismiss`**, with the same scope and the
+  same rules, for each notification that is in the group at that time
+  (`MastodonBackend.dismissNotificationGroup?`). A new one makes the group again,
+  without the old ones. A key that names no group is no error, as in Mastodon.
 - **`PATCH /api/v2/notifications/policy`** and the four `POST` calls under
   **`/api/v1/notifications/requests`**, with the scope `write:notifications`
   (`MastodonBackend.notificationFilter?`; see
   [Notification policy](#notification-policy)). They check in the same order as the
   calls that dismiss a notification.
-- **`POST`, `PUT` and `DELETE` under `/api/v2/filters`**, with the scope
+- **`POST`, `PUT` and `DELETE` under `/api/v2/filters` and `/api/v1/filters`**, with the scope
   `write:filters`: see [Filters](#filters). They need no backend method.
 - **Backend seam:** `MastodonBackend.publishStatus?`, `.editStatus?`,
   `.deleteStatus?`, `.statusSource?` and `.statusHistory?`
@@ -301,6 +315,8 @@ That extension is therefore **opt-in and owner-scoped**, not on by default:
   anyone.
 - In both, the owner's own account is `403`, and an id that names no remote
   account is `404`.
+- **`POST /api/v1/reports`**, with the scope `write:reports`
+  (`MastodonBackend.report?`): see [Reports](#reports).
 
 - **`PATCH /api/v1/accounts/update_credentials`** (the owner edits the
   profile): has its own opt-in, not `allowWrites`, so a deployment can allow it
@@ -367,9 +383,71 @@ same.
 - Parameters come from the query, a form or JSON. Ice Cubes puts a new keyword in
   the query of its `POST`.
 
+**Older apps** use the
+[version 1 calls](https://docs.joinmastodon.org/methods/filters/#get-v1): `GET`
+and `POST /api/v1/filters`, and `GET`, `PUT` and `DELETE /api/v1/filters/:id`.
+They MUST show and change the same stored filters, and have the same scopes and
+opt-in. The entity is `V1::Filter`.
+
+- One keyword is one version 1 filter, with the id of the keyword. A filter that
+  has only posts does not show.
+- `POST` makes a filter with one keyword, and the `phrase` is its title too.
+  `irreversible` is the action `hide`. As in Mastodon 4, the server drops nothing
+  for it.
+- `PUT` on a keyword that has others beside it changes `phrase` and `whole_word`
+  only. A change of `context`, `irreversible` or `expires_in` is `422`, because it
+  would change the other keywords, which the app does not show there.
+- The title changes with the `phrase` only when both are the same and the filter
+  has no other keyword. Mastodon always replaces it, and a title that the owner
+  gave in a newer app would be lost.
+- `DELETE` removes the keyword. With the last one the filter goes too, when it has
+  no posts. Mastodon keeps an empty filter then.
+
 A new route that answers with a post MUST give the filters to `statusEntity`
 (`statusFilters` in `filters.ts`). Without them, the app shows what the owner
 does not want to see.
+
+## Scheduled posts
+
+The owner writes a post in an app and chooses when it goes out
+([Mastodon's documentation](https://docs.joinmastodon.org/methods/scheduled_statuses/)).
+`MastodonBackend.scheduled?` keeps the post and publishes it. Without it, a new
+post with a time is `422`, `GET /api/v1/scheduled_statuses` is `[]`, and the other
+three calls are `404`.
+
+| Endpoint | Answer |
+| --- | --- |
+| `POST /api/v1/statuses` with `scheduled_at` | the `ScheduledStatus`, not a `Status` |
+| `GET /api/v1/scheduled_statuses` | the posts that wait, the latest made first, in pages (20, at most 40) with a `Link` |
+| `GET /api/v1/scheduled_statuses/:id` | one of them; `404` once it is out |
+| `PUT /api/v1/scheduled_statuses/:id` | the same with a new `scheduled_at`. Nothing else can change: an app deletes the post and makes a new one |
+| `DELETE /api/v1/scheduled_statuses/:id` | `{}`. The post never goes out |
+
+- **The post goes out one time**, and the same people get it as without
+  `scheduled_at`. Before that, nobody else can see it or learn of it. Its id as a
+  `Status` is a new one, and `created_at` is the time when it went out.
+- **The time** MUST be more than 5 minutes from now, for a new post and for a change;
+  otherwise it is `422` with Mastodon's text. Mastodon publishes a new post at once
+  when its time is in the past. Here that is `422` too, because a post that goes out
+  cannot be taken back. A time without a zone is in UTC, as in Mastodon. A text that
+  is not an ISO 8601 date and time is `422`.
+- **What is wrong is refused at once:** a post that could not go out now is refused
+  when it is scheduled, because later nobody would learn of it. So the handles are
+  looked up then, and not when the post goes out. A reply goes out also when the
+  post that it answers was deleted in the meantime; Mastodon drops it without a word.
+- **Limit:** 300 posts wait at most, as in Mastodon. Mastodon's limit of 25 for one
+  day is against spam, and it has no use for one owner.
+- **Two presses make one post**, as for a post that goes out now. The time is part of
+  the request.
+- **Pictures** belong to the post from the start, so nothing deletes them. After a
+  `DELETE` they are free for one more day. Tusky changes a scheduled post by a
+  `DELETE` and a new post with the same pictures.
+- **`params`** has what the app sent. `visibility` always has a value, because Tusky
+  refuses `null`. `in_reply_to_id` is text and not a number: JavaScript would round a
+  number of this size. `application_id` is always 0; Mastodon's documentation says to
+  ignore it.
+- `allowWrites` stops a change, but not a post that waits already. To stop that one,
+  the owner cancels it before `allowWrites` goes off.
 
 ## Pictures
 
@@ -502,6 +580,45 @@ must be able to read the token again. The database MUST NOT hold it as text. It 
 sealed with AES-GCM, and the key for that comes from the VAPID private key, which
 is not in the database. A copy of the database alone is thus of no use to sign in.
 
+## Live updates
+
+An app opens one WebSocket and gets new posts and notifications on it, as in
+[Mastodon's streaming API](https://docs.joinmastodon.org/methods/streaming/#websocket).
+This package has the protocol (`streaming.ts`). The backend holds the connections
+(`MastodonBackend.streams`), because it knows when something is new. Without
+`streams`, both routes answer `404` and the instance documents give no address.
+
+- `GET /api/v1/streaming` with `Upgrade: websocket` opens the connection.
+  `?stream=` subscribes at once. Without the upgrade the answer is `400`: the HTTP
+  streams are
+  [left out](../mastodon-client-api.md#calls-that-are-left-out).
+- The token comes in `Authorization`, or as the first `Sec-WebSocket-Protocol`,
+  which the answer MUST repeat, because a browser closes the connection otherwise.
+  Mastodon also takes `access_token` from the query. This package MUST NOT: an
+  address goes into logs.
+- `GET /api/v1/streaming/health` answers `OK` as text.
+
+The app sends `{"type": "subscribe", "stream": "user"}`, or `unsubscribe`. Only an
+error has an answer, for example `{"error": "Unknown stream type", "status": 400}`.
+Other messages are ignored.
+
+| Stream | Scope | Events |
+| --- | --- | --- |
+| `user` | `read:statuses` | `update`, `status.update` and `delete`; with `read:notifications` also those of the next row |
+| `user:notification` | `read:notifications` | `notification`, and `status.update` for a post that is only in a notification |
+
+- An event is `{"stream": ["user"], "event": "update", "payload": "…"}`. The payload
+  is the JSON text of the same `Status` or `Notification` that the REST route gives,
+  with the owner's [filters](#filters). For `delete` it is the id of the post.
+- An edit has the `id` that the post had when it was new.
+- The other streams of Mastodon (`public`, `hashtag`, `list`, `direct`) and the
+  events `filters_changed`, `conversation` and `notifications_merged` are not there.
+- The connection record has the hash of the token and never the token. `POST
+  /oauth/revoke` closes the connections of the token (code `1008`). Each event also
+  reads the token from the database again, and MUST NOT go to one that is revoked.
+- An event can get lost, for example while the app has no network. The lists of the
+  REST routes stay the truth, and an app reads them when it connects.
+
 ## Bio text (`markdown.ts`)
 
 `source.note` is what a client puts in its edit box, so it MUST be text and not
@@ -531,8 +648,8 @@ because other servers show it.
   configured `account` for the name, bio and fields, wherever the owner's
   account is shown.
 - **`Instance` v1**: `uri`, `title`, `short_description`, `description`,
-  `email`, `version` (`"4.2.0 (compatible; dwk-workers/<v>)"`), `urls: {}`
-  (**no streaming URL**), `stats`, `thumbnail`, `languages`,
+  `email`, `version` (`"4.2.0 (compatible; dwk-workers/<v>)"`), `urls`
+  (`{streaming_api}` with [live updates](#live-updates), else `{}`), `stats`, `thumbnail`, `languages`,
   `registrations:false`, `approval_required:true`, `invites_enabled:false`,
   `configuration` (as in v2, without `translation`), `contact_account:null`,
   `rules:[]`.
@@ -540,7 +657,8 @@ because other servers show it.
   `description`, `usage.users.active_month`, `thumbnail.url`
   (transparent-pixel data URI fallback), `languages`,
   `configuration{accounts,statuses,media_attachments,polls,translation}` (and
-  `vapid{public_key}` with `webPush`),
+  `vapid{public_key}` with `webPush`, `urls{streaming}` with
+  [live updates](#live-updates)),
   `registrations{enabled:false,approval_required,message}`,
   `contact{email,account}`, `rules:[]`. `media_attachments` has the limits for
   pictures, `0` for each video limit, and no types where nothing can be uploaded.
@@ -584,8 +702,12 @@ entry endpoints) rather than erroring.
 | `GET /api/v1/followed_tags` | account token | `MastodonBackend.followedHashtags()`, the latest first, with `Link` cursors that belong to the list; without it `[]` |
 | `GET /api/v1/lists`, `GET /api/v1/accounts/:id/lists` | account token | `MastodonBackend.lists.all()`; without it `[]` (see [Lists](#lists)) |
 | `GET /api/v1/lists/:id`, `GET /api/v1/lists/:id/accounts`, `GET /api/v1/timelines/list/:id` | account token | `MastodonBackend.lists`: `.get()`, `.members()` and `.timeline()`; `404` for a list that is not there |
+| `GET /api/v1/conversations`, `GET /api/v1/timelines/direct` | account token | `MastodonBackend.conversations`: `.all()` and `.posts()`; without it `[]` (see [Conversations](#conversations)) |
 | `GET /api/v1/notifications` | account token | `MastodonBackend.notifications()` |
-| `GET /api/v2/notifications` | account token | `MastodonBackend.notifications()`, as `GroupedNotificationsResults` (see below) |
+| `GET /api/v2/notifications` | account token | `MastodonBackend.notificationGroups()`, as `GroupedNotificationsResults`; without it, `.notifications()`, each in a group of its own (see [Grouped notifications](#grouped-notifications)) |
+| `GET /api/v2/notifications/:group_key` | account token | `MastodonBackend.notificationGroup()`: one group, in the shape of the list, or `404` |
+| `GET /api/v2/notifications/:group_key/accounts` | account token | `MastodonBackend.notificationGroupAccounts()`: everyone who caused the group, the latest first, with `Link` cursors that belong to the list; `404` for a key that names none |
+| `GET /api/v2/notifications/unread_count` | account token | `MastodonBackend.unreadNotificationGroups()`, like the v1 one, but for groups; `404` without a backend member |
 | `GET /api/v1/notifications/:id` | account token | `MastodonBackend.notification(id)`: one entry of the list, or `404`; `404` without a backend member |
 | `GET /api/v1/notifications/unread_count` | account token | `MastodonBackend.unreadNotifications()` from the saved `notifications` marker; `404` without a backend member (see below) |
 | `GET /api/v1/statuses/:id` | account token | `MastodonBackend.entry(id)` |
@@ -625,17 +747,6 @@ account's page leaves out a boost whose post is not held, and a group-relayed
 post until its origin confirmed it. On the group's own page, such a post is a
 boost by the group.
 
-`GET /api/v2/notifications` is there for the Metrics view of Ice Cubes, which
-asks for it whatever the server's version, and shows zeros on a `404`. Each
-notification is a group of one, with the `ungrouped-{id}` key that Mastodon uses
-for a notification it does not group. A larger group would have to count its
-members on every page, which the backend seam cannot do. `limit` is 40 by default and 80
-at most. `most_recent_notification_id` is a JSON number, as Mastodon sends it
-(its documentation says string), with every digit of the snowflake. The other
-v2 notification routes (`unread_count`, `:group_key`) are not there,
-so the `version` string MUST stay below `4.3`: from that version clients use
-them and the grouped list in place of the v1 one.
-
 `GET /api/v1/notifications/unread_count` answers `{ "count": n }`: the entries of
 the list that are newer than the `notifications` marker, or all of them when no app
 saved one. It applies the same three filters as the list. `limit` is where it
@@ -653,6 +764,37 @@ List endpoints (all `timelines/*`, `notifications`,
 (opaque decimal snowflake strings) and
 answer an RFC 8288 `Link: rel="next"/"prev"` header built from the
 returned page's first/last ids, Mastodon's own pagination convention.
+
+### Grouped notifications
+
+[`GET /api/v2/notifications`](https://docs.joinmastodon.org/methods/grouped_notifications/)
+gives the likes of one post as one group, the boosts of one post as one, and the
+new followers as one. A mention stands alone, with the key `ungrouped-{id}`.
+
+- **`notifications_count` is the whole group**, on whatever page the app reads. It
+  is smaller only when the app itself asks for one account (`account_id`).
+- **A group is in the list once**, where its newest notification is. Mastodon can
+  show the older part of a group again on a later page. Ice Cubes does not remove
+  such a copy, so this list has none. After a refresh with `since_id`, a group that
+  got a new notification is there again, in full, and the app replaces the old one.
+- `page_min_id` is the oldest notification of the group that is not older than the
+  page, as in Mastodon. `sample_account_ids` has the latest 8 accounts at most.
+- `grouped_types[]` limits which types have groups. `types[]`, `exclude_types[]`,
+  `account_id` and the cursors work as in the v1 list. `limit` is 40 by default and
+  80 at most, and it counts groups.
+- `expand_accounts=partial_avatars` changes nothing: all accounts are complete.
+- `most_recent_notification_id` is a JSON number, as Mastodon sends it (its
+  documentation says string), with every digit of the snowflake. Ice Cubes decodes
+  nothing else.
+- `unread_count` counts the groups that have a notification after the
+  `notifications` marker.
+- **The reported version stays below `4.3`** until
+  [#698](https://github.com/davidwkeith/workers/issues/698). From that version
+  on, apps use all of these routes in place of the v1 list. The Metrics view of Ice
+  Cubes uses the grouped list with each version.
+
+[`@dwk/activitypub`](activitypub.md#grouped-notifications) decides what is in one
+group.
 
 ### Notification policy
 
@@ -689,7 +831,7 @@ The backend decides about each one when it arrives, so a change is for the next 
 - **The list leaves filtered notifications out**, and so do the unread count and the
   push alerts. `include_filtered=true` shows them. So does `account_id`, because apps
   read the notifications of a request that way. `GET /api/v1/notifications/:id` finds
-  them too.
+  them too. The calls for one group do not.
 
 [`@dwk/activitypub`](activitypub.md#notification-policy) keeps the policy.
 
@@ -763,6 +905,37 @@ and read the posts of each list alone. A list MUST NOT be sent to anyone.
 - `lists/:id/accounts` has 40 accounts by default and 80 at most. `limit=0` gives
   all of them with no `Link`, which Ice Cubes and Tusky ask for.
 
+### Conversations
+
+The owner's direct messages, as
+[conversations](https://docs.joinmastodon.org/methods/conversations/). Nothing here
+is sent to anyone, and nobody but the owner can read it: an app-level token gets
+`422`, because an app gets that with no owner approval.
+
+- **Only direct posts.** A direct post names its readers, and neither the public nor
+  a list of followers. It is from the owner, or it names the owner, like the mention
+  in the notifications.
+- **One conversation** is the direct posts of one thread with the same readers, as
+  in Mastodon. A reply with one reader more or less is in another one. `accounts`
+  has the author and the readers without the owner, and at most 20 of them.
+  Mastodon has only the accounts that the text mentions.
+- **`unread`** becomes `true` with each post from another account, and `false` when
+  an app marks the conversation as read or the owner writes in it after the last post. A post by a muted
+  account or in a muted thread does not change it.
+- **To remove a conversation deletes no posts.** They stay in their thread and in
+  `timelines/direct`. The next post in the thread makes a new conversation, with a
+  new id and without the older posts.
+- `last_status` is the latest post that is not deleted, with the text of its last
+  edit. An edit does not move the conversation. One without posts is gone.
+- The one with the latest post is first, with 20 in a page and 40 at most. The
+  `Link` cursors are the ids of the last posts, as in Mastodon, and not those of the
+  conversations.
+- A blocked account hides each conversation that it is in, until the owner ends the
+  block; Mastodon deletes them. The posts of a muted account do not show, and
+  neither does a conversation with muted accounts alone.
+- **`GET /api/v1/timelines/direct`** has the same posts one by one. Mastodon removed
+  this call in 3.0.0.
+
 ### Followers and following
 
 `accounts/:id/followers` and `/following` give the lists of the owner, and those
@@ -816,6 +989,31 @@ another account would show that the owner has a tie to it. For the same reason,
   anyone. A thread is known as far as its posts are held
   ([details](activitypub.md#muted-threads)).
 
+### Reports
+
+`POST /api/v1/reports` [reports](https://docs.joinmastodon.org/methods/reports/) an
+account, and posts of it, and answers a `Report`. This server has no moderators, so
+only the moderators of the other server can act on a report.
+
+- With `forward`, the report MUST go to the server of the account, and to no other.
+  Without it, the backend keeps the report, and nothing MUST be sent. `forward` is
+  `false` when it is absent, as in Mastodon. No call reads a report again, so the
+  backend SHOULD delete it after some time.
+- **It is not anonymous.** Mastodon signs a forwarded report with an account of the
+  server, and apps such as Tusky and Elk call the copy "anonymized". A one-person
+  server has only the owner's account, so the other moderators see who reports.
+- They get the comment and the addresses of the account and the posts. As in
+  Mastodon, they do not get the `category`.
+- Each of `status_ids` MUST be a held post of the account, or a post that the
+  account relayed as a group; else the answer is `404` and nothing is kept or sent.
+  At most 40 posts, and 1000 characters in the comment.
+- The server has no rules. So `category=violation` or a `rule_ids` is `422`, as in
+  Mastodon for a rule that is not there. `forward_to_domains`, which only Mastodon's
+  own web page sends, is ignored.
+- The parameters can be in a form, in JSON or in the query: Ice Cubes puts them in
+  the query. It sends no `forward`, so its reports are only kept.
+- The owner's own account is `403`, and an id that names no remote account is `404`.
+
 ### Search
 
 `GET /api/v2/search` answers `{accounts, statuses, hashtags}` from what this
@@ -850,7 +1048,8 @@ it builds a synthetic internal `Request` to the owning actor's Durable
 Object (`__stats`, `__client/timeline` — with `source=1` for the optional
 `ownStatuses()` method, which skips the inbox scan and pages only owner
 outbox posts — `__client/notifications`,
-`__client/entry`, carrying `INTERNAL_HEADERS.config` +
+`__client/entry`, `__client/streams`, which answers `101` with the WebSocket —
+carrying `INTERNAL_HEADERS.config` +
 `INTERNAL_HEADERS.internal`) rather than holding an in-DO closure —
 the `mcp-tools.ts`/`syndication.ts` internal-fetch pattern, not
 `createSolidPodWebdav`'s. `@dwk/mastodon-api` itself never computes a

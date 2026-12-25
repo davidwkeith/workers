@@ -39,11 +39,6 @@
       "PATCH /api/v1/collections/{id}": "planned (new in 4.6.0)",
       "DELETE /api/v1/collections/{id}": "planned (new in 4.6.0)"
     },
-    "conversations": {
-      "GET /api/v1/conversations": "stub",
-      "DELETE /api/v1/conversations/{id}": "planned",
-      "POST /api/v1/conversations/{id}/read": "planned"
-    },
     "custom_emojis": {
       "GET /api/v1/custom_emojis": "stub"
     },
@@ -66,19 +61,6 @@
       "POST /api/v1/featured_tags": "planned",
       "DELETE /api/v1/featured_tags/{id}": "planned",
       "GET /api/v1/featured_tags/suggestions": "planned"
-    },
-    "filters": {
-      "GET /api/v1/filters": "stub",
-      "POST /api/v1/filters": "planned",
-      "GET /api/v1/filters/{id}": "planned",
-      "PUT /api/v1/filters/{id}": "planned",
-      "DELETE /api/v1/filters/{id}": "planned"
-    },
-    "grouped_notifications": {
-      "GET /api/v2/notifications/{group_key}": "planned (new in 4.3.0)",
-      "GET /api/v2/notifications/{group_key}/accounts": "planned (new in 4.3.0)",
-      "POST /api/v2/notifications/{group_key}/dismiss": "planned (new in 4.3.0)",
-      "GET /api/v2/notifications/unread_count": "planned"
     },
     "health": {
       "GET /health": "left out: no app that we examined uses it"
@@ -114,15 +96,6 @@
       "DELETE /api/v1/profile/avatar": "planned",
       "DELETE /api/v1/profile/header": "planned"
     },
-    "reports": {
-      "POST /api/v1/reports": "planned"
-    },
-    "scheduled_statuses": {
-      "GET /api/v1/scheduled_statuses": "planned",
-      "GET /api/v1/scheduled_statuses/{id}": "planned",
-      "PUT /api/v1/scheduled_statuses/{id}": "planned",
-      "DELETE /api/v1/scheduled_statuses/{id}": "planned"
-    },
     "statuses": {
       "PUT /api/v1/statuses/{id}/interaction_policy": "planned (new in 4.5.0)",
       "GET /api/v1/statuses/{id}/quotes": "planned (new in 4.5.0)",
@@ -133,7 +106,6 @@
       "GET /api/v1/streaming/direct": "left out: apps use the WebSocket address, and an open HTTP stream keeps the Durable Object in memory",
       "GET /api/v1/streaming/hashtag": "left out: apps use the WebSocket address, and an open HTTP stream keeps the Durable Object in memory",
       "GET /api/v1/streaming/hashtag/local": "left out: apps use the WebSocket address, and an open HTTP stream keeps the Durable Object in memory",
-      "GET /api/v1/streaming/health": "planned",
       "GET /api/v1/streaming/list": "left out: apps use the WebSocket address, and an open HTTP stream keeps the Durable Object in memory",
       "GET /api/v1/streaming/public": "left out: apps use the WebSocket address, and an open HTTP stream keeps the Durable Object in memory",
       "GET /api/v1/streaming/public/local": "left out: apps use the WebSocket address, and an open HTTP stream keeps the Durable Object in memory",
@@ -149,9 +121,6 @@
     "tags": {
       "POST /api/v1/tags/{id}/feature": "planned (new in 4.4.0)",
       "POST /api/v1/tags/{id}/unfeature": "planned (new in 4.4.0)"
-    },
-    "timelines": {
-      "GET /api/v1/timelines/direct": "planned"
     },
     "trends": {
       "GET /api/v1/trends/links": "stub",

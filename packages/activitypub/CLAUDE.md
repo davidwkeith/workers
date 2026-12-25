@@ -112,10 +112,30 @@ Also contributes a read-only `@dwk/mcp` tool (`createActivitypubMcpTools` →
   and keeps the result in `inbox.filtered`. A new read of notifications MUST go
   through `#shownNotifications`, which leaves the filtered ones out. In the alarm
   `#config` can be `null`: the held ones are decided there, so do not read it.
+- **Grouped notifications.** `notification-groups.ts` finds the rows of a group from
+  its key, and stores nothing. Apps keep the keys, so never change how one is made.
+  Read `inbox` there through `INBOX`, which names the index: without it, SQLite
+  reads the whole table for each group.
+- **Live updates.** `client-streams.ts` holds the WebSockets of the apps, with
+  hibernation: keep nothing about a connection in memory, only in its attachment.
+  `#streamRow` sends what the lists show, with their own tests (`#isInHome`,
+  `#findNotification`); do not add a second rule. Code that stores, changes or
+  removes a post must send its event too. Never `await` one in the path of a
+  request, and read or cancel the body of each answer of the object, because an
+  open one keeps it in memory. `#config` can be `null` in `#streamPublished`, as for
+  scheduled posts.
+- **Scheduled posts.** `client-scheduled.ts` has the posts from an app that go out
+  later; `#publishScheduled` publishes them from the alarm with the same
+  `#storePost` as `#clientPublish`. Its transaction must stay free of an `await`, or
+  a post can go out twice or not at all. `#config` can be `null` there: use
+  `#iris()` in `#storePost` and in what it calls.
 - **Lists of accounts.** `client-lists.ts` has the owner's lists. A member must be
   followed: the trigger `client_list_unfollow` removes it with its `following` row,
   so never replace that `DELETE` with an update of the row. Code that follows a new
   address in place of an old one calls `#lists.move` first.
+- **Conversations.** `client_direct` is an index of the direct posts, and
+  `#keepDirectPost` alone decides what gets there: call it wherever a `Create` is
+  stored. Triggers delete its rows with the post.
 - **Public and hashtag timelines.** `post_tag` is an index of the hashtags of all
   stored posts, private ones too. Never answer from it alone: `#publicPost` decides
   what is public. Write to it wherever a `Create` or `Update` is stored
@@ -123,6 +143,10 @@ Also contributes a read-only `@dwk/mcp` tool (`createActivitypubMcpTools` →
   row with a post is deleted.
 - **Pinned posts.** `<actor>/collections/featured` is public. `#pinnedPosts` checks
   at each read that anyone can read the post; never serve the `Pin` rows without it.
+- **Reports by the owner.** `#clientReport` sends the `Flag` straight to the
+  account's own inbox. Never write one to the outbox, or send it with
+  `#deliverAddressed`: followers would get it. `GET <actor>/reports` has only what
+  others report.
 - **Muted threads.** `#storeInbox` dismisses what arrives in one, so nothing else
   has to know about the mute. Do not add a check to `notificationRows`.
 - **Remote interactions.** `createRemoteInteraction` (`remote-interaction.ts`) is

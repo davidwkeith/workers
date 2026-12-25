@@ -152,6 +152,16 @@ describe("the notification policy", () => {
       `Create ${BOB}`,
       `Like ${BOB}`,
     ]);
+    const groups = async (query: Json = {}) =>
+      (
+        await owner.backend.notificationGroups!({ ...PAGE, ...query })
+      ).entries.map(({ count, latest }) => [latest.activity.type, count]);
+    expect(await groups()).toEqual([["Like", 1]]);
+    expect(await groups({ includeFiltered: true })).toEqual([
+      ["Follow", 1],
+      ["Create", 1],
+      ["Like", 2],
+    ]);
     // An app opens one by its id, also when it waits.
     const [entry] = (
       await owner.backend.notifications({ ...PAGE, includeFiltered: true })
@@ -285,6 +295,29 @@ describe("the notification policy", () => {
 });
 
 describe("the requests of accounts", () => {
+  it("keeps a filtered direct post out of the conversations until its account is accepted", async () => {
+    const { backend, filter, mention } = await makeInbox();
+    const authors = async () => [
+      (await backend.conversations!.all(PAGE)).entries.map(({ participants }) =>
+        participants.map(({ actor }) => actor),
+      ),
+      (await backend.conversations!.posts(PAGE)).entries.length,
+    ];
+    await filter.setPolicy({ privateMentions: "filter" });
+    await mention(ALICE, {}, []);
+    await filter.setPolicy({ privateMentions: "drop" });
+    await mention(BOB, {}, []);
+    expect(await authors()).toEqual([[], 0]);
+
+    const { entries } = await filter.requests(PAGE);
+    expect(entries.map(({ profile }) => profile.actor)).toEqual([ALICE]);
+    await filter.answer(
+      entries.map(({ id }) => id),
+      "accept",
+    );
+    expect(await authors()).toEqual([[[ALICE]], 1]);
+  });
+
   it("shows an accepted account now and from then on", async () => {
     const owner = await makeInbox();
     await owner.filter.setPolicy({ notFollowing: "filter" });

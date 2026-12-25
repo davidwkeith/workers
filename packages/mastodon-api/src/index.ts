@@ -39,6 +39,7 @@ export type {
   BackendProfileField,
   BackendProfileUpdate,
   BackendCursorPage,
+  BackendGroupQuery,
   BackendHashtag,
   BackendHeldPost,
   BackendHiddenAccount,
@@ -47,6 +48,7 @@ export type {
   BackendPage,
   BackendNotificationFilter,
   BackendNotificationPolicy,
+  BackendNotificationGroup,
   BackendNotificationQuery,
   BackendNotificationRequest,
   BackendPageQuery,
@@ -66,14 +68,26 @@ export type {
   BackendPicture,
   BackendPublishInput,
   BackendRefusal,
+  BackendReportInput,
   Visibility,
 } from "./backend.js";
 export { MAX_PINNED_STATUSES, repeatSeconds } from "./backend.js";
+export type {
+  BackendConversation,
+  BackendConversations,
+} from "./backend-conversations.js";
 export type {
   BackendList,
   BackendLists,
   BackendListSettings,
 } from "./backend-lists.js";
+export {
+  MAX_SCHEDULED_STATUSES,
+  MIN_SCHEDULE_MS,
+  SCHEDULED_TOO_SOON,
+  type BackendScheduled,
+  type BackendScheduledStatus,
+} from "./backend-scheduled.js";
 export { htmlToMarkdown, markdownToHtml } from "./markdown.js";
 export { assertWebPushConfig, type WebPushConfig } from "./web-push.js";
 export {
@@ -82,6 +96,15 @@ export {
   type PushResult,
   type PushSender,
 } from "./push-send.js";
+export {
+  readStreamMessage,
+  sendStreamEvent,
+  type BackendStreams,
+  type StreamConnection,
+  type StreamEvent,
+  type StreamName,
+  type StreamSocket,
+} from "./streaming.js";
 export type { PushPolicy } from "./store.js";
 export { mastodonError, RetryLaterError } from "./errors.js";
 export {
