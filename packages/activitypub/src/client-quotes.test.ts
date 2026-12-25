@@ -841,8 +841,14 @@ describe("someone quotes someone else", () => {
     const owner = await makeQuoter();
     const { iri, status } = await owner.hold(ALICE);
     const legacy = await owner.hold(BOB, { quoteUrl: iri });
+    await owner.hold(BOB, { quoteUrl: `${ALICE}/liked` });
+    // As an older version of the site can have it: a like with the post in it.
+    await owner.sql(
+      `INSERT INTO outbox (id, json, published_at) VALUES ('like', ?, 1)`,
+      JSON.stringify({ type: "Like", object: { id: `${ALICE}/liked` } }),
+    );
     const fep = await owner.hold(BOB, { quote: iri });
-    await owner.sql(`DELETE FROM kv WHERE k = 'quotesIndexed'`);
+    await owner.sql(`DELETE FROM kv WHERE k IN ('quotesIndexed', 'iris')`);
     await owner.restart();
     const page = await owner.backend.quotes!(status, { limit: 20 });
     expect(page!.entries.map(({ id }) => id)).toEqual([legacy.status]);

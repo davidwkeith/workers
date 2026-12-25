@@ -1170,7 +1170,7 @@ A quote shows the post of someone else in a post, when its author permits that
   the owner can: `automatic`, `manual`, `denied`, or `unknown` when the author's server
   names no policy. With `unknown` the author may never answer, and the quote stays
   `pending`. **`quotes_count`** counts the held quotes.
-- A `ScheduledStatus` has both fields in `params`, the policy as Mastodon gives it.
+- A `ScheduledStatus` has both fields in `params`.
 - A backend without `setQuotePolicy`, `quotes` or `revokeQuote` answers `404` for that
   call.
 

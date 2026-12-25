@@ -130,6 +130,7 @@ const backend: MastodonBackend = {
   }),
   statusSource: async () => ({ text: "", spoilerText: "" }),
   statusHistory: async () => [],
+  quotes: async () => ({ entries: [] }),
   search: async () => ({ accounts: [], statuses: [] }),
   lists: {
     all: async () => [],

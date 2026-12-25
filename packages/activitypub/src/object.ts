@@ -1782,9 +1782,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         // Neither a post nor for anyone else: a vote is a secret of the voter,
         // and new results are part of the post that is stored already.
         if (await this.#receiveVote(activity)) break;
-        // The same post again, which can also have new results of its poll.
-        const isPermission = await this.#receivePermission(activity);
-        if (this.#receivePollResults(activity) || isPermission) {
+        if (await this.#receiveSamePost(activity)) {
           this.#streamResults(activity.object, actorIri(activity.actor));
           break;
         }
@@ -2414,7 +2412,8 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     if (before && (isRelayed || before.actor !== actor)) return;
     const quoted = quotedObjectIri(object);
     if (!quoted) {
-      if (before) this.#quotes.forget(post);
+      // One that the owner took back must not come back with the next edit.
+      if (before && before.state !== "revoked") this.#quotes.forget(post);
       return;
     }
     const known = before?.quoted === quoted ? before : undefined;
@@ -2462,10 +2461,26 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         )
         .toArray();
       for (const { json, relayed_by: relayedBy } of rows) {
-        this.#keepQuote(JSON.parse(json) as ActivityObject, relayedBy !== null);
+        try {
+          this.#keepQuote(
+            JSON.parse(json) as ActivityObject,
+            relayedBy !== null,
+          );
+        } catch {
+          // This runs in the constructor: one strange post must not stop the actor.
+        }
       }
     } while (rows.length > 0);
     this.#kvPut("quotesIndexed", "1");
+  }
+
+  /**
+   * Take what is new in a post that says the same as before: a permission, a policy
+   * or the results of a poll. `false` when there is more, and it must be stored.
+   */
+  async #receiveSamePost(activity: ActivityObject): Promise<boolean> {
+    const isPermission = await this.#receivePermission(activity);
+    return this.#receivePollResults(activity) || isPermission;
   }
 
   /**
