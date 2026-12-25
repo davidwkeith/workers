@@ -43,6 +43,80 @@ async function getTokens(adminToken) {
   return config;
 }
 
+/** A header hash in the suite's output, without what Cloudflare adds to each answer. */
+const withoutCloudflare = (headers) =>
+  headers.replace(/:(?:date|cf_ray|report_to)=>"(?:\\.|[^"\\])*",? ?/g, "");
+
+/**
+ * The checks that cannot pass on Cloudflare, each with the only way it may
+ * fail. packages/conformance-target/README.md gives the reasons.
+ */
+const KNOWN_DIFFERENCES = [
+  {
+    tests: [
+      "Requests::GET a JSON object works",
+      "Requests::GET a JSON object while accepting compressed content works",
+    ],
+    // The draft asks for `no-cache`, and it is there.
+    allows: (detail) =>
+      /Expected: "no-cache"\s+Actual: "no-cache, no-transform"/.test(detail),
+  },
+  {
+    tests: [
+      "Requests::in a public folder::GET directory listing without a token doesn't expose if folder is empty",
+    ],
+    // Two answers must have the same headers, but `CF-Ray` is never the same.
+    allows: (detail) => {
+      const [, first, second] =
+        /^\s*-(\{.*\})$\s*^\s*\+(\{.*\})$/m.exec(detail) ?? [];
+      return (
+        first !== undefined &&
+        withoutCloudflare(first) === withoutCloudflare(second)
+      );
+    },
+  },
+];
+
+/** Read the suite's output: the known differences, and all other failures. */
+export function readFailures(output) {
+  const known = [];
+  const failed = [];
+  let group = "";
+  let current;
+  const failures = [];
+  for (const line of output.split("\n")) {
+    const result = /^\s+test_\d+_(.*?)\s+(PASS|FAIL|ERROR|SKIP) \(/.exec(line);
+    if (/^(?:OPTIONS|Requests)(?:::|$)/.test(line)) {
+      group = line.trim();
+      current = undefined;
+    } else if (result) {
+      current = undefined;
+      if (result[2] === "PASS") continue;
+      current = { name: `${group} ${result[1]}`, detail: "" };
+      failures.push(current);
+    } else if (current) {
+      current.detail += `${line}\n`;
+    }
+  }
+  for (const { name, detail } of failures) {
+    const difference = KNOWN_DIFFERENCES.find(({ tests }) =>
+      tests.includes(name),
+    );
+    (difference?.allows(detail) ? known : failed).push(name);
+  }
+  const summary =
+    /^(\d+) tests, \d+ assertions, (\d+) failures, (\d+) errors, (\d+) skips$/m.exec(
+      output,
+    );
+  const counted = summary
+    ? summary.slice(2).reduce((sum, count) => sum + Number(count), 0)
+    : undefined;
+  if (counted !== failures.length || summary?.[1] === "0") {
+    failed.push("(the suite did not finish, or its output was not understood)");
+  }
+  return { known, failed };
+}
+
 /** Delete every document under a folder. Gives how many there were. */
 export async function emptyFolder(folder, token) {
   const headers = { authorization: `Bearer ${token}` };
@@ -77,7 +151,7 @@ export async function runRemoteStorageSuite(directory, adminToken) {
   // JSON is YAML, and the answer has the names that the suite wants.
   writeFileSync(configFile, JSON.stringify(config), { mode: 0o600 });
   try {
-    const { status, error } = spawnSync(
+    const { stdout, error } = spawnSync(
       "docker",
       [
         ...["run", "--rm"],
@@ -87,10 +161,23 @@ export async function runRemoteStorageSuite(directory, adminToken) {
         IMAGE,
         ...["sh", "-c", "bundle install --quiet && bundle exec rake test"],
       ],
-      { stdio: "inherit" },
+      {
+        stdio: ["ignore", "pipe", "inherit"],
+        encoding: "utf8",
+        maxBuffer: 64 * 1024 * 1024,
+      },
     );
     if (error) throw error;
-    return status === 0;
+    console.log(stdout);
+    const { known, failed } = readFailures(stdout);
+    for (const name of known) console.log(`known difference: ${name}`);
+    for (const name of failed) console.log(`failing: ${name}`);
+    console.log(
+      failed.length === 0
+        ? "\nremotestorage: passed, apart from the known differences above."
+        : `\nremotestorage: ${failed.length} failing test(s).`,
+    );
+    return failed.length === 0;
   } finally {
     rmSync(configFile, { force: true });
   }
