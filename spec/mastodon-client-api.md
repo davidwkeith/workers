@@ -60,15 +60,14 @@ The owner decided these four points on 2026-12-24. Each later change to
    through the WebSocket address
    ([#686](https://github.com/davidwkeith/workers/issues/686), see
    [the package spec](packages/mastodon-api.md#live-updates)).
-3. **Reported version.** The package MUST report `4.2.0` until the notification
-   calls are complete
+3. **Reported version.** The package reports `4.3.0`
+   ([#698](https://github.com/davidwkeith/workers/issues/698)). It was `4.2.0` until
+   the notification calls were complete
    ([#696](https://github.com/davidwkeith/workers/issues/696) and
-   [#697](https://github.com/davidwkeith/workers/issues/697)). Then
-   [#698](https://github.com/davidwkeith/workers/issues/698) changes it to
-   `4.3.0`. That change also needs `GET /api/v1/statuses`, which Phanpy calls from
-   this version on, and which is there
-   ([#683](https://github.com/davidwkeith/workers/issues/683)). Apps read the version and then send more requests, so a
-   version that is too high causes new errors.
+   [#697](https://github.com/davidwkeith/workers/issues/697)). Apps read the version
+   and then send more requests, so a version that is too high causes new errors.
+   Before it goes up again, read
+   [what the apps do with it](packages/mastodon-api.md#reported-version).
 4. **Where a post from an app lives.** It exists only in the ActivityPub outbox,
    not in the content of the site. An app MUST NOT change or delete a post that
    came from the site: the site has the original, and the two copies would become
@@ -367,7 +366,7 @@ the binding acceptance test is real clients (see Conformance).
 Both instance documents ship v1 (clients still call v1 first; the WordPress
 precedent found v1 alone sufficient, but v2 is cheap from the same data).
 The `version` field reports a compatibility string in the GoToSocial style —
-`"4.2.0 (compatible; dwk-workers/<version>)"` — because clients parse it for
+`"4.3.0 (compatible; dwk-workers/<version>)"` — because clients parse it for
 feature detection (see [Full support](#full-support) for when it goes up). With a backend
 that has live updates, both give the WebSocket address. Without one they MUST NOT,
 so that apps ask again at intervals.

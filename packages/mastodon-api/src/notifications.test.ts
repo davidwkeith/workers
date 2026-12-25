@@ -9,6 +9,7 @@ import type {
   MastodonBackend,
 } from "./backend.js";
 import { encodeRemoteAccountId } from "./entities.js";
+import { newerThan } from "./notifications.js";
 import { encodeSnowflake } from "./snowflake.js";
 
 function fakeBackend(entries: unknown[]): MastodonBackend {
@@ -328,6 +329,37 @@ describe("GET /api/v1/notifications", () => {
   });
 });
 
+describe("a since_id that JavaScript rounded", () => {
+  it("covers the id that it comes from, and no later millisecond", () => {
+    const at = 1_790_000_000_123;
+    for (let seq = 0; seq < 200; seq += 1) {
+      const id = encodeSnowflake(at, seq);
+      const rounded = String(JSON.parse(id));
+      const bound = BigInt(newerThan(rounded)!);
+      expect(bound, id).toBeGreaterThanOrEqual(BigInt(id));
+      expect(bound - BigInt(id), id).toBeLessThan(32n);
+    }
+    expect(
+      BigInt(newerThan(String(Number(encodeSnowflake(at, 9))))!),
+    ).toBeLessThan(BigInt(encodeSnowflake(at + 1, 0)));
+  });
+
+  it("changes no other bound", () => {
+    for (const id of [
+      undefined,
+      "",
+      "9",
+      "9007199254740991",
+      // More digits than a rounded number has.
+      encodeSnowflake(1_790_000_000_123, 5),
+      "x1790000000123000",
+      "9".repeat(400),
+    ]) {
+      expect(newerThan(id)).toBe(id);
+    }
+  });
+});
+
 describe("GET /api/v2/notifications", () => {
   const OWNER = "https://owner.example/users/owner";
   const T0 = 1_753_000_000_000;
@@ -553,6 +585,12 @@ describe("GET /api/v2/notifications", () => {
         .map((e) => e.id),
     );
     expect((await get(`?since_id=${all[0]!.id}`, backend)).ids).toEqual([]);
+    // An app in JavaScript has read this one, but cannot hold its id exactly.
+    const [newest, second] = all.map(({ id }) => String(Number(id)));
+    expect((await get(`?since_id=${newest}`, backend)).ids).toEqual([]);
+    expect((await get(`?since_id=${second}`, backend)).ids).toEqual([
+      all[0]!.id,
+    ]);
   });
 
   it("pages forward from min_id and still answers newest first", async () => {
@@ -716,6 +754,18 @@ describe("one notification, and the calls that change the list", () => {
       types: ["mention"],
       actor: CAROL,
     });
+
+    // Phanpy saves the id as JavaScript rounds it, here to one that is less.
+    const readId = encodeSnowflake(AT + 1, 6);
+    const rounded = String(Number(readId));
+    expect(BigInt(rounded)).toBeLessThan(BigInt(readId));
+    await send(
+      "POST",
+      "markers",
+      new URLSearchParams({ "notifications[last_read_id]": rounded }),
+    );
+    await count();
+    expect(BigInt(last().sinceId!)).toBeGreaterThanOrEqual(BigInt(readId));
 
     // Nothing can match, so there is nothing to ask.
     const asked = calls.length;

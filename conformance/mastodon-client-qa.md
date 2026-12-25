@@ -345,9 +345,8 @@ Tusky:
 
 ## Notification policy and requests (not run yet)
 
-In Ice Cubes, open the filter settings in the notifications. An app can show them only
-from version 4.3.0 on
-([#698](https://github.com/davidwkeith/workers/issues/698)).
+In Ice Cubes, open the filter settings in the notifications. An app shows them only
+when the site reports version 4.3.0 or later. Do it again in Phanpy.
 
 - [ ] All settings are on "accept", and the list is the same as before the upgrade.
 - [ ] Set the accounts that you do not follow to "filter". Like a post from such an
@@ -360,16 +359,16 @@ from version 4.3.0 on
 
 ## Grouped notifications (not run yet)
 
-Ice Cubes and Phanpy use the groups for their list only from version 4.3.0 on
-([#698](https://github.com/davidwkeith/workers/issues/698)). The Metrics view of Ice
-Cubes uses them now.
+Ice Cubes, Phanpy and the official Mastodon apps use the groups for their list when the
+site reports version 4.3.0 or later. An app that was open before the upgrade can need a
+restart to see it.
 
 - [ ] The Metrics view of Ice Cubes shows the same numbers of likes, boosts and
       followers as before. A group counts for the day of its newest notification, so
       a day can get some from the evening before. On the day of the upgrade, some can
       count two times, because the app keeps what it read before.
 
-With version 4.3.0, from two other accounts:
+From two other accounts:
 
 - [ ] Like and boost one post from both. The app shows one line for the likes and one
       for the boosts, with both accounts.
@@ -377,6 +376,12 @@ With version 4.3.0, from two other accounts:
 - [ ] Like the post from a third account and pull to refresh: the line goes to the
       top, with three accounts.
 - [ ] In Phanpy, open a group: all its accounts show.
+- [ ] Leave Ice Cubes open on the list, and like the post from a fourth account: the
+      account comes into the same line, and no second line shows.
+- [ ] In Phanpy, open the notifications, and go back to the home timeline: the dot on
+      the bell goes away and stays away. Restart Phanpy: there is still no dot.
+- [ ] In the Mastodon app for Android, open the notifications: the number on the tab
+      goes away.
 
 ## Hashtags (not run yet)
 
