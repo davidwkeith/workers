@@ -181,8 +181,14 @@
         }
       },
       "integration": {
-        "status": "pending",
-        "cases": [],
+        "status": "passing",
+        "cases": [
+          "confirms a subscription, then sends each update signed, until the subscriber leaves",
+          "does not store, and notifies denial, when intent is not confirmed",
+          "prunes expired leases and schedules only the live subscriber",
+          "retries a deliver job whose POST fails",
+          "listActive excludes expired leases and scopes by topic"
+        ],
         "targets": {
           "node": {
             "status": "passing"
@@ -334,12 +340,12 @@
         }
       },
       "integration": {
-        "status": "pending",
+        "status": "passing",
         "cases": [
-          "createSession authenticates the account and rejects bad passwords",
-          "create/get/list/put/delete record lifecycle commits and reads back",
-          "uploadBlob stores by raw CID and getBlob serves it",
-          "getRepo exports a CAR whose root commit verifies against the did:web key"
+          "authenticates with the account password and rejects bad ones",
+          "runs the create/get/list/put/delete record lifecycle",
+          "uploads and serves a blob addressed by its raw CID",
+          "exports a CAR whose root commit verifies against the published key"
         ],
         "targets": {
           "node": {
@@ -364,12 +370,12 @@
         }
       },
       "integration": {
-        "status": "pending",
+        "status": "passing",
         "cases": [
-          "issue a credential and verify its Data Integrity proof",
-          "revoke via the status list, then verification fails",
-          "served status list credential is itself signed and verifiable",
-          "did:web verification method round-trips issuance"
+          "issues a signed credential with a status entry",
+          "verifies, then fails after the credential is revoked",
+          "serves a signed status list reflecting the revocation",
+          "verifies an issued credential with the key in the issuer's did:web document"
         ],
         "targets": {
           "node": {
@@ -426,14 +432,17 @@
         }
       },
       "integration": {
-        "status": "pending",
+        "status": "passing",
         "cases": [
-          "OAuth-scoped document PUT/GET/DELETE round-trips with ETags",
-          "conditional write (If-Match / If-None-Match: *) is TOCTOU-free",
-          "folder listing reports children and a descendant-sensitive ETag",
-          "public /public/ document read needs no token; folders never public",
-          "read-only scope is refused a write (403)",
-          "document/folder name collision is rejected (409)"
+          "writes, reads and deletes a document with a signed token, inside its scope only",
+          "PUTs, GETs, overwrites, and DELETEs a document with ETags",
+          "lets one of many simultaneous conditional writes win",
+          "lists immediate children and subfolders, with an ETag that tracks descendants",
+          "allows anonymous reads of public documents but not private ones",
+          "never lets anonymous list even a public folder",
+          "enforces read-only scopes against writes",
+          "409s a document whose ancestor is already a document",
+          "409s a document whose path is already a folder"
         ],
         "targets": {
           "node": {
@@ -452,12 +461,11 @@
         }
       },
       "integration": {
-        "status": "pending",
+        "status": "passing",
         "cases": [
-          "registration ceremony stores a credential",
-          "authentication ceremony verifies an assertion",
-          "challenge is single-use (no replay)",
-          "counter regression is rejected (clone detection)"
+          "completes a full registration + authentication round trip",
+          "treats a challenge as single-use (no replay)",
+          "rejects a counter regression on a second assertion"
         ],
         "targets": {
           "node": {
