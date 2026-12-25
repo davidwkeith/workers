@@ -22,20 +22,33 @@ export const LDN_SUITE_COMMIT = "e2a150dc18298c4252781965bcba53682c56535c";
  * branch. These are the commits of those branches, and npm must take all other
  * packages as they were on the day of the suite's last commit. The repository
  * that `rdf-parser-rdfa` takes `green-turtle` from is gone, so that one comes
- * from the fork of the suite's author.
+ * from the fork of the suite's author. They are archives and not git URLs,
+ * because npm installs a git package's own dependencies without the overrides.
  */
+const commit = (repository, sha) =>
+  `https://codeload.github.com/${repository}/tar.gz/${sha}`;
 const PACKAGES_BEFORE = "2024-08-21";
-const MAYKTSO =
-  "github:csarven/mayktso#04cb7c10273df3a7324962041c3abd0cc5a18761";
+const MAYKTSO = commit(
+  "csarven/mayktso",
+  "04cb7c10273df3a7324962041c3abd0cc5a18761",
+);
 const GIT_PACKAGES = {
-  "green-turtle":
-    "github:csarven/green-turtle#081ae1c39591e7502ac5f9c121253e18122d2a71",
-  "rdf-parser-rdfa":
-    "github:rdf-ext/rdf-parser-rdfa#6ba4614479ad17c2b969a1ed20f259702d3fcf24",
-  "rdf-store-ldp":
-    "github:rdf-ext/rdf-store-ldp#deaad5a1db280b697abb66ffcdef86aac8d509c4",
-  "simplerdf-parse":
-    "github:nicola/simplerdf-parse#143a806b3ffb448cf629e3a1c35581aa779c33c6",
+  "green-turtle": commit(
+    "csarven/green-turtle",
+    "081ae1c39591e7502ac5f9c121253e18122d2a71",
+  ),
+  "rdf-parser-rdfa": commit(
+    "rdf-ext/rdf-parser-rdfa",
+    "6ba4614479ad17c2b969a1ed20f259702d3fcf24",
+  ),
+  "rdf-store-ldp": commit(
+    "rdf-ext/rdf-store-ldp",
+    "deaad5a1db280b697abb66ffcdef86aac8d509c4",
+  ),
+  "simplerdf-parse": commit(
+    "nicola/simplerdf-parse",
+    "143a806b3ffb448cf629e3a1c35581aa779c33c6",
+  ),
 };
 
 const FORM_URL = "http://localhost:3000/receiver";
