@@ -111,12 +111,9 @@ async function resolveHandle(
   config: ResolvedConfig,
   handle: string,
 ): Promise<string | null> {
-  const [dns, https] = await Promise.all([
-    resolveHandleDns(config, handle),
-    resolveHandleHttps(config, handle),
-  ]);
+  const dns = await resolveHandleDns(config, handle);
   if (dns === "ambiguous") return null;
-  return dns ?? https;
+  return dns ?? (await resolveHandleHttps(config, handle));
 }
 
 async function resolveHandleDns(
@@ -166,7 +163,7 @@ async function resolveHandleHttps(
       config,
       `https://${handle}/.well-known/atproto-did`,
       { headers: { accept: "text/plain" } },
-      3,
+      { maxRedirects: 3, hostIsVisitor: true },
     );
     const did = response.text.trim();
     return response.status >= 200 && response.status < 300 && isDid(did)
@@ -187,9 +184,12 @@ async function fetchDidDocument(
   let document: Record<string, unknown> | null = null;
   let cause: unknown;
   try {
-    const response = await fetchText(config, url, {
-      headers: { accept: "application/did+ld+json, application/json" },
-    });
+    const response = await fetchText(
+      config,
+      url,
+      { headers: { accept: "application/did+ld+json, application/json" } },
+      { hostIsVisitor: did.startsWith(DID_WEB_PREFIX) },
+    );
     if (response.status === 200) document = parseJsonObject(response.text);
   } catch (error) {
     cause = error;

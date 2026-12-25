@@ -22,6 +22,7 @@ import {
   exchangeCode,
   pushAuthorizationRequest,
   revokeToken,
+  verifyGrant,
 } from "./server.js";
 import {
   createAtprotoSessionReader,
@@ -160,7 +161,10 @@ function sameOriginUrl(value: string | null, origin: string): string {
     // On the whole address, not `url.origin`: a `blob:` URL has an origin too.
     if (url.href.startsWith(`${origin}/`)) {
       // An error of an earlier attempt must not stay on the address.
-      url.searchParams.delete("atproto_error");
+      // Only then: a delete rewrites the rest of the query too.
+      if (url.searchParams.has("atproto_error")) {
+        url.searchParams.delete("atproto_error");
+      }
       return url.href;
     }
   } catch {
@@ -375,14 +379,13 @@ async function callback(
       codeVerifier: pending.codeVerifier,
       dpop: { key: pending.dpopKey, nonce: pending.dpopNonce },
     });
-    // The grant did its work: it named the account. Nothing keeps the token.
-    ctx.waitUntil(discardToken(config, pending, grant));
-
-    // The check that the whole flow exists for. The issuer was found from this
-    // DID, so only the server that is responsible for it can pass.
-    if (grant.sub !== pending.did) {
-      throw new SignInError("verification_failed", "sub_mismatch");
+    // Nothing keeps the token, whatever the checks say about it.
+    if (grant.accessToken !== null) {
+      ctx.waitUntil(
+        discardToken(config, pending, grant.accessToken, grant.nonce),
+      );
     }
+    verifyGrant(grant, pending.did);
   } catch (error) {
     if (!(error instanceof SignInError)) throw error;
     emit(config, "warn", AtprotoOauthLogEvent.CallbackRejected, {
@@ -420,15 +423,14 @@ async function callback(
 async function discardToken(
   config: ResolvedConfig,
   pending: PendingSignIn,
-  grant: { readonly accessToken: string; readonly nonce: string },
+  token: string,
+  nonce: string | null,
 ): Promise<void> {
   if (pending.revocationEndpoint === null) return;
-  const revoked = await revokeToken(
-    config,
-    pending.revocationEndpoint,
-    grant.accessToken,
-    { key: pending.dpopKey, nonce: grant.nonce },
-  );
+  const revoked = await revokeToken(config, pending.revocationEndpoint, token, {
+    key: pending.dpopKey,
+    nonce,
+  });
   if (!revoked) {
     emit(config, "warn", AtprotoOauthLogEvent.RevocationFailed, {
       serverHost: hostFromUrl(pending.issuer),

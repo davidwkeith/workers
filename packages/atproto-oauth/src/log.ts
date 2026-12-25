@@ -31,7 +31,10 @@ export const AtprotoOauthLogEvent = {
    * 30 minutes. Field: `serverHost`.
    */
   RevocationFailed: "atproto-oauth.revocation.failed",
-  /** An outbound fetch was blocked on SSRF grounds. Fields: `reason`, `host`. */
+  /**
+   * An outbound fetch was blocked on SSRF grounds. Fields: `reason`, and `host`
+   * unless that is the visitor's handle or DID.
+   */
   SsrfBlocked: "atproto-oauth.ssrf.blocked",
   /** An unexpected exception (e.g. a D1 failure). Field: `message`. */
   UnhandledError: "atproto-oauth.error.unhandled",

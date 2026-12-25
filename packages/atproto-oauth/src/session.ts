@@ -51,11 +51,15 @@ export function tokenCookie(
 }
 
 /**
- * Whether a page of `origin` itself made this request. Use it before any action
+ * Whether a page of the site `baseUrl` itself made this request. Use it before any action
  * that relies on the session cookie: `SameSite=Lax` does not stop a request from
  * a subdomain. A request that carries no evidence is refused.
  */
-export function isSameOriginRequest(request: Request, origin: string): boolean {
+export function isSameOriginRequest(
+  request: Request,
+  baseUrl: string,
+): boolean {
+  const { origin } = resolveOrigin(baseUrl);
   const from = request.headers.get("origin");
   if (from !== null && from !== "null") return from === origin;
   // A page with `Referrer-Policy: no-referrer` sends `Origin: null`.

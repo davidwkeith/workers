@@ -97,6 +97,9 @@ export function resolveOrigin(baseUrl: string): {
   } catch {
     throw configError("`baseUrl` is not a valid URL");
   }
+  if (url.href !== `${url.origin}/`) {
+    throw configError("`baseUrl` must be an origin, without a path or query");
+  }
   if (url.protocol === "https:") {
     if (url.port !== "") {
       throw configError(

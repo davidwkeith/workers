@@ -9,6 +9,7 @@ import {
   AtprotoOauthLogEvent,
   createAtprotoOauth,
   createAtprotoSessionReader,
+  isSameOriginRequest,
   type AtprotoOauthConfig,
   type AtprotoOauthEnv,
   type AtprotoOauthHandler,
@@ -351,6 +352,10 @@ describe("the authorization response", () => {
     expect(errorOf(await f.send(callback.href))).toBe("verification_failed");
     expect(f.reasons(AtprotoOauthLogEvent.CallbackRejected)).toEqual([reason]);
     expect(await f.session()).toBeNull();
+    // The server issued a token, so it goes back.
+    expect(f.network.revoked).toEqual(
+      change.access_token === "" ? [] : [`token-for-${ALICE}`],
+    );
   });
 
   it("refuses a token response without a DPoP nonce", async () => {
@@ -415,6 +420,34 @@ describe("the account", () => {
     f.network.wellKnown.set("alice.com", ALICE);
     await f.start();
   });
+
+  it("does not wait for a slow website when DNS has the answer", async () => {
+    f.network.overrides.set(
+      "https://alice.com/.well-known/atproto-did",
+      () => new Promise<Response>(() => {}),
+    );
+    await f.start();
+  });
+
+  it("gives up on a server that stops in the middle of an answer", async () => {
+    f.network.txt.clear();
+    let cancelled = false;
+    f.network.overrides.set(
+      "https://alice.com/.well-known/atproto-did",
+      () =>
+        new Response(
+          new ReadableStream({
+            start: (controller) =>
+              controller.enqueue(new TextEncoder().encode("d")),
+            cancel: () => {
+              cancelled = true;
+            },
+          }),
+        ),
+    );
+    expect(errorOf(await f.login())).toBe("handle_not_found");
+    expect(cancelled).toBe(true);
+  }, 8_000);
 
   it("prefers DNS, reads split strings, and ignores other records", async () => {
     f.network.txt.set("alice.com", [
@@ -626,6 +659,23 @@ describe("requests from other sites", () => {
     expect(response.headers.get("location")).toBe(`${SITE}/`);
   });
 
+  it("keeps the query of return_to as it is, without an old error", async () => {
+    for (const [returnTo, expected] of [
+      ["/p?a&b=%20c#d", "/p?a&b=%20c#d"],
+      ["/p?a=1&atproto_error=access_denied", "/p?a=1"],
+    ] as const) {
+      const callback = f.network.approve(await f.start("alice.com", returnTo));
+      const response = await f.send(callback.href);
+      expect(response.headers.get("location")).toBe(`${SITE}${expected}`);
+    }
+  });
+
+  it("recognizes the site's own request for a baseUrl with a slash", () => {
+    const own = new Request(SITE, { headers: { origin: SITE } });
+    expect(isSameOriginRequest(own, `${SITE}/`)).toBe(true);
+    expect(isSameOriginRequest(own, "https://evil.example/")).toBe(false);
+  });
+
   it("refuses GET for sign-in and sign-out", async () => {
     for (const path of ["/atproto/login", "/atproto/logout"]) {
       const response = await f.send(`${path}?handle=alice.com`);
@@ -754,6 +804,7 @@ describe("configuration", () => {
     ["no URL", { baseUrl: "site.example" }, /not a valid URL/],
     ["plain http", { baseUrl: "http://site.example" }, /https origin/],
     ["a port", { baseUrl: "https://site.example:8443" }, /port/],
+    ["a path", { baseUrl: "https://site.example/blog" }, /without a path/],
     ["localhost", { baseUrl: "http://localhost:8787" }, /127\.0\.0\.1/],
     ["a relative path", { basePath: "atproto" }, /basePath/],
     ["a path that climbs", { basePath: "/a/../b" }, /basePath/],
@@ -801,6 +852,31 @@ describe("observability", () => {
       AtprotoOauthLogEvent.LoginRejected,
       AtprotoOauthLogEvent.LoggedOut,
     ]);
+  });
+
+  it("does not log a handle or DID when it refuses a redirect", async () => {
+    const away = (): Response =>
+      new Response(null, {
+        status: 302,
+        headers: {
+          location: "https://loop-person.com/.well-known/atproto-did",
+        },
+      });
+    f.network.overrides.set(
+      "https://loop-person.com/.well-known/atproto-did",
+      away,
+    );
+    f.network.overrides.set(
+      "https://secret-person.com/.well-known/did.json",
+      away,
+    );
+    await f.login("loop-person.com");
+    await f.login("did:web:secret-person.com");
+    expect(f.reasons(AtprotoOauthLogEvent.SsrfBlocked)).toEqual([
+      "too_many_redirects",
+      "too_many_redirects",
+    ]);
+    expect(JSON.stringify(f.events)).not.toMatch(/loop-person|secret-person/);
   });
 
   it("answers 500 without details when D1 fails", async () => {

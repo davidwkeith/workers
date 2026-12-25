@@ -232,11 +232,12 @@ export async function pushAuthorizationRequest(
   return { url: url.href, nonce: response.nonce };
 }
 
-/** A token that proves nothing until its `sub` matches the expected account. */
+/** An answer of the token endpoint. It proves nothing before {@link verifyGrant}. */
 export interface TokenGrant {
-  readonly accessToken: string;
-  readonly sub: string;
-  readonly nonce: string;
+  /** The issued token, to give back also when the rest of the answer is wrong. */
+  readonly accessToken: string | null;
+  readonly nonce: string | null;
+  readonly body: Record<string, unknown>;
 }
 
 /** Exchange the authorization code. */
@@ -269,24 +270,39 @@ export async function exchangeCode(
   if (response.status !== 200) {
     throw new SignInError("verification_failed", "token_refused");
   }
-  if (response.nonce === null) {
-    throw new SignInError("verification_failed", "token_nonce_missing");
-  }
-  const { access_token, token_type, scope, sub } = response.body ?? {};
+  const body = response.body ?? {};
+  const token = body.access_token;
+  return {
+    accessToken: typeof token === "string" && token !== "" ? token : null,
+    nonce: response.nonce,
+    body,
+  };
+}
+
+/**
+ * Check that a grant follows the profile and names the account `did`. The `sub`
+ * check is the one that the whole flow exists for: the issuer was found from this
+ * DID, so only the server that is responsible for it can pass.
+ */
+export function verifyGrant(grant: TokenGrant, did: string): void {
+  const refuse = (reason: string): never => {
+    throw new SignInError("verification_failed", reason);
+  };
+  const { token_type, scope, sub } = grant.body;
+  if (grant.nonce === null) refuse("token_nonce_missing");
   if (
-    typeof access_token !== "string" ||
-    access_token === "" ||
+    grant.accessToken === null ||
     typeof token_type !== "string" ||
     token_type.toLowerCase() !== "dpop" ||
     typeof sub !== "string" ||
     !isDid(sub)
   ) {
-    throw new SignInError("verification_failed", "token_invalid");
+    refuse("token_invalid");
   }
   if (typeof scope !== "string" || !scope.split(" ").includes(SCOPE)) {
-    throw new SignInError("verification_failed", "scope_missing");
+    refuse("scope_missing");
   }
-  return { accessToken: access_token, sub, nonce: response.nonce };
+  if (sub !== did) refuse("sub_mismatch");
 }
 
 /** Revoke an access token (RFC 7009). Gives whether the server accepted it. */

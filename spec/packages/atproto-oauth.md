@@ -41,8 +41,8 @@ needs the handle and the PDS address, and allows only a hostname in `did:web`.
   visitor is, and `isSameOriginRequest`, which they MUST use before an action that
   relies on the session.
 - Accept a handle or a DID. Resolve a handle by DNS (over HTTPS, because Workers
-  have no DNS lookup for TXT records) **and** by `/.well-known/atproto-did`. DNS
-  has precedence. Two different DNS records MUST fail.
+  have no DNS lookup for TXT records). If DNS has no record, resolve it by
+  `/.well-known/atproto-did`. Two different DNS records MUST fail.
 - A handle MUST verify in both directions. If a visitor signs in with a DID whose
   handle does not verify, the sign-in works and the handle is `null`.
 - Discover the authorization server from the account: DID document → PDS →
@@ -62,7 +62,8 @@ needs the handle and the PDS address, and allows only a hostname in `did:web`.
   configure.
 - **No access is kept.** The only scope is `atproto`, which identifies the account
   and permits nothing. The metadata does not list `refresh_token`. The access token
-  is revoked after the exchange, and is never stored. A feature that acts for a
+  is revoked after the exchange, also when a check refuses the answer, and is never
+  stored. A feature that acts for a
   visitor (a post, a like) needs a different design, not a wider scope here.
 - **Own session.** The site's session is a random token in a `__Host-` cookie; D1
   has only its hash. The default lifetime is 14 days.
@@ -97,10 +98,12 @@ there is no trusted address to return to.
   A sign-in in progress is read with `DELETE … RETURNING`, so a callback works
   once. It expires after 10 minutes.
 - Each outbound request goes through [`@dwk/safe-fetch`](safe-fetch.md) with
-  `https:` only. Metadata, PAR and token requests follow no redirects.
+  `https:` only, and has 5 seconds for the headers and the body together. Metadata,
+  PAR and token requests follow no redirects.
 - `return_to` MUST stay on the site's origin.
 - Permissions MUST use the DID. A handle can move to another account.
-- Logs have reason codes and the authorization server's host. They have no handle,
+- Logs have reason codes and the authorization server's host. A blocked request to
+  the host of a handle or a `did:web` is logged without the host. They have no handle,
   DID, `state`, code, token or key.
 
 ## Bindings (declared `Env` fragment)
