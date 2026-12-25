@@ -226,7 +226,7 @@ function formValue(value: string | File | null): string | null {
  */
 function validVouchUrl(value: string | File | null): string | undefined {
   const raw = formValue(value);
-  if (raw === null || raw === "") {
+  if (raw === null || raw === "" || raw.length > 2048) {
     return undefined;
   }
   try {

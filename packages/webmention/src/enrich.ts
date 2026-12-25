@@ -81,6 +81,21 @@ const RESPONSE_PROPERTIES: ReadonlyArray<
   ["bookmark-of", "bookmark"],
 ];
 
+/** The longest author name to store. */
+const MAX_NAME_LENGTH = 200;
+
+/** The longest author link or photo address to store. */
+const MAX_URL_LENGTH = 2048;
+
+/** `value` when it is an `http(s)` address that is not too long. */
+function webUrl(value: string | undefined): string | undefined {
+  return value !== undefined &&
+    value.length <= MAX_URL_LENGTH &&
+    /^https?:/i.test(value)
+    ? value
+    : undefined;
+}
+
 /** Encode decoded plain text as HTML text content. */
 function escapeText(text: string): string {
   return text
@@ -126,13 +141,17 @@ export async function extractEnrichment(
     const interactionType = classify(entry, normalizedTarget, baseUrl);
     if (interactionType === null) continue;
 
-    const card = entry.author;
+    const name = [...(entry.author?.name ?? "").slice(0, 2 * MAX_NAME_LENGTH)]
+      .slice(0, MAX_NAME_LENGTH)
+      .join("");
+    const url = webUrl(entry.author?.url);
+    const photo = webUrl(entry.author?.photo);
     const author: MentionAuthor | undefined =
-      card && (card.name || card.url || card.photo)
+      name || url || photo
         ? {
-            ...(card.name ? { name: card.name } : {}),
-            ...(card.url ? { url: card.url } : {}),
-            ...(card.photo ? { photo: card.photo } : {}),
+            ...(name ? { name } : {}),
+            ...(url ? { url } : {}),
+            ...(photo ? { photo } : {}),
           }
         : undefined;
 

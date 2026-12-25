@@ -31,6 +31,30 @@ describe("createD1Inbox", () => {
     ]);
   });
 
+  it("takes a limited number of new mentions a day, and lists the newest", async () => {
+    const inbox = createD1Inbox(db, {
+      table: "wm_limits",
+      dailyLimit: 3,
+      listLimit: 2,
+    });
+    const day = 24 * 60 * 60 * 1000;
+    const store = (n: number, verifiedAt: number) =>
+      inbox.store({
+        source: `https://a.example/${n}`,
+        target: "https://example.com/x",
+        verifiedAt,
+      });
+    for (const n of [1, 2, 3]) await store(n, 10 * day + n);
+    await expect(store(4, 10 * day + 4)).rejects.toThrow(/too many/);
+    await store(1, 10 * day + 5);
+    expect((await inbox.list()).map(({ source }) => source)).toEqual([
+      "https://a.example/1",
+      "https://a.example/3",
+    ]);
+    expect(await inbox.list("https://example.com/x")).toHaveLength(2);
+    await store(4, 11 * day + 4);
+  });
+
   it("upserts on the (source, target) key", async () => {
     const inbox = createD1Inbox(db, { table: "wm_upsert" });
     const mention = {

@@ -38,7 +38,11 @@ export type ValidationResult =
   | { readonly ok: true; readonly source: string; readonly target: string }
   | { readonly ok: false; readonly error: WebmentionValidationError };
 
+/** The longest `source` or `target` to accept. */
+const MAX_URL_LENGTH = 2048;
+
 function parseHttpUrl(value: string): URL | null {
+  if (value.length > MAX_URL_LENGTH) return null;
   let url: URL;
   try {
     url = new URL(value);
@@ -55,7 +59,7 @@ function parseHttpUrl(value: string): URL | null {
  * Validate a received `source`/`target` pair synchronously.
  *
  * Checks, in order: both fields present, both syntactically valid `http(s)`
- * URLs, `source` ≠ `target`, and `target` is a resource under this receiver's
+ * URLs of at most 2048 characters, `source` ≠ `target`, and `target` is a resource under this receiver's
  * control (its host matches `baseUrl` or `allowedHosts`). Never performs I/O.
  *
  * @returns `{ ok: true, source, target }` with normalized URLs on success, or

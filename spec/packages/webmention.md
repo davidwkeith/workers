@@ -25,6 +25,10 @@ Receives and sends Webmentions for the user's domain.
   more, or answers `404` or `410`. Anyone can start a check, so any other answer
   leaves the inbox as it is. When the source does not answer, or answers `408`,
   `429` or `5xx`, the queue tries again later.
+- **Limits of the inbox:** strangers fill it, so each value has a size: 2048
+  characters for `source`, `target` and each link, 200 for the name of an author.
+  The D1 inbox takes 1000 mentions in 24 hours (`dailyLimit`); over that, a new one
+  waits in the queue. `list()` gives the newest 1000 (`listLimit`).
 
 ### Indie RSVP
 
