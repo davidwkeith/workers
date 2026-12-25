@@ -198,6 +198,18 @@ describe("sanitizeHtml", () => {
     );
   });
 
+  it("never makes markup from raw text", async () => {
+    const inner = `<img src=x onerror=alert(1)><a href="/x" rel="me">x</a>`;
+    for (const tag of ["xmp", "noembed", "noframes", "plaintext"]) {
+      expect(await sanitizeHtml(`<p>a</p><${tag}>${inner}</${tag}>`)).toBe(
+        "<p>a</p>",
+      );
+    }
+    expect(await sanitizeHtml("<p>1 < 2 > 0 &lt;b&gt; & c</p>")).toBe(
+      "<p>1 &lt; 2 &gt; 0 &lt;b&gt; & c</p>",
+    );
+  });
+
   it("returns '' when nothing survives", async () => {
     expect(await sanitizeHtml("")).toBe("");
     expect(await sanitizeHtml("<script>x()</script>")).toBe("");

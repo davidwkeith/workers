@@ -73,7 +73,9 @@ global.
 - Reduce untrusted HTML to the formatting allowlist
   `p br em strong b i code pre blockquote ul ol li del s a`. Tags outside the
   allowlist are unwrapped to their text; `script`/`style`-like subtrees are
-  dropped entirely, text included.
+  dropped entirely, text included, and so are the elements with raw text (`xmp`,
+  `noembed`, `noframes`, `plaintext`). Text is always emitted with `<` and `>`
+  escaped, so no text can become markup.
 - **All attributes are stripped** except `a[href]`, which must resolve
   (against `options.baseUrl`) to an absolute `http:`/`https:` URL — a
   `javascript:`/`data:`/unresolvable link is unwrapped. Every surviving link

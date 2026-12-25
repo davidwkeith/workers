@@ -77,6 +77,11 @@ const DROPPED_SUBTREES: ReadonlySet<string> = new Set([
   "title",
   "textarea",
   "select",
+  // Old elements whose content is raw text: markup in it is not prose.
+  "xmp",
+  "noembed",
+  "noframes",
+  "plaintext",
 ]);
 
 /** The `rel` value forced onto every link surviving {@link sanitizeHtml}. */
@@ -258,9 +263,12 @@ export async function sanitizeHtml(
     .onDocument({
       text(chunk) {
         if (droppedDepth > 0 || truncated || chunk.text === "") return;
-        // Text chunks arrive as written (entities are NOT decoded), so they
-        // are emitted verbatim — already valid HTML text.
-        out += emitText(chunk.text);
+        // Text chunks arrive as written (entities are NOT decoded), so an `&`
+        // stays. An angle bracket here is text, also when the element around it
+        // holds raw text, so it must not become markup in the output.
+        out += emitText(
+          chunk.text.replaceAll("<", "&lt;").replaceAll(">", "&gt;"),
+        );
       },
     });
 
