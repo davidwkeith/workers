@@ -129,4 +129,47 @@ describe("a post to the followers", () => {
       ]);
     }
   });
+
+  it("goes once from a group too, and so does its Undo", async () => {
+    const moderator = "https://big.example/users/0";
+    const group = await makeOwner({
+      actor: { username: "cats", type: "Group" },
+      moderators: [moderator],
+    });
+    const shared = "https://big.example/inbox";
+    for (const i of [0, 1, 2]) {
+      await group.sql(
+        `INSERT INTO followers (actor, inbox, added_at, accepted_at)
+           VALUES (?, ?, 1, 1)`,
+        `https://big.example/users/${i}`,
+        shared,
+      );
+    }
+    const id = `${moderator}/posts/1`;
+    const post = { id, type: "Note", attributedTo: moderator, content: "Hi" };
+    await group.receive({
+      id: `${id}/activity`,
+      type: "Create",
+      actor: moderator,
+      object: post,
+    });
+    const sent = await group.deliver();
+    expect(sent.map(({ inbox, activity }) => [inbox, activity.type])).toEqual([
+      [shared, "Announce"],
+    ]);
+
+    await group.receive({
+      id: `${id}/remove`,
+      type: "Remove",
+      actor: moderator,
+      object: sent[0]!.activity.id,
+      target: group.config.iris.outbox,
+    });
+    expect(
+      (await group.deliver()).map(({ inbox, activity }) => [
+        inbox,
+        activity.type,
+      ]),
+    ).toEqual([[shared, "Undo"]]);
+  });
 });
