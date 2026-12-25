@@ -40,7 +40,10 @@ import {
   type PushNotification,
   type PushPolicy,
   type PushSender,
+  type StreamConnection,
+  type StreamEvent,
   type WebPushConfig,
+  type BackendEntry,
   type BackendList,
   type BackendListSettings,
 } from "@dwk/mastodon-api";
@@ -81,6 +84,7 @@ import {
   rankAccount,
   wordFilter,
 } from "./client-search.js";
+import { ClientStreams } from "./client-streams.js";
 import { htmlToText } from "./compose.js";
 import { participationTarget } from "./events.js";
 import {
@@ -112,12 +116,18 @@ import {
 } from "./delivery.js";
 import { DEFAULT_USER_AGENT } from "./http.js";
 import {
+  toBackendEntry,
+  type ClientEntryRow,
+  type StreamSettings,
+} from "./mastodon-api.js";
+import {
   PROFILE_UPDATE_DELAY_MS,
   applyProfileEdit,
   buildProfileUpdate,
   configuredSource,
   editedProfileSource,
   mergeProfileEdit,
+  ownerProfile,
   type ProfileEdit,
   type ProfileEditRequest,
   type ProfileReport,
@@ -539,6 +549,9 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
   readonly #sql: SqlStorage;
   /** The lists of accounts that the owner made in an app. */
   readonly #lists: ClientLists;
+  readonly #streams: ClientStreams;
+  /** New activities whose live event waits for the profile of an actor. */
+  #unnamed: { readonly seq: number; readonly actors: readonly string[] }[] = [];
   /** The owner's direct posts, and the conversations that they make. */
   readonly #conversations: ClientConversations;
   /** The posts from an app that go out later. */
@@ -1024,6 +1037,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       );
     }
     this.#lists = new ClientLists(this.#sql);
+    this.#streams = new ClientStreams(this.ctx);
     this.#conversations = new ClientConversations(this.#sql);
     this.#scheduled = new ClientScheduled(this.#sql);
   }
@@ -1384,6 +1398,12 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         return text(404, "not found");
       }
       return this.#clientListMembers(request);
+    }
+    if (path === `${pathOf(iris.id)}/__client/streams`) {
+      if (request.headers.get(INTERNAL_HEADERS.internal) !== "1") {
+        return text(404, "not found");
+      }
+      return this.#clientStreams(request);
     }
     if (path === `${pathOf(iris.id)}/__client/conversations`) {
       if (request.headers.get(INTERNAL_HEADERS.internal) !== "1") {
@@ -2008,16 +2028,17 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     // it, but only ones from the deleting actor, so nobody can delete someone
     // else's post from this inbox.
     const dropped = this.#sql
-      .exec(
+      .exec<{ seq: number; received_at: number }>(
         `DELETE FROM inbox
            WHERE COALESCE(type, json_extract(json, '$.type')) IN ('Create', 'Update')
              AND json_extract(json, '$.object.id') = ?
-             AND ${INBOX_ACTOR} = ? RETURNING seq`,
+             AND ${INBOX_ACTOR} = ? RETURNING seq, received_at`,
         gone,
         deleter,
       )
       .toArray();
-    for (const { seq } of dropped) this.#forgetHashtags(Number(seq));
+    for (const { seq } of dropped) this.#forgetHashtags(seq);
+    if (!this.#isHidden(deleter)) this.#streamGone(dropped);
     if (dropped.length > 0 && sameOrigin(gone, deleter)) {
       this.#forgetInteractions(gone);
     }
@@ -2148,10 +2169,15 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     this.#sql.exec(`DELETE FROM outbox WHERE id = ?`, announceId);
     const innerId = objectId(announce.object);
     if (innerId) {
-      this.#sql.exec(
-        `UPDATE inbox SET removed_at = ? WHERE id = ?`,
-        Date.now(),
-        innerId,
+      this.#streamGone(
+        this.#sql
+          .exec<{ seq: number; received_at: number }>(
+            `UPDATE inbox SET removed_at = ? WHERE id = ?
+               RETURNING seq, received_at`,
+            Date.now(),
+            innerId,
+          )
+          .toArray(),
       );
     }
     if (!deliver) return;
@@ -2344,6 +2370,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     if (relay?.relayedBy && isSafeTarget(relay.relayedBy)) {
       this.#queueActorProfile(relay.relayedBy);
     }
+    if (stored) this.#streamReceived(stored.seq, [actor, relay?.relayedBy]);
     await this.#armAlarm();
   }
 
@@ -2589,6 +2616,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     if (skipDelivery) {
       return json(201, activity as JsonValue, { location: id });
     }
+    this.#streamPublished(activity);
 
     const body = JSON.stringify(activity);
     // An owner Follow (or Undo-Follow) targets one actor, not our followers:
@@ -3435,7 +3463,9 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
   }
 
   /** The owner's stored profile edit, while the deployment allows one. */
-  #profileEdit(config: ForwardedConfig): ProfileEdit | null {
+  #profileEdit(
+    config: Pick<ForwardedConfig, "editableProfile">,
+  ): ProfileEdit | null {
     const raw = config.editableProfile ? this.#kvGet("profileEdit") : null;
     return raw === null ? null : (JSON.parse(raw) as ProfileEdit);
   }
@@ -3569,7 +3599,10 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     const skipDelivery =
       request.headers.get(INTERNAL_HEADERS.skipDelivery) === "1";
     const stored = this.#storePost(parsed.input, { skipDelivery });
-    if (!skipDelivery) await this.#armAlarm();
+    if (!skipDelivery) {
+      this.#streamPublished(stored.activity);
+      await this.#armAlarm();
+    }
     return json(201, stored.activity as JsonValue, {
       location: stored.activityId,
     });
@@ -3578,7 +3611,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
   /**
    * Build a `Create(Note|Article|Page)` from a parsed {@link PostInput}, store
    * it to the outbox, and queue it for everyone it is addressed to. The caller
-   * arms the alarm. Shared by `#publishPost`, `#clientPublish` and
+   * arms the alarm and tells the open apps (`#streamPublished`). Shared by `#publishPost`, `#clientPublish` and
    * `#publishScheduled`.
    */
   #storePost(
@@ -3776,9 +3809,10 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
           now + Number(params.get("key_ttl")),
         );
       }
-      this.#storePost(parsed.input, { activityId });
+      const { activity } = this.#storePost(parsed.input, { activityId });
       // Before the first `await`, so no post from an app is without its mark.
       this.#keepTyped(activityId, body);
+      this.#streamPublished(activity);
       await this.#armAlarm();
     }
     const { seq } = this.#sql
@@ -3902,14 +3936,17 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     const due = this.#scheduled.due(Date.now());
     for (const { seq, activity_id: activityId, post } of due) {
       try {
-        this.ctx.storage.transactionSync(() => {
+        const activity = this.ctx.storage.transactionSync(() => {
           const body = JSON.parse(post) as unknown;
           const parsed = parsePostInput(body);
           if (!parsed.ok) throw new Error(parsed.error);
           this.#scheduled.remove(seq);
-          this.#storePost(parsed.input, { activityId });
+          const stored = this.#storePost(parsed.input, { activityId });
           this.#keepTyped(activityId, body);
+          return stored.activity;
         });
+        // Not in the transaction, which can still undo the post.
+        this.#streamPublished(activity);
       } catch (error) {
         // One post must not hold up the others, nor the rest of the alarm.
         this.#scheduled.retry(seq, Date.now());
@@ -3973,6 +4010,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       Date.parse(published),
       isForEveryone(post) ? 0 : 1,
     );
+    this.#streamPublished(activity);
     this.#deliverAddressed(
       activity,
       typeof post.audience === "string" ? post.audience : undefined,
@@ -4139,6 +4177,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     this.#renewQueuedPost(iri, object);
     this.#insertOwnActivity(activityId, activity, !isForEveryone(activity));
     this.#keepTyped(activityId, body);
+    this.#streamPublished(activity);
     this.#deliverAddressed(
       activity,
       typeof activity.audience === "string" ? activity.audience : undefined,
@@ -6302,6 +6341,16 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     return null;
   }
 
+  /** Whether the home timeline shows this activity, from an account it may show. */
+  #isHomePost(activity: ActivityObject, relayedBy: string | null): boolean {
+    const classification = this.#classifyClientEntry(activity);
+    return (
+      classification === "timeline" ||
+      (classification === "tagged" &&
+        this.#followsAny(actorIri(activity.actor), relayedBy))
+    );
+  }
+
   /**
    * Mastodon's name for the notification that a stored row is, or `null` when
    * it is none: the same rows as in the list of notifications.
@@ -6787,10 +6836,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
               classification === "tagged") &&
             this.#isListed(list, activity, isRelayed);
         } else {
-          wanted =
-            classification === "timeline" ||
-            (classification === "tagged" &&
-              this.#followsAny(actorIri(activity.actor), row.relayed_by));
+          wanted = this.#isHomePost(activity, row.relayed_by);
         }
         if (wanted) {
           matches.push({
@@ -8479,6 +8525,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         row.actor,
       );
     }
+    this.#streamNamed();
     await this.#armAlarm();
     return due.length;
   }
@@ -8842,8 +8889,19 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
 
   /** A refuted relayed activity: remove it and count the failure. */
   #dropRelayedRow(seq: number, activityId: string): void {
-    this.#sql.exec(`DELETE FROM inbox WHERE id = ?`, activityId);
-    this.#forgetHashtags(seq);
+    const dropped = this.#sql
+      .exec<{ seq: number; received_at: number; type: string; actor: string }>(
+        `DELETE FROM inbox WHERE id = ?
+           RETURNING seq, received_at, ${INBOX_TYPE} AS type, ${INBOX_ACTOR} AS actor`,
+        activityId,
+      )
+      .toArray();
+    for (const row of dropped) this.#forgetHashtags(row.seq);
+    this.#streamGone(
+      dropped.filter(
+        ({ type, actor }) => type === "Create" && !this.#isHidden(actor),
+      ),
+    );
     this.#sql.exec(`DELETE FROM verify_queue WHERE seq = ?`, seq);
     const failed = Number(this.#kvGet("verifyFailed") ?? "0");
     this.#kvPut("verifyFailed", String(failed + 1));
@@ -9244,6 +9302,290 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     // After the profiles, so that a push can name an account that is new here.
     await this.#processPushes();
     await this.#pruneResolvedReports();
+  }
+
+  // -- live updates ----------------------------------------------------------
+
+  /**
+   * `__client/streams` — the connections for live updates: `POST` stores what
+   * the events need from the client API ({@link StreamSettings}), a `GET` with
+   * `Upgrade: websocket` opens a connection, and `DELETE ?token=<hash>` closes
+   * those of a token.
+   */
+  async #clientStreams(request: Request): Promise<Response> {
+    const { searchParams } = new URL(request.url);
+    if (request.method === "POST") {
+      // Without it no event can go out, and an app with an open connection may
+      // stop asking for new posts. So no connection opens (composition contract).
+      if (!(this.env as Partial<WebPushEnv>).AUTH_DB) {
+        return text(500, "live updates need the D1 binding AUTH_DB");
+      }
+      this.#kvPut("streams", await request.text());
+      return json(200, {});
+    }
+    if (request.method === "DELETE") {
+      this.#streams.closeToken(searchParams.get("token") ?? "");
+      return json(200, {});
+    }
+    return this.#streams.open(
+      JSON.parse(searchParams.get("connection")!) as StreamConnection,
+      searchParams.get("greeting") ?? undefined,
+    );
+  }
+
+  override webSocketMessage(ws: WebSocket, message: string | ArrayBuffer) {
+    this.#streams.receive(ws, message);
+  }
+
+  override webSocketClose(ws: WebSocket, code: number, reason: string) {
+    this.#streams.closed(ws, code, reason);
+  }
+
+  #stream(event: StreamEvent): void {
+    const stored = this.#kvGet("streams");
+    if (!stored) return;
+    const { actor, ...config } = JSON.parse(stored) as StreamSettings;
+    this.#streams.emit(
+      event,
+      {
+        // `createMastodonStore` throws when the binding is missing.
+        env: this.env as WebPushEnv,
+        config,
+        account: () => ({
+          counts: {
+            followers: this.#count("followers"),
+            following: this.#count("following"),
+            statuses: this.#countPosts(),
+          },
+          // `actor` is there only with `editableProfile`. The config is not, when
+          // the alarm publishes a scheduled post.
+          ...(actor
+            ? {
+                profile: ownerProfile(
+                  actor,
+                  this.#profileEdit({ editableProfile: true }),
+                ),
+              }
+            : {}),
+        }),
+      },
+      (error) => this.#logStreamFailure(event.event, error),
+    );
+  }
+
+  #logStreamFailure(type: string, error: unknown): void {
+    this.#logDelivery(ActivityPubLogEvent.StreamFailed, {
+      type,
+      errorName: error instanceof Error ? error.name : "unknown",
+    });
+  }
+
+  /**
+   * Prepare the events of something that is stored. A fault here loses them, and
+   * MUST NOT fail the request or the transaction that stored it.
+   */
+  #tellApps(prepare: () => void): void {
+    if (!this.#streams.isOpen) return;
+    try {
+      prepare();
+    } catch (error) {
+      this.#logStreamFailure("unknown", error);
+    }
+  }
+
+  #streamEntry(row: JsonValue): BackendEntry {
+    return toBackendEntry(row as unknown as ClientEntryRow);
+  }
+
+  /**
+   * Tell the open apps about a new `inbox` row. When an actor is new here, that
+   * waits for the first try to get their profile, about one second: an app keeps
+   * the name and the picture that the event has.
+   */
+  #streamReceived(
+    seq: number,
+    from: readonly (string | null | undefined)[],
+  ): void {
+    const actors = from.filter((actor) => typeof actor === "string");
+    this.#tellApps(() => {
+      if (actors.some((actor) => this.#isProfileComing(actor))) {
+        this.#unnamed.push({ seq, actors });
+      } else this.#streamRow(seq);
+    });
+  }
+
+  /** Send the events that waited for a profile that is there now, or failed. */
+  #streamNamed(): void {
+    const waiting = this.#unnamed;
+    this.#unnamed = [];
+    for (const { seq, actors } of waiting) this.#streamReceived(seq, actors);
+  }
+
+  #isProfileComing(actor: string): boolean {
+    return (
+      this.#cachedActorProfile(actor) === null &&
+      this.#sql
+        .exec(
+          `SELECT 1 FROM actor_profile_queue WHERE actor = ? AND attempts = 0`,
+          actor,
+        )
+        .toArray().length > 0
+    );
+  }
+
+  /** The events of an `inbox` row: what the lists of the app have new with it. */
+  #streamRow(seq: number): void {
+    const row = this.#clientRowBySeq(0, seq);
+    // Deleted while it waited.
+    if (!row) return;
+    const activity = JSON.parse(row.json) as ActivityObject;
+    const first = activity.type === "Update" && this.#editedRow(row, activity);
+    if (first) {
+      this.#streamEdit(first, activity);
+      return;
+    }
+    if (this.#isInHome(row)) {
+      this.#stream({
+        event: "update",
+        entry: this.#streamEntry(this.#renderClientRow(row)),
+      });
+    }
+    if (this.#isListedNotification(row)) {
+      this.#stream({
+        event: "notification",
+        entry: this.#streamEntry(this.#renderClientRow(row)),
+      });
+    }
+  }
+
+  /** The row that has the post which this row edits, when it is held. */
+  #editedRow(row: ClientRow, activity: ActivityObject): ClientRow | null {
+    const [first] = this.#sql
+      .exec<{ seq: number }>(
+        `SELECT seq FROM inbox
+           WHERE json_extract(json, '$.object.id') = ? AND seq < ?
+             AND ${INBOX_TYPE} IN ('Create', 'Update')
+             AND ${INBOX_ACTOR} = ? AND ${READABLE_ROW}
+           ORDER BY seq LIMIT 1`,
+        objectId(activity.object) ?? "",
+        row.seq,
+        actorIri(activity.actor) ?? "",
+      )
+      .toArray();
+    return first ? this.#clientRowBySeq(0, first.seq) : null;
+  }
+
+  /** The post in `first` has the text of `activity` now, under the same id. */
+  #streamEdit(first: ClientRow, activity: ActivityObject): void {
+    const object = activity.object as Record<string, JsonValue>;
+    // Only the version that counts everywhere: not one that a group relayed and
+    // that its origin has not confirmed.
+    const held = this.#resolveLocalObject(
+      object.id as string,
+      this.#trustedRow(),
+      actorIri(activity.actor),
+    );
+    if (
+      !held?.object ||
+      JSON.stringify(held.object) !== JSON.stringify(object)
+    ) {
+      return;
+    }
+    const list = this.#isInHome(first)
+      ? "home"
+      : this.#isListedNotification(first)
+        ? "notifications"
+        : null;
+    if (!list) return;
+    this.#stream({
+      event: "status.update",
+      list,
+      entry: this.#streamEntry(
+        this.#renderClientEntry({
+          seq: first.seq,
+          receivedAt: first.received_at,
+          activity: activity as unknown as JsonValue,
+          relayedBy: first.relayed_by,
+          source: 0,
+        }),
+      ),
+    });
+  }
+
+  /** Whether the home timeline has this `inbox` row. */
+  #isInHome({ seq, json: stored, relayed_by: relayedBy }: ClientRow): boolean {
+    return (
+      this.#sql
+        .exec(
+          `SELECT 1 FROM inbox WHERE seq = ? AND ${READABLE_ROW}
+             AND ${notHidden("timeline")} AND ${notExclusive(INBOX_ACTOR)}`,
+          seq,
+          Date.now(),
+        )
+        .toArray().length > 0 &&
+      this.#isHomePost(JSON.parse(stored) as ActivityObject, relayedBy)
+    );
+  }
+
+  /** Whether the list of notifications has this `inbox` row. */
+  #isListedNotification({ seq, received_at: receivedAt }: ClientRow): boolean {
+    return (
+      this.#findNotification(
+        new URLSearchParams({
+          received_at: String(receivedAt),
+          seq_low: String(seq % 32768),
+        }),
+      ) !== null
+    );
+  }
+
+  /** Tell the open apps that these `inbox` rows are gone. */
+  #streamGone(
+    rows: readonly { readonly seq: number; readonly received_at: number }[],
+  ): void {
+    this.#tellApps(() => {
+      for (const { seq, received_at: receivedAt } of rows) {
+        this.#stream({
+          event: "delete",
+          id: encodeSnowflake(receivedAt, seq, 0),
+        });
+      }
+    });
+  }
+
+  /** Tell the open apps about a post of the owner, an edit of one or a delete. */
+  #streamPublished(activity: Readonly<Record<string, JsonValue>>): void {
+    if (!CONTENT_TYPES.has(activity.type)) return;
+    this.#tellApps(() => this.#streamOwnPost(activity));
+  }
+
+  #streamOwnPost(activity: Readonly<Record<string, JsonValue>>): void {
+    const [first] = this.#sql
+      .exec<{ seq: number }>(
+        `SELECT seq FROM outbox
+           WHERE json_extract(json, '$.object.id') = ?
+             AND json_extract(json, '$.type') IN ('Create', 'Update')
+           ORDER BY seq LIMIT 1`,
+        objectId(activity.object) ?? "",
+      )
+      .toArray();
+    const row = first && this.#clientRowBySeq(1, first.seq);
+    if (!row) return;
+    if (activity.type === "Delete") {
+      this.#stream({
+        event: "delete",
+        id: encodeSnowflake(row.received_at, row.seq, 1),
+      });
+      return;
+    }
+    // Not the profile, say, which is an `Update` too.
+    if (!POST_SHAPES.includes(objectType(activity.object))) return;
+    const entry = this.#streamEntry(this.#renderClientRow(row));
+    this.#stream(
+      activity.type === "Update"
+        ? { event: "status.update", list: "home", entry }
+        : { event: "update", entry },
+    );
   }
 
   // -- helpers ---------------------------------------------------------------
