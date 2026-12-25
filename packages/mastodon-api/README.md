@@ -116,7 +116,8 @@ With `allowWrites: true` in the config, an app that the owner approved with the
   `/reject`
 - filter posts by a keyword, or one by one: the calls under
   [`/api/v2/filters`](https://docs.joinmastodon.org/methods/filters/). Your server
-  marks a post that matches, and the app hides it. Nothing is sent to anyone
+  marks a post that matches, and the app hides it. Nothing is sent to anyone.
+  Older apps can use `/api/v1/filters` for the same filters
 - dismiss notifications: `POST /api/v1/notifications/:id/dismiss` and
   `POST /api/v1/notifications/clear`. The replies, likes and boosts stay on the
   posts

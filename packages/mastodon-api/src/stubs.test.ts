@@ -59,7 +59,6 @@ describe("stub roster", () => {
   it("covers the full roster from the design", () => {
     expect(STUB_ROUTES.map((stub) => stub.path).sort()).toEqual(
       [
-        "/api/v1/filters",
         "/api/v1/custom_emojis",
         "/api/v1/announcements",
         "/api/v1/conversations",
