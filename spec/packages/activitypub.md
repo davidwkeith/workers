@@ -351,6 +351,11 @@ calls under `/api/v1/profile`, `spec/packages/mastodon-api.md`).
   so a follower whose stored IRI is not canonical (an uppercase host, an
   explicit `:443`) is not removed. The `Undo`, `Delete` and `Reject` lookups
   match exactly in the same way.
+- The default key resolver accepts a key only from a document with an ActivityPub
+  media type (`application/activity+json`, or `application/ld+json` with the
+  ActivityStreams profile). The document is the one of the account that owns the
+  key, or the account's own document names the same key. The check of a relayed
+  object at its origin asks for the same media types.
 - The default key resolver logs *why*
   resolution failed (`activitypub.key_resolution.failed`: `reason`, `host`,
   `status` when available) rather than only the generic rejection reason,

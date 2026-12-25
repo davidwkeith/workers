@@ -22,6 +22,7 @@ import {
   buildCollectionPage,
   featuredCollectionsIri,
   featuredIri,
+  isActivityMediaType,
   mentionsActor,
   objectId,
   objectType,
@@ -9735,10 +9736,9 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       // expect === "present" | "vote"
       if (response.ok) {
         let doc: unknown = null;
-        const body = await readBodyCapped(
-          response,
-          ACTOR_PROFILE_MAX_BODY_BYTES,
-        );
+        const body = isActivityMediaType(response.headers.get("content-type"))
+          ? await readBodyCapped(response, ACTOR_PROFILE_MAX_BODY_BYTES)
+          : null;
         if (body !== null) {
           try {
             doc = JSON.parse(body) as unknown;

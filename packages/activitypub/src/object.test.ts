@@ -4376,7 +4376,7 @@ describe("relayed-object verification", () => {
           expect(String(url)).toBe(`${AUTHOR}/post/v1`);
           return new Response(
             JSON.stringify({ id: `${AUTHOR}/post/v1`, type: "Note" }),
-            { status: 200 },
+            { headers: { "content-type": "application/activity+json" } },
           );
         },
         async () => {
@@ -4397,6 +4397,39 @@ describe("relayed-object verification", () => {
         .exec<{ n: number }>(`SELECT COUNT(*) AS n FROM verify_queue`)
         .one().n;
       expect(queued).toBe(0);
+    });
+  });
+
+  it("keeps the row pending when the origin serves a file that is no ActivityPub document", async () => {
+    const { username, iris, stub } = freshUser();
+    await runInDurableObject(stub, async (instance, state) => {
+      const innerId = await seedRelayed(instance, state, username);
+      await withFetch(
+        async (url) => {
+          expect(String(url)).toBe(`${AUTHOR}/post/v1`);
+          return new Response(
+            JSON.stringify({ id: `${AUTHOR}/post/v1`, type: "Note" }),
+            { headers: { "content-type": "application/json" } },
+          );
+        },
+        async () => {
+          await instance.fetch(
+            new Request(`${iris.id}/__deliver`, {
+              headers: { [INTERNAL_HEADERS.config]: cfgHeader(username) },
+            }),
+          );
+        },
+      );
+      const row = state.storage.sql
+        .exec<{
+          verify_state: string | null;
+        }>(`SELECT verify_state FROM inbox WHERE id = ?`, innerId)
+        .one();
+      expect(row.verify_state).toBe("pending");
+      const queued = state.storage.sql
+        .exec<{ n: number }>(`SELECT COUNT(*) AS n FROM verify_queue`)
+        .one().n;
+      expect(queued).toBe(1);
     });
   });
 

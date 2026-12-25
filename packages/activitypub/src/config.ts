@@ -24,7 +24,11 @@ import {
 } from "@dwk/mastodon-api";
 import { safeFetch, SsrfError } from "@dwk/safe-fetch";
 
-import type { ActorIris, ActorProfile } from "./as2.js";
+import {
+  isActivityMediaType,
+  type ActorIris,
+  type ActorProfile,
+} from "./as2.js";
 import { readJsonCapped } from "./discovery.js";
 import { assertIntegrityKey } from "./integrity.js";
 import { DEFAULT_USER_AGENT } from "./http.js";
@@ -440,6 +444,10 @@ const MAX_KEY_DOC_BYTES = 1024 * 1024;
  * `owner: https://victim.example/users/alice`, sign an activity with their own
  * key, and have the verifier attribute it to the victim (actor impersonation),
  * since the signature is checked against *this* document's key.
+ *
+ * A server can also show files that its users made. So the document must have an
+ * ActivityPub media type, and unless it is the account's own document, the
+ * account must name the key too ({@link accountHasKey}).
  */
 function defaultKeyResolver(
   fetchImpl: typeof fetch,
@@ -447,6 +455,52 @@ function defaultKeyResolver(
   userAgent: string,
   signer: SignerKey | null,
 ): KeyResolver {
+  const getDocument = async (url: string) =>
+    safeFetch(
+      fetchImpl,
+      url,
+      {
+        headers: {
+          ...(signer ? await signGetRequest(url, signer) : {}),
+          accept: "application/activity+json",
+          "user-agent": userAgent,
+        },
+      },
+      { allowedSchemes: ["https:"], timeoutMs: 10_000 },
+    );
+
+  /** Whether the document of the account `owner` has this key. */
+  const accountHasKey = async (
+    owner: string,
+    keyId: string,
+    pem: string,
+  ): Promise<boolean> => {
+    let account: unknown;
+    try {
+      const { response, url } = await getDocument(owner);
+      if (
+        !response.ok ||
+        !isActivityMediaType(response.headers.get("content-type")) ||
+        new URL(url).origin !== new URL(owner).origin
+      ) {
+        await response.body?.cancel();
+        return false;
+      }
+      account = await readJsonCapped(response, MAX_KEY_DOC_BYTES);
+    } catch {
+      return false;
+    }
+    if (!account || typeof account !== "object") return false;
+    const { id, publicKey } = account as Record<string, unknown>;
+    return (
+      id === owner &&
+      (Array.isArray(publicKey) ? publicKey : [publicKey]).some(
+        (key: Record<string, unknown> | null | undefined) =>
+          key?.id === keyId && key.publicKeyPem === pem,
+      )
+    );
+  };
+
   return async (keyId: string): Promise<ResolvedKey | KeyGone | null> => {
     // The key IRI is the actor (or key) document URL with its fragment
     // stripped. Parse it as a URL so the fragment is removed per the URL spec
@@ -487,18 +541,7 @@ function defaultKeyResolver(
       // preserve, so it's set unconditionally.
       // Signed as this actor when it has a private key: a peer in Mastodon's
       // authorized-fetch mode answers an unsigned key fetch with `401`.
-      ({ response, url: servedUrl } = await safeFetch(
-        fetchImpl,
-        keyUrl.href,
-        {
-          headers: {
-            ...(signer ? await signGetRequest(keyUrl.href, signer) : {}),
-            accept: "application/activity+json",
-            "user-agent": userAgent,
-          },
-        },
-        { allowedSchemes: ["https:"], timeoutMs: 10_000 },
-      ));
+      ({ response, url: servedUrl } = await getDocument(keyUrl.href));
     } catch (error) {
       // Covers both a network/timeout failure and `safeFetch` giving up after
       // too many redirect hops — the latter is the shape a challenge/bot-wall
@@ -552,6 +595,14 @@ function defaultKeyResolver(
       });
       return null;
     }
+    if (!isActivityMediaType(response.headers.get("content-type"))) {
+      await response.body?.cancel();
+      logger.debug(ActivityPubLogEvent.KeyResolutionFailed, {
+        reason: "content_type",
+        host,
+      });
+      return null;
+    }
     const doc = await readJsonCapped(response, MAX_KEY_DOC_BYTES);
     if (!doc || typeof doc !== "object" || Array.isArray(doc)) {
       // The document's shape is fully attacker-controlled once they own (or
@@ -602,6 +653,16 @@ function defaultKeyResolver(
       // malformed input — worth an operator's attention, so `warn`.
       logger.warn(ActivityPubLogEvent.KeyResolutionFailed, {
         reason: "owner_origin_mismatch",
+        host,
+      });
+      return null;
+    }
+    const isAccount =
+      ownerUrl.href === new URL(servedUrl).href &&
+      (doc as Record<string, unknown>).id === owner;
+    if (!isAccount && !(await accountHasKey(owner, keyId, pem))) {
+      logger.warn(ActivityPubLogEvent.KeyResolutionFailed, {
+        reason: "owner_unconfirmed",
         host,
       });
       return null;
