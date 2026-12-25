@@ -6,6 +6,21 @@
 
 import type { BackendLists } from "./backend-lists.js";
 
+/** Why the owner reports an account. This server has no rules to break. */
+export const REPORT_CATEGORIES = ["other", "spam", "legal"] as const;
+
+export interface BackendReportInput {
+  /** The actor IRI of the reported account. */
+  readonly actor: string;
+  /** Posts of that account, as status ids. */
+  readonly statusIds: readonly string[];
+  /** Plain text, for the moderators of the other server. */
+  readonly comment: string;
+  readonly category: (typeof REPORT_CATEGORIES)[number];
+  /** Send the report to the server of the account. */
+  readonly forward: boolean;
+}
+
 /** Live collection counts for the owner actor. */
 export interface BackendAccountCounts {
   readonly followers: number;
@@ -552,6 +567,19 @@ export interface MastodonBackend {
     kind: "blocked" | "muted",
     query: BackendPageQuery,
   ): Promise<BackendCursorPage<BackendHiddenAccount>>;
+  /**
+   * Keep the owner's report about an account, and with `forward`, send it to the
+   * server of that account and to no other. Without `forward`, it MUST NOT be sent
+   * to anyone. A report MUST NOT be public. Answers `null`, and does nothing, when
+   * the IRI names no remote account, or when a post is not held or is not one of
+   * that account. Optional and `allowWrites`-gated.
+   */
+  report?(input: BackendReportInput): Promise<{
+    /** Decimal digits. */
+    readonly id: string;
+    /** Epoch milliseconds. */
+    readonly createdAt: number;
+  } | null>;
   /**
    * The owner's lists of accounts. Optional: without it `GET /api/v1/lists`
    * answers `[]`, and the other routes for lists answer `404`.

@@ -852,6 +852,14 @@ missing there is queued for the alarm.
 **Private notes** are rows in `account_note`, read with the relationship. They
 are never part of an activity or a document.
 
+**Reports by the owner** (`__client/report`) are rows in `client_report`. Each says
+if it was forwarded. A forwarded one is a `Flag` in the form that
+[Mastodon sends](https://github.com/mastodon/mastodon/blob/v4.3.0/app/serializers/activitypub/flag_serializer.rb):
+the comment in `content`, the account and then the posts in `object`, and no `to`. It
+MUST go to the account's own `inbox` alone, and MUST NOT be in the outbox. When the
+account moved, it goes to the old address, whose server has the posts. For the
+reports that others send, see [Owner report review](#owner-follower-control-447).
+
 ## Client search
 
 The search behind [`@dwk/mastodon-api`](./mastodon-api.md#search) has two parts.

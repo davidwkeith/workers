@@ -35,6 +35,7 @@ import {
   type BackendPublishInput,
   type BackendRefusal,
   type BackendRelationship,
+  type BackendReportInput,
   type BackendSearchQuery,
   type BackendSearchResults,
   type BackendStatusFilter,
@@ -1098,6 +1099,43 @@ export function buildMastodonBackend(options: {
     async removeFollower(actorIri: string): Promise<BackendRelationship> {
       await publishOnce(config, actor, { type: "Reject", object: actorIri });
       return relationship(actorIri);
+    },
+
+    async report({
+      actor: reported,
+      statusIds,
+      ...report
+    }: BackendReportInput) {
+      const found = await Promise.all(statusIds.map(entry));
+      const posts = found.flatMap((post) => {
+        const { activity, relayedBy } = post ?? {};
+        if (
+          !activity ||
+          (actorIri(activity.actor as JsonValue) !== reported &&
+            relayedBy !== reported)
+        ) {
+          return [];
+        }
+        // A boost has only the address of the activity.
+        const iri =
+          activity.type === "Announce"
+            ? activity.id
+            : objectId(activity.object as JsonValue);
+        return typeof iri === "string" ? [iri] : [];
+      });
+      if (posts.length < statusIds.length) return null;
+      const response = await stub().fetch(
+        new Request(`${config.iris.id}/__client/report`, {
+          method: "POST",
+          headers: publishHeaders(),
+          body: JSON.stringify({ ...report, actor: reported, posts }),
+        }),
+      );
+      if (response.status === 404) return null;
+      if (!response.ok) {
+        throw new Error(`__client/report failed (${response.status})`);
+      }
+      return (await response.json()) as { id: string; createdAt: number };
     },
 
     async setNote(

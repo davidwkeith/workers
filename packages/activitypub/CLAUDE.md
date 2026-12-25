@@ -119,6 +119,10 @@ Also contributes a read-only `@dwk/mcp` tool (`createActivitypubMcpTools` →
   row with a post is deleted.
 - **Pinned posts.** `<actor>/collections/featured` is public. `#pinnedPosts` checks
   at each read that anyone can read the post; never serve the `Pin` rows without it.
+- **Reports by the owner.** `#clientReport` sends the `Flag` straight to the
+  account's own inbox. Never write one to the outbox, or send it with
+  `#deliverAddressed`: followers would get it. `GET <actor>/reports` has only what
+  others report.
 - **Muted threads.** `#storeInbox` dismisses what arrives in one, so nothing else
   has to know about the mute. Do not add a check to `notificationRows`.
 - **Remote interactions.** `createRemoteInteraction` (`remote-interaction.ts`) is

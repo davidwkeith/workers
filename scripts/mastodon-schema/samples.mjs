@@ -239,6 +239,7 @@ const backend = {
     followedBy: false,
   }),
   setNote: async (actor, note) => ({ ...relationship(actor), note }),
+  report: async () => ({ id: "1", createdAt: AT }),
   search: async () => ({
     accounts: [actorProfiles[REMOTE]],
     statuses: [ownerPost, timeline[1]],
@@ -527,6 +528,17 @@ export const SAMPLES = [
     call: "POST /api/v1/accounts/{id}/note",
     path: `/api/v1/accounts/${REMOTE_ACCOUNT_ID}/note`,
     init: json({ comment: "Met in Lisbon" }),
+  },
+  {
+    call: "POST /api/v1/reports",
+    path: "/api/v1/reports",
+    init: json({
+      account_id: REMOTE_ACCOUNT_ID,
+      status_ids: ["101"],
+      comment: "Sells pills",
+      category: "spam",
+      forward: true,
+    }),
   },
   get(
     "GET /api/v1/accounts/{id}/featured_tags",

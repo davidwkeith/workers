@@ -125,9 +125,6 @@
       "DELETE /api/v1/profile/avatar": "planned",
       "DELETE /api/v1/profile/header": "planned"
     },
-    "reports": {
-      "POST /api/v1/reports": "planned"
-    },
     "scheduled_statuses": {
       "GET /api/v1/scheduled_statuses": "planned",
       "GET /api/v1/scheduled_statuses/{id}": "planned",

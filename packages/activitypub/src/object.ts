@@ -696,6 +696,14 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       `CREATE TABLE IF NOT EXISTS account_note (
          actor TEXT PRIMARY KEY, note TEXT NOT NULL)`,
     );
+    // The owner's own reports about accounts. `posts` is a JSON list of addresses.
+    // What others report about the owner is in `inbox`.
+    this.#sql.exec(
+      `CREATE TABLE IF NOT EXISTS client_report (
+         id INTEGER PRIMARY KEY AUTOINCREMENT, actor TEXT NOT NULL,
+         posts TEXT NOT NULL, comment TEXT NOT NULL, category TEXT NOT NULL,
+         forwarded INTEGER NOT NULL, created_at INTEGER NOT NULL)`,
+    );
     this.#sql.exec(
       `CREATE INDEX IF NOT EXISTS idx_actor_profile_queue_next_at
          ON actor_profile_queue (next_at)`,
@@ -1277,6 +1285,12 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         return text(404, "not found");
       }
       return this.#clientNote(request);
+    }
+    if (path === `${pathOf(iris.id)}/__client/report`) {
+      if (request.headers.get(INTERNAL_HEADERS.internal) !== "1") {
+        return text(404, "not found");
+      }
+      return this.#clientReport(request);
     }
     if (path === `${pathOf(iris.id)}/__client/follows`) {
       if (request.headers.get(INTERNAL_HEADERS.internal) !== "1") {
@@ -4582,6 +4596,60 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       this.#sql.exec(`DELETE FROM account_note WHERE actor = ?`, actor);
     }
     return json(200, this.#relationship(actor));
+  }
+
+  /**
+   * `POST __client/report` — keep the owner's report about an account, and with
+   * `forward`, send it as a `Flag` to the account's own inbox. Nobody else may
+   * know of it, so it is never in the outbox.
+   */
+  async #clientReport(request: Request): Promise<Response> {
+    if (request.headers.get(INTERNAL_HEADERS.publish) !== "1") {
+      return text(403, "Publishing is not enabled");
+    }
+    const { iris } = this.#config!;
+    const { actor, posts, comment, category, forward } =
+      (await request.json()) as {
+        actor: string;
+        posts: string[];
+        comment: string;
+        category: string;
+        forward: boolean;
+      };
+    if (!isSafeTarget(actor) || actor === iris.id) {
+      return json(404, { error: "not found" } as JsonValue);
+    }
+    const createdAt = Date.now();
+    const { id } = this.#sql
+      .exec<{ id: number }>(
+        `INSERT INTO client_report
+           (actor, posts, comment, category, forwarded, created_at)
+           VALUES (?, ?, ?, ?, ?, ?) RETURNING id`,
+        actor,
+        JSON.stringify(posts),
+        comment,
+        category,
+        forward ? 1 : 0,
+        createdAt,
+      )
+      .one();
+    if (forward) {
+      // Mastodon's own form, which other servers read: with no `to`, and the
+      // account first. So only the inbox says whom it is for.
+      this.#enqueueBlindDelivery(
+        actor,
+        JSON.stringify({
+          "@context": AS2_NS,
+          id: `${iris.id}#reports/${crypto.randomUUID()}`,
+          type: "Flag",
+          actor: iris.id,
+          content: comment,
+          object: [actor, ...posts],
+        }),
+      );
+      await this.#armAlarm();
+    }
+    return json(200, { id: String(id), createdAt });
   }
 
   /**

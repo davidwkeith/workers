@@ -76,6 +76,8 @@ removed from `conformance/mastodon-client-api/calls.json`; else CI fails. Run
   one, and make a new key for each run: no key goes into the repository.
 - **Lists (`lists.ts`).** Read each parameter of a write from the body and from the
   query: Ice Cubes sends no body. The backend decides who can be in a list.
+- **Reports (`reports.ts`).** Send nothing when `forward` is absent, also if an app
+  has no switch for it: a report names the owner to the other server.
 - **Public and hashtag timelines are for the owner alone**, unlike Mastodon's:
   they show whom the owner reads. The backend decides what is public; never add a
   post there that it did not give. `GET /api/v1/tags/:name` is public, so it must
