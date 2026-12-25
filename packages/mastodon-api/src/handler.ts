@@ -22,6 +22,7 @@ import {
 import { handleCreateApp, handleVerifyAppCredentials } from "./apps.js";
 import type { MastodonApiConfig, MastodonHandlerEnv } from "./config.js";
 import { mastodonError, recordNotFound } from "./errors.js";
+import { FILTER_V1_ID_ROUTES, FILTER_V1_ROUTES } from "./filters-v1.js";
 import { FILTER_ID_ROUTES, FILTER_ROUTES } from "./filters.js";
 import {
   handleFollowRequestRespond,
@@ -100,6 +101,7 @@ const ROUTES: ReadonlyMap<string, RouteHandler> = new Map<string, RouteHandler>(
     ["GET /api/v1/timelines/home", handleHomeTimeline],
     ["GET /api/v1/timelines/public", handlePublicTimeline],
     ["GET /api/v1/followed_tags", handleFollowedTags],
+    ...FILTER_V1_ROUTES,
     ...FILTER_ROUTES,
     ["POST /api/v1/statuses", handleCreateStatus],
     ["POST /api/v1/media", handleUploadMedia],
@@ -232,6 +234,7 @@ const DYNAMIC_ROUTES: readonly [string, RegExp, DynamicRouteHandler][] = [
     /^\/api\/v1\/follow_requests\/([^/]+)\/reject$/,
     (ctx, id) => handleFollowRequestRespond(ctx, id, "reject"),
   ],
+  ...FILTER_V1_ID_ROUTES,
   ...FILTER_ID_ROUTES,
 ];
 

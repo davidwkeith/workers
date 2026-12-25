@@ -68,13 +68,6 @@
       "DELETE /api/v1/featured_tags/{id}": "planned",
       "GET /api/v1/featured_tags/suggestions": "planned"
     },
-    "filters": {
-      "GET /api/v1/filters": "stub",
-      "POST /api/v1/filters": "planned",
-      "GET /api/v1/filters/{id}": "planned",
-      "PUT /api/v1/filters/{id}": "planned",
-      "DELETE /api/v1/filters/{id}": "planned"
-    },
     "grouped_notifications": {
       "GET /api/v2/notifications/{group_key}": "planned (new in 4.3.0)",
       "GET /api/v2/notifications/{group_key}/accounts": "planned (new in 4.3.0)",

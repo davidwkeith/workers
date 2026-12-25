@@ -52,7 +52,7 @@ calls stay out and when the reported version goes up.
 | `GET`/`POST /api/v1/markers` | account token | D1 `mastodon_markers` |
 | stub roster (below) | per-route | static bodies |
 
-**Stubs** (`200`, empty-but-valid, data-driven roster): `/api/v1/filters`,
+**Stubs** (`200`, empty-but-valid, data-driven roster):
 `/api/v1/lists`, `/api/v1/custom_emojis` (public),
 `/api/v1/announcements`, `/api/v1/follow_requests`, `/api/v1/conversations`,
 `/api/v1/preferences` (defaults
@@ -227,7 +227,7 @@ That extension is therefore **opt-in and owner-scoped**, not on by default:
   - The activity behind it MUST stay stored. The thread, the counts of the post
     and the backfeed still read it. Nothing is sent to anyone.
   - An id that the list does not show is `404`, also a second time.
-- **`POST`, `PUT` and `DELETE` under `/api/v2/filters`**, with the scope
+- **`POST`, `PUT` and `DELETE` under `/api/v2/filters` and `/api/v1/filters`**, with the scope
   `write:filters`: see [Filters](#filters). They need no backend method.
 - **Not yet:** an edit (`PUT /api/v1/statuses/:id`).
 - **Backend seam:** `MastodonBackend.publishStatus?` and `.deleteStatus?`
@@ -331,6 +331,26 @@ same.
   Mastodon. Only a post that the backend holds can be added to a filter.
 - Parameters come from the query, a form or JSON. Ice Cubes puts a new keyword in
   the query of its `POST`.
+
+**Older apps** use the
+[version 1 calls](https://docs.joinmastodon.org/methods/filters/#get-v1): `GET`
+and `POST /api/v1/filters`, and `GET`, `PUT` and `DELETE /api/v1/filters/:id`.
+They MUST show and change the same stored filters, and have the same scopes and
+opt-in. The entity is `V1::Filter`.
+
+- One keyword is one version 1 filter, with the id of the keyword. A filter that
+  has only posts does not show.
+- `POST` makes a filter with one keyword, and the `phrase` is its title too.
+  `irreversible` is the action `hide`. As in Mastodon 4, the server drops nothing
+  for it.
+- `PUT` on a keyword that has others beside it changes `phrase` and `whole_word`
+  only. A change of `context`, `irreversible` or `expires_in` is `422`, because it
+  would change the other keywords, which the app does not show there.
+- The title changes with the `phrase` only when both are the same and the filter
+  has no other keyword. Mastodon always replaces it, and a title that the owner
+  gave in a newer app would be lost.
+- `DELETE` removes the keyword. With the last one the filter goes too, when it has
+  no posts. Mastodon keeps an empty filter then.
 
 A new route that answers with a post MUST give the filters to `statusEntity`
 (`statusFilters` in `filters.ts`). Without them, the app shows what the owner

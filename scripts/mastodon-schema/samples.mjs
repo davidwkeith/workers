@@ -421,6 +421,8 @@ const FILTER = "/api/v2/filters";
 const filterPath = (answers) => `${FILTER}/${answers[`POST ${FILTER}`].id}`;
 const filterPartPath = (part) => (answers) =>
   `${FILTER}/${part}/${answers[`POST ${FILTER}/{filter_id}/${part}`].id}`;
+const olderFilterPath = (answers) =>
+  `/api/v1/filters/${answers["POST /api/v1/filters"].id}`;
 
 /** @type {Sample[]} */
 export const SAMPLES = [
@@ -591,7 +593,27 @@ export const SAMPLES = [
     path: `/api/v1/follow_requests/${REMOTE_ACCOUNT_ID}/reject`,
     init: { method: "POST" },
   },
+  // One keyword of the filter is one filter here.
   get("GET /api/v1/filters"),
+  {
+    call: "POST /api/v1/filters",
+    path: "/api/v1/filters",
+    init: json({ phrase: "old", context: ["home"], expires_in: 3600 }),
+  },
+  { call: "GET /api/v1/filters/{id}", path: olderFilterPath },
+  {
+    call: "PUT /api/v1/filters/{id}",
+    path: olderFilterPath,
+    init: {
+      ...json({ phrase: "older", context: ["home"], irreversible: true }),
+      method: "PUT",
+    },
+  },
+  {
+    call: "DELETE /api/v1/filters/{id}",
+    path: olderFilterPath,
+    init: { method: "DELETE" },
+  },
   get("GET /api/v2/filters"),
   { call: `GET ${FILTER}/{id}`, path: filterPath },
   ...["keywords", "statuses"].flatMap((part) => [
@@ -674,6 +696,7 @@ export const ANSWER_SCHEMAS = {
     maxProperties: 0,
   },
   "POST /api/v1/notifications/clear": { type: "object", maxProperties: 0 },
+  "DELETE /api/v1/filters/{id}": { type: "object", maxProperties: 0 },
   [`DELETE ${FILTER}/{id}`]: { type: "object", maxProperties: 0 },
   [`DELETE ${FILTER}/keywords/{id}`]: { type: "object", maxProperties: 0 },
   [`DELETE ${FILTER}/statuses/{id}`]: { type: "object", maxProperties: 0 },

@@ -372,7 +372,7 @@ fall back to polling.
 
 **Valid-but-empty stubs (v1).** Clients call these at startup and several
 hard-error on `404`/`500`, so each returns `200` with an empty-but-valid
-body: `/api/v1/filters`, `/api/v1/lists`,
+body: `/api/v1/lists`,
 `/api/v1/custom_emojis`, `/api/v1/announcements`, `/api/v1/follow_requests`,
 `/api/v1/conversations`,
 `/api/v1/preferences` (defaults object), and — added by the 2026-07-23
