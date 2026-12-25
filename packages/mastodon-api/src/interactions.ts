@@ -16,6 +16,7 @@ import {
   statusEntity,
 } from "./entities.js";
 import { recordNotFound, unprocessable } from "./errors.js";
+import { statusFilters } from "./filters.js";
 import type { RouteContext } from "./handler.js";
 import { buildLinkHeader, pageQuery } from "./pagination.js";
 import {
@@ -80,9 +81,14 @@ export async function handleInteractedWith(
   const ownerAccount = entries.some(entryNeedsOwnerAccount)
     ? credentialAccountEntity(ctx.config, await backend.account())
     : undefined;
+  const filters = await statusFilters(ctx);
   const response = Response.json(
     entries.map((entry) =>
-      statusEntity(entry, { baseUrl: ctx.config.baseUrl, ownerAccount }),
+      statusEntity(entry, {
+        baseUrl: ctx.config.baseUrl,
+        ownerAccount,
+        filters,
+      }),
     ),
   );
   const link = buildLinkHeader(ctx.url, {

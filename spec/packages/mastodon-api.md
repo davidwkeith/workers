@@ -53,7 +53,7 @@ calls stay out and when the reported version goes up.
 | stub roster (below) | per-route | static bodies |
 
 **Stubs** (`200`, empty-but-valid, data-driven roster): `/api/v1/filters`,
-`/api/v2/filters`, `/api/v1/lists`, `/api/v1/custom_emojis` (public),
+`/api/v1/lists`, `/api/v1/custom_emojis` (public),
 `/api/v1/announcements`, `/api/v1/follow_requests`, `/api/v1/conversations`,
 `/api/v1/preferences` (defaults
 object), `/api/v1/trends/{tags,statuses,links}` (public, as in Mastodon), and
@@ -120,7 +120,7 @@ routes are in the next section.
 | `mutes` | `read:mutes` or `follow` |
 | `favourites` | `read:favourites` |
 | `bookmarks` | `read:bookmarks` |
-| `filters` (v1 and v2) | `read:filters` |
+| `filters` (v1 and v2), and each filter, keyword and post in it | `read:filters` |
 | `lists` | `read:lists` |
 | `push/subscription` (all methods) | `push` |
 | `apps/verify_credentials`, `accounts/:id/featured_tags`, `announcements` | any valid token |
@@ -227,6 +227,8 @@ That extension is therefore **opt-in and owner-scoped**, not on by default:
   - The activity behind it MUST stay stored. The thread, the counts of the post
     and the backfeed still read it. Nothing is sent to anyone.
   - An id that the list does not show is `404`, also a second time.
+- **`POST`, `PUT` and `DELETE` under `/api/v2/filters`**, with the scope
+  `write:filters`: see [Filters](#filters). They need no backend method.
 - **Not yet:** an edit (`PUT /api/v1/statuses/:id`).
 - **Backend seam:** `MastodonBackend.publishStatus?` and `.deleteStatus?`
   (optional — a backend without one leaves its route `404` even when
@@ -289,6 +291,50 @@ That extension is therefore **opt-in and owner-scoped**, not on by default:
     and would take a `200` as done.
   - Limits: name 100, note 2000, field label and value 255 characters each, 10
     fields. A field needs both parts, and a URL with credentials is refused.
+
+## Filters
+
+The owner can filter posts by a keyword, or one post by its id
+([Mastodon's documentation](https://docs.joinmastodon.org/methods/filters/)). The
+server marks a post, and **the app hides it**, as in Mastodon 4: no post is left
+out of an answer, and notifications, the unread count and push messages stay the
+same.
+
+| Endpoint under `/api/v2/filters` | Answer |
+| --- | --- |
+| `GET` and `POST` on the list; `GET`, `PUT` and `DELETE /:id` | `Filter` |
+| `GET` and `POST /:id/keywords`; `GET`, `PUT` and `DELETE /keywords/:id` | `FilterKeyword` |
+| `GET` and `POST /:id/statuses`; `GET` and `DELETE /statuses/:id` | `FilterStatus` |
+
+- A `DELETE` answers `{}`. An id that is not there is `404`.
+- **`Status.filtered`** has one `FilterResult` for each filter that matches, in
+  every answer that has a post. Its `Filter` has no `keywords` or `statuses`. The
+  result does not depend on the view: the app compares it with the `context` of
+  the filter (`home`, `notifications`, `public`, `thread` or `account`).
+- **Text:** the content warning, the text of the post and the alternative texts
+  of its media. `keyword_matches` has the first match only. Upper and lower case
+  are the same. A `whole_word` has no letter, digit or `_` beside it, in any
+  script; an end that is a sign, as in `#web`, needs nothing.
+- **Boosts:** the boost and the post in it have the same result. A quoted post
+  has its own, and it does not mark the post that quotes it.
+- **`expires_in`** is in seconds. An empty value or `null` is "never"; when it is
+  absent, the end stays as it is. An expired filter marks nothing, and stays in
+  the list, so that the owner can use it again.
+- **`keywords_attributes`** adds a keyword, changes the one with the `id`, or
+  removes it with `_destroy`. One request changes all that it names, or nothing.
+  `whole_word` is `true` when it is absent: that is what Mastodon does, although
+  its documentation gives no default.
+- **Actions:** `warn` (also when it is absent) and `hide`. `blur` is `422`:
+  Mastodon 4.4 added it, this package reports 4.2.0, and Ice Cubes drops a whole
+  page of posts for an action that it does not know.
+- **Limits:** a title has 256 characters at most and a keyword 512, as in
+  Mastodon. Only a post that the backend holds can be added to a filter.
+- Parameters come from the query, a form or JSON. Ice Cubes puts a new keyword in
+  the query of its `POST`.
+
+A new route that answers with a post MUST give the filters to `statusEntity`
+(`statusFilters` in `filters.ts`). Without them, the app shows what the owner
+does not want to see.
 
 ## Pictures
 
@@ -471,8 +517,10 @@ because other servers show it.
 `mastodon_codes` (single-use via conditional UPDATE, expiry-indexed,
 opportunistically pruned), `mastodon_tokens` (hash-keyed),
 `mastodon_markers` (≤2 rows), `mastodon_media` (one row for each uploaded
-picture, for as long as it is there), and `mastodon_push_subscriptions` (at most
-one row for each token, with the token [sealed](#access-tokens)). Strongly
+picture, for as long as it is there), `mastodon_push_subscriptions` (at most
+one row for each token, with the token [sealed](#access-tokens)), and
+`mastodon_filters`, `mastodon_filter_keywords` and `mastodon_filter_statuses`
+(see [Filters](#filters)). Strongly
 consistent reads on every request —
 **never KV**. No `requires` edge onto `indieauth`; the binding name is shared
 so composers deduplicate onto one auth database.
@@ -702,8 +750,9 @@ for the full cursor contract (`max_received_at`/`since_received_at`/
   as in the owner's own posts, gets `<baseUrl>/tags/<name>`, because apps need
   an address; this site has no page there. A tag with a different shape is left
   out. An app that opens a hashtag asks for its
-  [timeline](#public-and-hashtag-timelines)), `emojis: []`, `card: null`, `poll: null`, and `quote`
-  (Mastodon 4.5's `Quote`; see below).
+  [timeline](#public-and-hashtag-timelines)), `emojis: []`, `card: null`, `poll: null`,
+  `filtered` (see [Filters](#filters)), and `quote` (Mastodon 4.5's `Quote`; see
+  below).
 - **`quote`**: `null` unless the post quotes another post the backend holds
   locally (`BackendEntry.quote`, hydrated like a bare-IRI boost). The quoted
   post is recognized from FEP-044f `quote`, Pleroma/Akkoma `quoteUrl`,
