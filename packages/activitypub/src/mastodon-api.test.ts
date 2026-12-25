@@ -15,6 +15,7 @@ import {
   vi,
 } from "vitest";
 
+import { objectId, type JsonValue } from "./as2.js";
 import {
   INTERNAL_HEADERS,
   resolveConfig,
@@ -82,6 +83,9 @@ async function seedActivity(
       headers: {
         "content-type": "application/activity+json",
         [INTERNAL_HEADERS.config]: JSON.stringify(forwardedConfig(config)),
+        [INTERNAL_HEADERS.signedActor]: objectId(
+          activity["actor"] as JsonValue,
+        )!,
       },
       body: JSON.stringify(activity),
     }),

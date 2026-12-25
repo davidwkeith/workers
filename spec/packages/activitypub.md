@@ -276,6 +276,11 @@ calls under `/api/v1/profile`, `spec/packages/mastodon-api.md`).
 
 ### Server-to-server (federation)
 
+- **Sender of an inbox activity.** `actor` is one IRI (or an object with that `id`),
+  and it is the account that signed the request; else `403`. Only a
+  `FeatureRequest` can be without one. The inbox forwards an activity
+  (ActivityPub §7.1.2) only when its names and its `@context` are among the known
+  ones (`forwarding.ts`). It stores the others, and does not forward them.
 - Inbound `POST /inbox`: verify the HTTP signature, dedup by activity `id`, and
   handle `Follow` / `Undo` / `Create` / `Update` / `Like` / `EmojiReact` /
   `Announce` / `Delete` / `Move`. A `Delete` removes a follower only when its

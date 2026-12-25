@@ -167,7 +167,7 @@ class Site {
   }
 
   /** The Durable Object's own routes, as the front door calls them. */
-  async internal(url: string, body?: unknown): Promise<void> {
+  async internal(url: string, body?: unknown, signer = ""): Promise<void> {
     const response = await this.#stub().fetch(
       new Request(url, {
         method: "POST",
@@ -178,6 +178,7 @@ class Site {
           ),
           [INTERNAL_HEADERS.internal]: "1",
           [INTERNAL_HEADERS.publish]: "1",
+          ...(signer ? { [INTERNAL_HEADERS.signedActor]: signer } : {}),
         },
         body: JSON.stringify(body ?? {}),
       }),
@@ -186,11 +187,16 @@ class Site {
   }
 
   async receive(activity: Record<string, unknown>): Promise<void> {
-    await this.internal(this.config.iris.inbox, {
+    const received = {
       id: `https://remote.example/activities/${crypto.randomUUID()}`,
       actor: ALICE,
       ...activity,
-    });
+    };
+    await this.internal(
+      this.config.iris.inbox,
+      received,
+      received.actor as string,
+    );
   }
 
   sql<T extends Record<string, SqlStorageValue>>(
