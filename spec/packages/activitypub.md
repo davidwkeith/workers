@@ -104,7 +104,8 @@ large media; bodies **MUST** stream and **MUST NOT** be buffered in the DO.
   sets `inbox.dismissed_at`; all of them move the `kv` entry
   `notificationsClearedSeq` up to the last `inbox` row, and later rows are above
   it. `notificationRows` leaves both out, so the list, a single entry
-  (`__client/notification`), the unread count (`__client/unread`) and Web Push
+  (`__client/notification`), the unread count (`__client/unread`), the groups
+  (`__client/notification_groups`) and Web Push
   agree. The rows MUST stay: threads, counts and the backfeed read them.
 - **A like or a boost names the post by an address**, and the client reads add
   the post from the copy that the actor holds. They never use a copy inside the
@@ -877,6 +878,26 @@ For the profiles that API shows, the actor's alarm also reads the `totalItems`
 of a remote actor's `followers`, `following` and `outbox` collections (same
 origin as the actor only, never their pages), at most every 6 hours per actor
 and for 5 actors per alarm run.
+
+## Grouped notifications
+
+`__client/notification_groups` (internal, `notification-groups.ts`) gives the
+notifications of the client API in groups. What the app gets is in
+[its spec](mastodon-api.md#grouped-notifications).
+
+- A group has one type (`favourite`, `reblog` or `follow`), one post of the owner
+  for the first two, and one period of 12 hours. The periods start at 0:00 and
+  12:00 UTC. Mastodon also ends a group after 12 hours, but it starts one with the
+  first notification, and keeps the start.
+- **Nothing is stored for a group.** The key has all that is necessary to find the
+  rows: `favourite-{status id}-{period}`, `follow-{period}`. So a row is in the same
+  group each time, also a row that is older than this feature.
+- A group MUST count only what the list of notifications shows, with the same SQL.
+  A dismissed activity, or one from a muted account, is in none.
+- A like or a boost of a post that the app cannot open, for example a deleted one,
+  has no group.
+- One page reads 10,000 notifications at most. The cursor is the last row that was
+  read, so the next page goes on from there.
 
 ## Web Push
 

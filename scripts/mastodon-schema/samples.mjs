@@ -150,6 +150,23 @@ const notifications = [
   timeline[2],
 ];
 
+const notificationGroups = [
+  {
+    key: "favourite-100-1",
+    count: 12,
+    latest: notifications[0],
+    pageMinId: "201",
+    accounts: Object.values(actorProfiles),
+  },
+  {
+    key: "follow-1",
+    count: 1,
+    latest: notifications[2],
+    pageMinId: "203",
+    accounts: [actorProfiles[REMOTE]],
+  },
+];
+
 const relationship = (actor) => ({
   actor,
   following: true,
@@ -200,6 +217,12 @@ const backend = {
   unreadNotifications: async () => 2,
   dismissNotification: async () => true,
   clearNotifications: async () => {},
+  notificationGroups: page(notificationGroups),
+  notificationGroup: async (key) =>
+    notificationGroups.find((group) => group.key === key) ?? null,
+  notificationGroupAccounts: page(Object.values(actorProfiles)),
+  unreadNotificationGroups: async () => 2,
+  dismissNotificationGroup: async () => {},
   entry: async (id) => timeline.find((item) => item.id === id) ?? null,
   context: async () => ({
     ancestors: [ownerPost],
@@ -494,6 +517,22 @@ export const SAMPLES = [
     path: "/api/v1/notifications/clear",
     init: { method: "POST" },
   },
+  ...notificationGroups.map(({ key }) =>
+    get(
+      "GET /api/v2/notifications/{group_key}",
+      `/api/v2/notifications/${key}`,
+    ),
+  ),
+  get(
+    "GET /api/v2/notifications/{group_key}/accounts",
+    "/api/v2/notifications/follow-1/accounts",
+  ),
+  get("GET /api/v2/notifications/unread_count"),
+  {
+    call: "POST /api/v2/notifications/{group_key}/dismiss",
+    path: "/api/v2/notifications/follow-1/dismiss",
+    init: { method: "POST" },
+  },
   get("GET /api/v1/statuses/{id}", "/api/v1/statuses/101"),
   get("GET /api/v1/statuses/{id}/context", "/api/v1/statuses/101/context"),
   { call: "POST /api/v1/media", path: "/api/v1/media", init: upload() },
@@ -620,4 +659,8 @@ export const ANSWER_SCHEMAS = {
     maxProperties: 0,
   },
   "POST /api/v1/notifications/clear": { type: "object", maxProperties: 0 },
+  "POST /api/v2/notifications/{group_key}/dismiss": {
+    type: "object",
+    maxProperties: 0,
+  },
 };

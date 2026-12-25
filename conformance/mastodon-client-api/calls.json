@@ -89,12 +89,6 @@
       "GET /api/v2/filters/statuses/{id}": "planned",
       "DELETE /api/v2/filters/statuses/{id}": "planned"
     },
-    "grouped_notifications": {
-      "GET /api/v2/notifications/{group_key}": "planned (new in 4.3.0)",
-      "GET /api/v2/notifications/{group_key}/accounts": "planned (new in 4.3.0)",
-      "POST /api/v2/notifications/{group_key}/dismiss": "planned (new in 4.3.0)",
-      "GET /api/v2/notifications/unread_count": "planned"
-    },
     "health": {
       "GET /health": "left out: no app that we examined uses it"
     },

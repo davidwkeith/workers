@@ -108,6 +108,10 @@ Also contributes a read-only `@dwk/mcp` tool (`createActivitypubMcpTools` →
   again before each try. The encryption, the message and the D1 table are
   `@dwk/mastodon-api`'s (`createPushSender`). Never log a push address: it names
   the owner's device. Log only the host.
+- **Grouped notifications.** `notification-groups.ts` finds the rows of a group from
+  its key, and stores nothing. Apps keep the keys, so never change how one is made.
+  Read `inbox` there through `INBOX`, which names the index: without it, SQLite
+  reads the whole table for each group.
 - **Public and hashtag timelines.** `post_tag` is an index of the hashtags of all
   stored posts, private ones too. Never answer from it alone: `#publicPost` decides
   what is public. Write to it wherever a `Create` or `Update` is stored
