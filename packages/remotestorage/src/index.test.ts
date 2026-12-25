@@ -1,7 +1,7 @@
 import { env, runInDurableObject } from "cloudflare:test";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DurableObjectNamespace } from "@cloudflare/workers-types";
-import { ensureGcSchema } from "@dwk/store";
+import { createStore, ensureGcSchema } from "@dwk/store";
 
 import {
   bearerToken,
@@ -145,6 +145,135 @@ describe("documents", () => {
       headers: { "if-none-match": etag },
     });
     expect(notModified.status).toBe(304);
+  });
+
+  it("keeps the whole Content-Type, parameters included", async () => {
+    await call("/documents/photo", {
+      method: "PUT",
+      scope: "documents:rw",
+      body: "x",
+      headers: { "content-type": "image/jpeg; charset=binary" },
+    });
+    const read = await call("/documents/photo", { scope: "documents:r" });
+    expect(read.headers.get("content-type")).toBe("image/jpeg; charset=binary");
+  });
+
+  it("tells the network not to compress, so that ETags stay strong", async () => {
+    await call("/documents/x", {
+      method: "PUT",
+      scope: "documents:rw",
+      body: "x",
+    });
+    for (const path of ["/documents/x", "/documents/"]) {
+      const read = await call(path, { scope: "documents:r" });
+      expect(read.headers.get("cache-control")).toBe("no-cache, no-transform");
+    }
+  });
+
+  it("refuses a partial PUT and keeps the document", async () => {
+    const put = (headers: Record<string, string>, body: string) =>
+      call("/documents/x", {
+        method: "PUT",
+        scope: "documents:rw",
+        body,
+        headers,
+      });
+    await put({}, "whole");
+    const partial = await put({ "content-range": "bytes 0-3/3" }, "sup");
+    expect(partial.status).toBe(400);
+    const read = await call("/documents/x", { scope: "documents:r" });
+    expect(await read.text()).toBe("whole");
+  });
+
+  it("answers a DELETE of a missing document with 404, or 412 with If-Match", async () => {
+    const remove = (headers: Record<string, string>) =>
+      call("/documents/none", {
+        method: "DELETE",
+        scope: "documents:rw",
+        headers,
+      });
+    expect((await remove({})).status).toBe(404);
+    expect((await remove({ "if-match": '"any"' })).status).toBe(412);
+    expect((await remove({ "if-match": "*" })).status).toBe(412);
+  });
+
+  it("takes every spelling of a name as one document", async () => {
+    await call("/documents/d%27%c3%a9cran.txt", {
+      method: "PUT",
+      scope: "documents:rw",
+      body: "x",
+    });
+    const read = await call("/documents/d'%C3%A9cran.txt", {
+      scope: "documents:r",
+    });
+    expect(read.status).toBe(200);
+    const listing = await call("/documents/", { scope: "documents:r" });
+    const { items } = (await listing.json()) as {
+      items: Record<string, unknown>;
+    };
+    expect(items).toEqual({
+      "d'écran.txt": expect.objectContaining({ "Content-Length": 1 }),
+    });
+  });
+
+  it("refuses a path with an encoded slash or a malformed name", async () => {
+    for (const path of ["/documents/a%2Fb", "/documents/%zz"]) {
+      const put = await call(path, {
+        method: "PUT",
+        scope: "documents:rw",
+        body: "x",
+      });
+      expect(put.status).toBe(400);
+    }
+    const literal = await call("/documents/a%252Fb", {
+      method: "PUT",
+      scope: "documents:rw",
+      body: "x",
+    });
+    expect(literal.status).toBe(201);
+  });
+
+  it("renames the keys of an earlier version once, and the last write wins", async () => {
+    const ns = (testEnv as unknown as { STORAGE: DurableObjectNamespace })
+      .STORAGE;
+    await runInDurableObject(
+      ns.get(ns.idFromName(account)),
+      async (_instance: unknown, state: DurableObjectState) => {
+        const store = createStore(state, testEnv as never);
+        const put = (key: string, body: string) =>
+          store.putBlob(key, new TextEncoder().encode(body), {
+            contentType: "text/plain",
+          });
+        await put("/documents/a+b", "plus");
+        await put("/documents/a%2Fb", "slash");
+        await put("/documents/d%27eau", "old");
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        await put("/documents/d'eau", "new");
+        await put("/documents/plain", "plain");
+      },
+    );
+
+    const read = async (path: string) =>
+      (await call(path, { scope: "documents:r" })).text();
+    expect(await read("/documents/a+b")).toBe("plus");
+    expect(await read("/documents/a%2Bb")).toBe("plus");
+    expect(await read("/documents/a%252Fb")).toBe("slash");
+    expect(await read("/documents/d'eau")).toBe("new");
+
+    const names = async () => {
+      const listing = await call("/documents/", { scope: "documents:r" });
+      const { items } = (await listing.json()) as {
+        items: Record<string, unknown>;
+      };
+      return Object.keys(items).sort();
+    };
+    expect(await names()).toEqual(["a%2Fb", "a+b", "d'eau", "plain"]);
+    const removed = await call("/documents/a+b", {
+      method: "DELETE",
+      scope: "documents:rw",
+    });
+    expect(removed.status).toBe(200);
+    expect(await names()).toEqual(["a%2Fb", "d'eau", "plain"]);
   });
 
   it("rejects a PUT or DELETE on a folder path with 400", async () => {

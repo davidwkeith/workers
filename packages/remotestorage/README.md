@@ -69,14 +69,19 @@ keys into for the GC cron.
 
 ### Documents
 
-- `PUT` a document → records its `Content-Type`, returns the new strong `ETag`
+- `PUT` a document → records its `Content-Type` as sent, returns the new strong `ETag`
   (`201` on create, `200` on overwrite). Honors `If-Match` and `If-None-Match: *`
   (create-only), checked TOCTOU-free inside the store's write transaction (`412`
   on failure). Oversized bodies stream straight to R2, never buffered in the DO.
+  A partial `PUT` (`Content-Range`) → **400**.
 - `GET`/`HEAD` a document → body + `Content-Type` + `ETag`; `If-None-Match`
-  yields `304`.
+  yields `304`. `Cache-Control` is `no-cache, no-transform`, because Cloudflare
+  weakens the `ETag` of a body that it compresses.
 - `DELETE` a document → `200` with the deleted document's `ETag`; emptied parent
-  folders simply vanish (they are virtual).
+  folders simply vanish (they are virtual). A missing document → **404**, or
+  **412** with `If-Match`.
+- Every percent-encoded spelling of a name is the same document. An encoded
+  slash or a malformed encoding is not a name → **400**.
 - A name that is already a folder (or whose ancestor is already a document) is a
   collision → **409**. A `PUT`/`DELETE` on a folder path (trailing slash) → **400**.
 
@@ -85,9 +90,10 @@ keys into for the GC cron.
 `GET <path>/` returns the `application/ld+json`
 [folder description](https://datatracker.ietf.org/doc/html/draft-dejong-remotestorage-22)
 (`http://remotestorage.io/spec/folder-description`): a map of immediate children
-(documents with their `ETag` + `Content-Type`, subfolders with an aggregate
-`ETag`) and a folder `ETag`. The folder ETag is a SHA-256 over a canonical
-signature of **every descendant**, so it changes whenever anything in the subtree
+by their decoded names, and a folder `ETag`. A document has its `ETag`,
+`Content-Type`, `Content-Length` and `Last-Modified`; a subfolder has an
+aggregate `ETag`. The folder ETag is a SHA-256 over a canonical signature of
+**every descendant**, so it changes whenever anything in the subtree
 does. An empty/absent folder still answers `200` with a stable ETag.
 
 ### Authorization (scopes)
