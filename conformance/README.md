@@ -137,6 +137,7 @@ The packages of group 1 are stable, so they are gated. The others are on a
 | `@dwk/http-signatures` | RFC 9421 | the request examples of Appendix B.2, in the package's tests |
 | `@dwk/mf2`        | Microformats2 | the h-entry part of the [microformats tests](https://github.com/microformats/tests), in the package's tests |
 | `@dwk/webmention` | Webmention| [webmention.rocks](https://webmention.rocks/) (recv + send) |
+| `@dwk/websub`     | WebSub    | [websub.rocks](https://websub.rocks/hub) hub tests, by hand (see [`packages/conformance-target/README.md`](../packages/conformance-target/README.md#running-websubrocks-hub)) |
 | `@dwk/solid-pod`  | Solid     | Solid conformance test harness + real-client interop |
 | `@dwk/webdav`     | WebDAV    | [litmus](http://www.webdav.org/neon/litmus/) (basic, copymove, props, locks) |
 | `@dwk/activitypub`| ActivityPub | Mastodon (manual, target `mastodon`) + [Fedify](https://fedify.dev/) interop peer (target `fedify`) + Pixelfed/Lemmy (manual, targets `pixelfed`/`lemmy`, fediverse interop #273) |

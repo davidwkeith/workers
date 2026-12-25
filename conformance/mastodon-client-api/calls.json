@@ -39,11 +39,6 @@
       "PATCH /api/v1/collections/{id}": "planned (new in 4.6.0)",
       "DELETE /api/v1/collections/{id}": "planned (new in 4.6.0)"
     },
-    "conversations": {
-      "GET /api/v1/conversations": "stub",
-      "DELETE /api/v1/conversations/{id}": "planned",
-      "POST /api/v1/conversations/{id}/read": "planned"
-    },
     "custom_emojis": {
       "GET /api/v1/custom_emojis": "stub"
     },
@@ -146,7 +141,6 @@
       "POST /api/v1/tags/{id}/unfeature": "planned (new in 4.4.0)"
     },
     "timelines": {
-      "GET /api/v1/timelines/direct": "planned",
       "GET /api/v1/timelines/link": "planned (new in 4.3.0)"
     },
     "trends": {

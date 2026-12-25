@@ -177,6 +177,18 @@ const list = {
   exclusive: false,
 };
 
+const directPost = entry("120", {
+  to: [`${ORIGIN}/users/owner`],
+  object: note("120"),
+});
+
+const conversation = {
+  id: "1",
+  unread: true,
+  participants: [actorProfiles[REMOTE]],
+  lastPost: directPost,
+};
+
 const scheduledStatus = {
   id: "1",
   scheduledAt: AT,
@@ -233,6 +245,12 @@ const backend = {
     add: async () => null,
     remove: async () => {},
     timeline: page([timeline[1]]),
+  },
+  conversations: {
+    all: page([conversation]),
+    markRead: async () => ({ ...conversation, unread: false }),
+    remove: async () => true,
+    posts: page([directPost]),
   },
   scheduled: {
     create: async (input, scheduledAt) => ({ id: "1", scheduledAt, input }),
@@ -783,6 +801,17 @@ export const SAMPLES = [
   get("GET /api/v1/custom_emojis"),
   get("GET /api/v1/announcements"),
   get("GET /api/v1/conversations"),
+  {
+    call: "POST /api/v1/conversations/{id}/read",
+    path: "/api/v1/conversations/1/read",
+    init: { method: "POST" },
+  },
+  {
+    call: "DELETE /api/v1/conversations/{id}",
+    path: "/api/v1/conversations/1",
+    init: { method: "DELETE" },
+  },
+  get("GET /api/v1/timelines/direct"),
   get("GET /api/v1/favourites"),
   get("GET /api/v1/bookmarks"),
   { ...get("GET /api/v1/preferences"), fixed: true },
@@ -823,6 +852,7 @@ export const ANSWER_SCHEMAS = {
   "GET /api/v1/filters": { type: "array", items: ref("V1Filter") },
   // The schema gives no shape. Mastodon answers an empty object.
   "DELETE /api/v1/media/{id}": { type: "object" },
+  "DELETE /api/v1/conversations/{id}": { type: "object", maxProperties: 0 },
   "DELETE /api/v1/lists/{id}": { type: "object", maxProperties: 0 },
   "POST /api/v1/lists/{id}/accounts": { type: "object", maxProperties: 0 },
   "DELETE /api/v1/lists/{id}/accounts": { type: "object", maxProperties: 0 },

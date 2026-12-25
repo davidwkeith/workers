@@ -12,8 +12,8 @@ import {
  * stubbed peers.
  */
 
-async function makeReporter() {
-  const owner = await makeOwner();
+async function makeReporter(overrides: Parameters<typeof makeOwner>[0] = {}) {
+  const owner = await makeOwner(overrides);
   return {
     ...owner,
     report: (input: Json = {}) =>
@@ -100,6 +100,22 @@ describe("a report from an app", () => {
         forwarded: 0,
       },
     ]);
+  });
+
+  it("is deleted after the time for reports, and its id is not used again", async () => {
+    const owner = await makeReporter({ reportRetentionDays: 7 });
+    for (const forward of [true, false]) await owner.report({ forward });
+    await owner.deliver();
+    const day = 24 * 60 * 60 * 1000;
+    expect(
+      (await owner.kept()).map(
+        (row) => Number(row.next_at) - Number(row.created_at),
+      ),
+    ).toEqual([7 * day, 7 * day]);
+    await owner.sql(`UPDATE client_report SET next_at = 1`);
+    await owner.deliver();
+    expect(await owner.kept()).toEqual([]);
+    expect(await owner.report()).toMatchObject({ id: "3" });
   });
 
   it("goes to the old address when the account moved", async () => {

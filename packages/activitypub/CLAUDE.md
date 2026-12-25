@@ -117,6 +117,9 @@ Also contributes a read-only `@dwk/mcp` tool (`createActivitypubMcpTools` →
   followed: the trigger `client_list_unfollow` removes it with its `following` row,
   so never replace that `DELETE` with an update of the row. Code that follows a new
   address in place of an old one calls `#lists.move` first.
+- **Conversations.** `client_direct` is an index of the direct posts, and
+  `#keepDirectPost` alone decides what gets there: call it wherever a `Create` is
+  stored. Triggers delete its rows with the post.
 - **Public and hashtag timelines.** `post_tag` is an index of the hashtags of all
   stored posts, private ones too. Never answer from it alone: `#publicPost` decides
   what is public. Write to it wherever a `Create` or `Update` is stored

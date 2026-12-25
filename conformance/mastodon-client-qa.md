@@ -255,6 +255,26 @@ reports. Never report a real person as a test. With `allowWrites` on:
       that.
 - [ ] Your outbox and your profile do not show a report.
 
+## Direct messages (not run yet)
+
+In Ice Cubes (Messages), and then in Tusky (Direct messages), with `allowWrites`
+on and a second account on another server:
+
+- [ ] After the upgrade, the direct messages from before are there, and none is
+      marked as new.
+- [ ] Send yourself a direct message from the other account: it is at the top, and
+      marked as new. Open it: the mark goes, and does not come back after you start
+      the app again.
+- [ ] Answer in the app: the answer is in the same conversation.
+- [ ] Send a direct message that names a third account too: it is a conversation of
+      its own, with both accounts.
+- [ ] Remove a conversation. Its posts are still in the thread. Send another message
+      in it: a new conversation shows, with only that message.
+- [ ] Mute the other account: its conversation goes. End the mute: it is there again.
+- [ ] A public reply and a followers-only post do not show here.
+- [ ] A new message shows only after you load the list again. **Expected, not a
+      bug**: live updates are a separate task.
+
 ## Scheduled posts (not run yet)
 
 In Tusky and then in Phanpy, with `allowWrites` on. Ice Cubes cannot schedule a post

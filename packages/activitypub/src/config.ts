@@ -207,6 +207,7 @@ export interface ActivityPubConfig {
    * (sets `resolved_at`); this bounds how long a dismissed report still
    * occupies DO SQLite storage — otherwise a hostile peer directly controls
    * how much storage its reports cost, even after every one is resolved.
+   * A report that the owner makes from a Mastodon app is kept as long.
    * Defaults to 30 days.
    */
   readonly reportRetentionDays?: number;
@@ -282,7 +283,7 @@ export interface ResolvedConfig {
   readonly pageSize: number;
   readonly deliveryMaxAttempts: number;
   readonly deliveryBaseDelayMs: number;
-  /** Retention window (ms) for a resolved `Flag` report before hard-delete (#502). */
+  /** Retention window (ms) for a resolved or own `Flag` report before hard-delete (#502). */
   readonly reportRetentionMs: number;
   readonly clockSkewSeconds: number;
   readonly software: SoftwareInfo;
@@ -355,7 +356,7 @@ export interface ForwardedConfig {
   readonly pageSize: number;
   readonly deliveryMaxAttempts: number;
   readonly deliveryBaseDelayMs: number;
-  /** Retention window (ms) for a resolved `Flag` report before hard-delete (#502). */
+  /** Retention window (ms) for a resolved or own `Flag` report before hard-delete (#502). */
   readonly reportRetentionMs: number;
   readonly keyId: string;
   /** Private key (PKCS#8 PEM) so the DO can sign deliveries from its alarm. */
