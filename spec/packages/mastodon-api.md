@@ -54,7 +54,7 @@ calls stay out and when the reported version goes up.
 
 **Stubs** (`200`, empty-but-valid, data-driven roster):
 `/api/v1/custom_emojis` (public),
-`/api/v1/announcements`, `/api/v1/follow_requests`, `/api/v1/conversations`,
+`/api/v1/announcements`, `/api/v1/follow_requests`,
 `/api/v1/preferences` (defaults
 object), `/api/v1/trends/{tags,statuses,links}` (public, as in Mastodon), and
 `/api/v1/suggestions` and `/api/v2/suggestions`. The last five are what the
@@ -111,7 +111,7 @@ routes are in the next section.
 | --- | --- |
 | `accounts/verify_credentials` | `read:accounts` or `profile` |
 | `accounts/:id`, `accounts/:id/followers`, `accounts/:id/following`, `accounts/search`, `accounts/lookup`, `preferences`, `suggestions` (v1 and v2) | `read:accounts` |
-| `timelines/home`, `timelines/public`, `timelines/tag/:hashtag`, `statuses` (several by id), `statuses/:id`, `statuses/:id/context`, `statuses/:id/source`, `statuses/:id/history`, `statuses/:id/favourited_by`, `statuses/:id/reblogged_by`, `polls/:id`, `accounts/:id/statuses`, `scheduled_statuses`, `scheduled_statuses/:id`, `conversations`, `markers` | `read:statuses` |
+| `timelines/home`, `timelines/public`, `timelines/tag/:hashtag`, `timelines/direct`, `statuses` (several by id), `statuses/:id`, `statuses/:id/context`, `statuses/:id/source`, `statuses/:id/history`, `statuses/:id/favourited_by`, `statuses/:id/reblogged_by`, `polls/:id`, `accounts/:id/statuses`, `scheduled_statuses`, `scheduled_statuses/:id`, `conversations`, `markers` | `read:statuses` |
 | `POST markers` | `write:statuses` |
 | `notifications` (v1 and v2), `notifications/:id`, `notifications/unread_count` | `read:notifications` |
 | `search` (v2) | `read:search` |
@@ -129,7 +129,8 @@ routes are in the next section.
 
 - Without the scope the answer is `403` with Mastodon's text:
   `{"error": "This action is outside the authorized scopes"}`.
-- The read routes, `POST markers` and the two that dismiss notifications check in
+- The read routes, `POST markers`, the two that dismiss notifications and the two
+  that change a conversation check in
   Mastodon's order: `401` without a valid token, then `403`, then `422` for an
   app-level token on a route that needs the owner. The other write routes check the owner (`422`) before the
   scope (`403`).
@@ -239,6 +240,9 @@ That extension is therefore **opt-in and owner-scoped**, not on by default:
 - **`POST /api/v1/lists`**, **`PUT`** and **`DELETE /api/v1/lists/:id`**, and
   **`POST`** and **`DELETE /api/v1/lists/:id/accounts`**, with the scope
   `write:lists` (`MastodonBackend.lists?`): see [Lists](#lists).
+- **`POST /api/v1/conversations/:id/read`** and
+  **`DELETE /api/v1/conversations/:id`**, with the scope `write:conversations`
+  (`MastodonBackend.conversations?`): see [Conversations](#conversations).
 - **`POST /api/v1/accounts/:id/block`, `/mute`** and their undos (`/unblock`,
   `/unmute`), with the scope `write:blocks` or `write:mutes`, or Mastodon's
   older `follow`. Each answers the new `Relationship`. The owner's own account
@@ -644,6 +648,7 @@ entry endpoints) rather than erroring.
 | `GET /api/v1/followed_tags` | account token | `MastodonBackend.followedHashtags()`, the latest first, with `Link` cursors that belong to the list; without it `[]` |
 | `GET /api/v1/lists`, `GET /api/v1/accounts/:id/lists` | account token | `MastodonBackend.lists.all()`; without it `[]` (see [Lists](#lists)) |
 | `GET /api/v1/lists/:id`, `GET /api/v1/lists/:id/accounts`, `GET /api/v1/timelines/list/:id` | account token | `MastodonBackend.lists`: `.get()`, `.members()` and `.timeline()`; `404` for a list that is not there |
+| `GET /api/v1/conversations`, `GET /api/v1/timelines/direct` | account token | `MastodonBackend.conversations`: `.all()` and `.posts()`; without it `[]` (see [Conversations](#conversations)) |
 | `GET /api/v1/notifications` | account token | `MastodonBackend.notifications()` |
 | `GET /api/v2/notifications` | account token | `MastodonBackend.notifications()`, as `GroupedNotificationsResults` (see below) |
 | `GET /api/v1/notifications/:id` | account token | `MastodonBackend.notification(id)`: one entry of the list, or `404`; `404` without a backend member |
@@ -780,6 +785,37 @@ and read the posts of each list alone. A list MUST NOT be sent to anyone.
   puts them in the query, with `account_ids[]` for each account.
 - `lists/:id/accounts` has 40 accounts by default and 80 at most. `limit=0` gives
   all of them with no `Link`, which Ice Cubes and Tusky ask for.
+
+### Conversations
+
+The owner's direct messages, as
+[conversations](https://docs.joinmastodon.org/methods/conversations/). Nothing here
+is sent to anyone, and nobody but the owner can read it: an app-level token gets
+`422`, because an app gets that with no owner approval.
+
+- **Only direct posts.** A direct post names its readers, and neither the public nor
+  a list of followers. It is from the owner, or it names the owner, like the mention
+  in the notifications.
+- **One conversation** is the direct posts of one thread with the same readers, as
+  in Mastodon. A reply with one reader more or less is in another one. `accounts`
+  has the author and the readers without the owner, and at most 20 of them.
+  Mastodon has only the accounts that the text mentions.
+- **`unread`** becomes `true` with each post from another account, and `false` when
+  an app marks the conversation as read or the owner writes in it after the last post. A post by a muted
+  account or in a muted thread does not change it.
+- **To remove a conversation deletes no posts.** They stay in their thread and in
+  `timelines/direct`. The next post in the thread makes a new conversation, with a
+  new id and without the older posts.
+- `last_status` is the latest post that is not deleted, with the text of its last
+  edit. An edit does not move the conversation. One without posts is gone.
+- The one with the latest post is first, with 20 in a page and 40 at most. The
+  `Link` cursors are the ids of the last posts, as in Mastodon, and not those of the
+  conversations.
+- A blocked account hides each conversation that it is in, until the owner ends the
+  block; Mastodon deletes them. The posts of a muted account do not show, and
+  neither does a conversation with muted accounts alone.
+- **`GET /api/v1/timelines/direct`** has the same posts one by one. Mastodon removed
+  this call in 3.0.0.
 
 ### Followers and following
 

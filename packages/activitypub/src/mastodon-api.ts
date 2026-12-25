@@ -67,6 +67,7 @@ import {
 } from "./config.js";
 import { lookupHandle } from "./discovery.js";
 import { currentProfile, forwardedConfig, readProfileEdit } from "./handler.js";
+import { createConversations } from "./mastodon-conversations.js";
 import { createLists } from "./mastodon-lists.js";
 import { createScheduled } from "./mastodon-scheduled.js";
 import type { ActivityPubObject } from "./object.js";
@@ -573,8 +574,9 @@ export function buildMastodonBackend(options: {
     }
     const { items, first, last } = (await response.json()) as {
       items: Item[];
-      first: number | null;
-      last: number | null;
+      // A string where the number is too large for JavaScript.
+      first: number | string | null;
+      last: number | string | null;
     };
     return {
       entries: items.map(render),
@@ -618,6 +620,18 @@ export function buildMastodonBackend(options: {
         render,
       ),
     timeline: (id, query) => listEntries("timeline", query, { list: id }),
+  });
+
+  const conversations = createConversations({
+    write: (id, method) => {
+      const url = new URL(`${config.iris.id}/__client/conversations`);
+      url.searchParams.set("id", id);
+      return stub().fetch(
+        new Request(url.toString(), { method, headers: publishHeaders() }),
+      );
+    },
+    page: (route, query, render) => cursorPage(route, "", query, render),
+    toEntry: toBackendEntry,
   });
 
   /** Read a hashtag, or first follow it or end that. */
@@ -1010,6 +1024,7 @@ export function buildMastodonBackend(options: {
     followedHashtags: (query) =>
       cursorPage("followed_tags", "", query, (item: BackendHashtag) => item),
     lists,
+    conversations,
     notifications: ({ types, ...query }) =>
       listEntries("notifications", query, types && { types: types.join(",") }),
     notification: (id) => readEntry("notification", id),

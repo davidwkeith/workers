@@ -1,6 +1,6 @@
 /**
- * `GET /api/v1/timelines/home`, `/public`, `/tag/:hashtag` and `/list/:id` — what
- * the actor holds. Nothing is fetched here.
+ * `GET /api/v1/timelines/home`, `/public`, `/tag/:hashtag`, `/list/:id` and
+ * `/direct` — what the actor holds. Nothing is fetched here.
  */
 
 import type { Scope } from "./auth.js";
@@ -138,5 +138,15 @@ export function handleListTimeline(
     async ({ lists }, query) =>
       lists && (await lists.get(id)) ? lists.timeline(id, query) : null,
     "read:lists",
+  );
+}
+
+/**
+ * `GET /api/v1/timelines/direct` — the direct posts one by one. Mastodon removed
+ * it in 3.0 for the conversations, and some older apps still ask for it.
+ */
+export function handleDirectTimeline(ctx: RouteContext): Promise<Response> {
+  return timeline(ctx, ({ conversations }, query) =>
+    conversations?.posts(query),
   );
 }
