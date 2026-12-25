@@ -936,7 +936,8 @@ notifications of the client API in groups. What the app gets is in
   first notification, and keeps the start.
 - **Nothing is stored for a group.** The key has all that is necessary to find the
   rows: `favourite-{status id}-{period}`, `follow-{period}`. So a row is in the same
-  group each time, also a row that is older than this feature.
+  group each time, also a row that is older than this feature. `__client/notifications`,
+  `__client/notification` and the live updates give each notification this key too.
 - A group MUST count only what the list of notifications shows, with the same SQL.
   A dismissed activity, or one from a muted account, is in none.
 - A like or a boost of a post that the app cannot open, for example a deleted one,

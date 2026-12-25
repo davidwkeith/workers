@@ -95,6 +95,7 @@ describe("credentialAccountEntity", () => {
       locked: false,
       bot: false,
       discoverable: true,
+      indexable: false,
       group: false,
       created_at: "2024-01-01T00:00:00.000Z",
       note: "<p>hi</p>",
@@ -108,6 +109,7 @@ describe("credentialAccountEntity", () => {
       following_count: 3,
       statuses_count: 5,
       last_status_at: null,
+      hide_collections: false,
       emojis: [],
       fields: [],
       feature_approval: { automatic: [], manual: [], current_user: "missing" },
@@ -118,6 +120,7 @@ describe("credentialAccountEntity", () => {
         note: "hi",
         fields: [],
         follow_requests_count: 0,
+        indexable: false,
       },
     });
   });
@@ -172,10 +175,10 @@ describe("credentialAccountEntity with a backend profile", () => {
 describe("instance entities", () => {
   it("builds the compatibility version string", () => {
     expect(compatibilityVersion(config)).toBe(
-      "4.2.0 (compatible; dwk-workers/0.1.0)",
+      "4.3.0 (compatible; dwk-workers/0.1.0)",
     );
     expect(compatibilityVersion(minimal)).toBe(
-      "4.2.0 (compatible; dwk-workers/0)",
+      "4.3.0 (compatible; dwk-workers/0)",
     );
   });
 
@@ -191,7 +194,7 @@ describe("instance entities", () => {
       domain_count: 0,
     });
     expect(v1.registrations).toBe(false);
-    expect(v1.version).toBe("4.2.0 (compatible; dwk-workers/0.1.0)");
+    expect(v1.version).toBe("4.3.0 (compatible; dwk-workers/0.1.0)");
     expect(v1.rules).toEqual([]);
   });
 
@@ -199,6 +202,10 @@ describe("instance entities", () => {
     const v2 = instanceV2Entity(config, "owner.example", false, null);
     expect(v2.domain).toBe("owner.example");
     expect(v2.usage).toEqual({ users: { active_month: 1 } });
+    // Mastodon 4.3.0 has this number. Apps ask for more from a higher one.
+    expect(v2.version).toBe("4.3.0 (compatible; dwk-workers/0.1.0)");
+    expect(v2.api_versions).toEqual({ mastodon: 2 });
+    expect(v2.icon).toEqual([]);
     expect(v2.registrations).toEqual({
       enabled: false,
       approval_required: true,
@@ -1064,6 +1071,29 @@ describe("notificationEntity", () => {
     expect(notification).not.toBeNull();
     expect(notification!.type).toBe("favourite");
     expect((notification!.account as { acct: string }).acct).toContain("carol");
+  });
+
+  it("has the key of its group, or one of its own", () => {
+    const id = encodeSnowflake(1_753_000_000_002, 1);
+    const entry: BackendEntry = {
+      id,
+      receivedAt: 1_753_000_000_002,
+      objectType: null,
+      relayedBy: null,
+      activity: {
+        type: "Follow",
+        actor: "https://remote.example/users/carol",
+        object: `${baseUrl}/users/owner`,
+      },
+    };
+    expect(notificationEntity(entry, { baseUrl })).toMatchObject({
+      id,
+      group_key: `ungrouped-${id}`,
+    });
+    const grouped = { ...entry, groupKey: "follow-40578" };
+    expect(notificationEntity(grouped, { baseUrl })).toMatchObject({
+      group_key: "follow-40578",
+    });
   });
 
   it("maps an EmojiReact to a favourite notification", () => {

@@ -34,7 +34,7 @@ describe("instance endpoints", () => {
       domain_count: 0,
     });
     expect(v1["registrations"]).toBe(false);
-    expect(v1["version"]).toMatch(/^4\.2\.0 \(compatible; dwk-workers\//);
+    expect(v1["version"]).toMatch(/^4\.3\.0 \(compatible; dwk-workers\//);
   });
 
   it("serves v2 publicly with domain and closed registrations", async () => {

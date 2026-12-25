@@ -291,9 +291,12 @@ describe("live updates", () => {
     const { site, token, app } = await start();
     const mention = [{ type: "Mention", href: site.iri }];
     await site.receive({ type: "Follow", object: site.iri });
-    expect(await app.nextIs("notification")).toEqual(
-      (await site.list(NOTIFICATIONS, token))[0],
-    );
+    const follow = await app.nextIs("notification");
+    expect(follow).toEqual((await site.list(NOTIFICATIONS, token))[0]);
+    // Ice Cubes puts it in the group of its list that has this key.
+    expect(follow).toMatchObject({
+      group_key: expect.stringMatching(/^follow-\d+$/),
+    });
     await site.receive({
       type: "Create",
       object: note("Hi", { tag: mention }),

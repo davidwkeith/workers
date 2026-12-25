@@ -129,6 +129,8 @@ export function credentialAccountEntity(
     locked: settings?.locked ?? false,
     bot: false,
     discoverable: settings?.discoverable ?? true,
+    // The actor document does not ask search engines to index the posts.
+    indexable: false,
     group: false,
     created_at: createdAt(account.createdAt, 0),
     note,
@@ -143,6 +145,8 @@ export function credentialAccountEntity(
     following_count: counts.following,
     statuses_count: counts.statuses,
     last_status_at: null,
+    // The lists of followers and followed accounts are public.
+    hide_collections: false,
     emojis: [],
     fields: (profile?.fields ?? []).map(fieldEntity),
     feature_approval: featureApprovalEntity(settings?.featureApproval),
@@ -153,6 +157,7 @@ export function credentialAccountEntity(
       note: profile?.source.note ?? htmlToMarkdown(note),
       fields: (profile?.source.fields ?? []).map(fieldEntity),
       follow_requests_count: 0,
+      indexable: false,
     },
   };
 }
@@ -198,11 +203,20 @@ export function profileEntity(
 }
 
 /**
+ * The Mastodon version that this package reports, and the number that goes with
+ * it in `api_versions`. Apps read either one and then send more requests, so
+ * change both together, and only after `spec/packages/mastodon-api.md` § Reported
+ * version says what the apps do with the new ones.
+ */
+const MASTODON_VERSION = "4.3.0";
+const MASTODON_API_VERSION = 2;
+
+/**
  * The GoToSocial-style compatibility `version` string — clients parse it for
  * feature detection, so it must lead with a Mastodon version.
  */
 export function compatibilityVersion(config: MastodonApiConfig): string {
-  return `4.2.0 (compatible; dwk-workers/${config.softwareVersion ?? "0"})`;
+  return `${MASTODON_VERSION} (compatible; dwk-workers/${config.softwareVersion ?? "0"})`;
 }
 
 /**
@@ -290,11 +304,14 @@ export function instanceV2Entity(
     domain: host,
     title: config.instance.title,
     version: compatibilityVersion(config),
+    api_versions: { mastodon: MASTODON_API_VERSION },
     source_url: "https://github.com/davidwkeith/workers",
     description: config.instance.description ?? "",
     usage: { users: { active_month: 1 } },
     // Never null here, although it can be in v1.
     thumbnail: { url: config.instance.thumbnail ?? TRANSPARENT_PIXEL },
+    // The config has no icon.
+    icon: [],
     languages: config.instance.languages ?? ["en"],
     configuration: {
       ...instanceConfiguration(uploads),
@@ -419,6 +436,7 @@ export function remoteAccountEntity(
     locked: profile?.locked ?? false,
     bot: profile?.bot ?? false,
     discoverable: false,
+    indexable: false,
     group: profile?.group ?? false,
     // Without a date from its server, Mastodon shows when it first saw the
     // account. For one that the backend never saw, that is now.
@@ -437,6 +455,8 @@ export function remoteAccountEntity(
     following_count: profile?.counts?.following ?? 0,
     statuses_count: profile?.counts?.statuses ?? 0,
     last_status_at: null,
+    // Unknown, as in Mastodon for an account of another server.
+    hide_collections: null,
     emojis: [],
     fields: (profile?.fields ?? []).map((field) =>
       fieldEntity({ ...field, value: sanitizeStatusHtml(field.value) }),
@@ -1014,33 +1034,35 @@ export function notificationEntity(
   const post = (): Record<string, unknown> | null =>
     entry.boost ? heldStatusEntity(entry, entry.boost, opts) : null;
 
+  const common = {
+    id: entry.id,
+    created_at: new Date(entry.receivedAt).toISOString(),
+    // As in Mastodon, one that is in no group has a key of its own.
+    group_key: entry.groupKey ?? `ungrouped-${entry.id}`,
+    account,
+  };
+
   // An `EmojiReact` (Pleroma/Akkoma) renders as a favourite: Mastodon's
   // notification types have no reaction, and Misskey downgrades its own
   // reactions to `Like` for Mastodon peers the same way.
   if (type === "Like" || type === "EmojiReact") {
     return {
-      id: entry.id,
+      ...common,
       type: "favourite",
-      created_at: new Date(entry.receivedAt).toISOString(),
-      account,
       status: post(),
     };
   }
   if (type === "Announce") {
     return {
-      id: entry.id,
+      ...common,
       type: "reblog",
-      created_at: new Date(entry.receivedAt).toISOString(),
-      account,
       status: post(),
     };
   }
   if (type === "Follow" || type === "Join") {
     return {
-      id: entry.id,
+      ...common,
       type: "follow",
-      created_at: new Date(entry.receivedAt).toISOString(),
-      account,
       status: null,
     };
   }
@@ -1056,10 +1078,8 @@ export function notificationEntity(
       mentions(tag, opts.baseUrl).some(({ id }) => id === OWNER_ACCOUNT_ID)
     ) {
       return {
-        id: entry.id,
+        ...common,
         type: "mention",
-        created_at: new Date(entry.receivedAt).toISOString(),
-        account,
         status: statusEntity(entry, opts),
       };
     }
