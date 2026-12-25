@@ -69,6 +69,14 @@ const REQUIRED = [
 ];
 const REJECTS = "testReceiverPostResponseConstraintsUnmet";
 
+/** The text of a piece of HTML, on one line, for the log. */
+const textOf = (html) =>
+  html
+    .split(/[<>]/)
+    .filter((_, index) => index % 2 === 0)
+    .join("")
+    .replace(/\s+/g, " ");
+
 /** The results in the page that the suite answers the form with. */
 export function readResults(html) {
   const value = /name="test-report-value" value="([^"]+)"/.exec(html)?.[1];
@@ -81,7 +89,7 @@ export function readResults(html) {
         id,
         {
           outcome: result["earl:outcome"].replace("earl:", ""),
-          info: (result["earl:info"] ?? "").replace(/<[^>]*>/g, ""),
+          info: textOf(result["earl:info"] ?? ""),
         },
       ]),
   );
