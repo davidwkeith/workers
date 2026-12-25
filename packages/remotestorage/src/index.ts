@@ -27,6 +27,7 @@ export { RemoteStorageObject } from "./storage.js";
 export {
   resolveConfig,
   defaultParsePath,
+  type AuthorizeAccount,
   type RemoteStorageConfig,
   type RemoteStorageEnv,
   type RemoteStorageGcEnv,

@@ -44,6 +44,9 @@ one.
 
 ## Design constraints
 
+- **Request limit:** `/authenticate/*` is open to all, so the front door reads at
+  most 64 KB of a request body and answers `413` to a larger one, before the
+  Durable Object gets anything.
 - **Challenge state** lives in a per-relying-party Durable Object (short TTL,
   strongly consistent); credential records in the DO or D1. Authn state **MUST
   NOT** use KV — staleness is a security bug

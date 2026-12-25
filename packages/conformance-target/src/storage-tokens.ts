@@ -106,7 +106,10 @@ export function storageAuthenticate(
     if (accountOf(new URL(request.url).pathname) !== claims.account) {
       return null;
     }
-    return { scopes: [{ module: claims.module, mode: claims.mode }] };
+    return {
+      scopes: [{ module: claims.module, mode: claims.mode }],
+      subject: claims.account,
+    };
   };
 }
 

@@ -110,7 +110,8 @@ const result = await verifyProof(vc, {
   false`) or the credential already carries one. → `{ verifiableCredential }`.
 - `POST {verifyEndpoint}` (default `/credentials/verify`) — structural (VCDM 2.0)
   + validity-period + Data Integrity proof + status checks. Resolves keys via the
-  configured resolver (default `did:web`). → `{ verified, errors, warnings }`.
+  configured resolver (default `did:web`). A status list that cannot be read is
+  an error, so the credential does not verify. → `{ verified, errors, warnings }`.
 - `POST {statusEndpoint}` (default `/credentials/status`) — flips a credential's
   status bit in D1 (revoke by default). Accepts a full `credential` (reads its
   status entry) or an explicit `statusListIndex`. `404` when status is disabled.

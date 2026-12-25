@@ -83,7 +83,12 @@ async function startVault(): Promise<Vault> {
   // so create it up front (mirrors @dwk/remotestorage's own suite).
   await ensureGcSchema(env.GC_DB as D1Database);
 
-  const handler = createRemoteStorage({ baseUrl: BASE, authenticate });
+  const handler = createRemoteStorage({
+    baseUrl: BASE,
+    authenticate,
+    // Each test makes its own account for the one tester.
+    authorizeAccount: (auth) => auth.subject === "tester",
+  });
 
   const server = createServer({
     baseUrl: BASE,

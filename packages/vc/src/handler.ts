@@ -212,23 +212,27 @@ async function handleIssue(
   return json({ verifiableCredential });
 }
 
-/** Resolve a credential's status bit, best-effort. */
+/**
+ * Check a credential's status bit. Returns the reason to refuse the credential,
+ * or `undefined`. A status that cannot be read is such a reason: the issuer said
+ * that the credential can be revoked, so only the list can say that it is not.
+ */
 async function checkStatus(
   credential: JsonObject,
   env: VcEnv,
   config: ResolvedVcConfig,
-): Promise<{ checked: boolean; revoked: boolean; error?: string }> {
+): Promise<string | undefined> {
   const entry = findStatusEntry(credential, config.statusPurpose);
-  if (entry === undefined) return { checked: false, revoked: false };
+  if (entry === undefined) return undefined;
   const index = statusEntryIndex(entry);
   const listCredential = entry.statusListCredential;
   if (index === undefined || typeof listCredential !== "string") {
-    return {
-      checked: false,
-      revoked: false,
-      error: "malformed credentialStatus",
-    };
+    return "malformed credentialStatus";
   }
+  const isSet =
+    config.statusPurpose === "revocation"
+      ? "credential is revoked"
+      : `credential status "${config.statusPurpose}" is set`;
 
   // Our own list: read the authoritative D1 store directly.
   const store = getStore(env);
@@ -241,7 +245,7 @@ async function checkStatus(
       config.statusPurpose,
       index,
     );
-    return { checked: true, revoked };
+    return revoked ? isSet : undefined;
   }
 
   // Foreign list: fetch the published status list credential and decode it.
@@ -265,19 +269,15 @@ async function checkStatus(
     const subject = listCred.credentialSubject as JsonObject | undefined;
     const encodedList = subject?.encodedList;
     if (typeof encodedList !== "string") {
-      return { checked: false, revoked: false, error: "status list malformed" };
+      return "status list malformed";
     }
     const bits = await decodeBitstring(encodedList);
-    return { checked: true, revoked: getBit(bits, index) };
+    if (index >= bits.length * 8) return "status list too short";
+    return getBit(bits, index) ? isSet : undefined;
   } catch (err) {
-    if (err instanceof SsrfError) {
-      return {
-        checked: false,
-        revoked: false,
-        error: `status list url rejected: ${err.reason}`,
-      };
-    }
-    return { checked: false, revoked: false, error: "status list unreachable" };
+    return err instanceof SsrfError
+      ? `status list url rejected: ${err.reason}`
+      : "status list unreachable";
   }
 }
 
@@ -301,7 +301,6 @@ async function handleVerify(
   const doc = vc as JsonObject;
 
   const errors: string[] = [...validateCredential(doc)];
-  const warnings: string[] = [];
 
   const proofResult = await verifyProof(doc, {
     resolveVerificationMethod: resolver,
@@ -312,21 +311,15 @@ async function handleVerify(
   if (validity !== null) errors.push(`credential is ${validity}`);
 
   // Only when the issuer signed it: the address of the list is in the credential.
-  const status = proofResult.verified
-    ? await checkStatus(doc, env, config)
-    : { checked: false, revoked: false };
-  if (status.error !== undefined) warnings.push(status.error);
-  if (status.checked && status.revoked) {
-    errors.push(
-      config.statusPurpose === "revocation"
-        ? "credential is revoked"
-        : `credential status "${config.statusPurpose}" is set`,
-    );
+  if (proofResult.verified) {
+    const refusal = await checkStatus(doc, env, config);
+    if (refusal !== undefined) errors.push(refusal);
   }
 
   const verified = errors.length === 0;
   emit(config, verified ? "info" : "warn", VcLogEvent.Verified, { verified });
-  return json({ verified, errors, warnings });
+  // `warnings` stays in the answer, because clients of the beta read it.
+  return json({ verified, errors, warnings: [] });
 }
 
 /** POST status: flip a credential's status bit (e.g. revoke). */

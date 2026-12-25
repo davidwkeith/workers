@@ -241,6 +241,29 @@ describe("@dwk/webauthn handler", () => {
     expect(events).toContain("webauthn.register.options");
   });
 
+  it("answers 413 to a body above 64 KB, and does not read the rest of it", async () => {
+    const { handler, origin } = rp("large");
+    const chunk = new Uint8Array(16 * 1024).fill(0x20);
+    for (const step of ["authenticate/options", "register/verify"]) {
+      let sent = 0;
+      const body = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          sent += chunk.byteLength;
+          if (sent > 4 * 1024 * 1024) controller.close();
+          else controller.enqueue(chunk);
+        },
+      });
+      const response = await handler(
+        new Request(`${origin}/${step}`, { method: "POST", body }),
+        testEnv,
+        {} as ExecutionContext,
+      );
+      expect(response.status).toBe(413);
+      expect(await response.json()).toEqual({ error: "body_too_large" });
+      expect(sent).toBeLessThan(256 * 1024);
+    }
+  });
+
   it("returns 404 for unknown paths and 405 for non-POST", async () => {
     const { handler, origin } = rp("routing");
     const notFound = await post(handler, origin, "/nope", {});

@@ -38,6 +38,9 @@ signature primitives, making this a low-marginal-cost capability.
 - **Limits of a check:** it is open to all. A request has at most 256 KB and a
   credential 10 proofs, a base58 value 1024 characters and a status list 4 MB when
   it is decoded. The status list is read only when the proof is correct.
+- **A status that cannot be read is an error.** When a credential names a status
+  list and the list does not answer, is malformed or is too short, the credential
+  does not verify.
 - Optionally manage a revocation status list (D1-backed) when revocation is in
   scope.
 

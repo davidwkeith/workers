@@ -483,6 +483,10 @@ function documentHeaders(etag: string, contentType: string): Headers {
     // stored-XSS vector on public/shared-origin deployments; nosniff stops the
     // browser from re-interpreting a mislabeled document as HTML/script.
     "x-content-type-options": "nosniff",
+    // A real HTML or SVG document still opens as one, but in an origin of its
+    // own and with no scripts. Apps read documents with `fetch`, which this
+    // does not touch.
+    "content-security-policy": "sandbox",
   });
 }
 
