@@ -73,12 +73,6 @@
     "preferences": {
       "GET /api/v1/preferences": "stub"
     },
-    "profile": {
-      "GET /api/v1/profile": "planned (new in 4.6.0)",
-      "PATCH /api/v1/profile": "planned (new in 4.6.0)",
-      "DELETE /api/v1/profile/avatar": "planned",
-      "DELETE /api/v1/profile/header": "planned"
-    },
     "statuses": {
       "PUT /api/v1/statuses/{id}/interaction_policy": "planned (new in 4.5.0)",
       "GET /api/v1/statuses/{id}/quotes": "planned (new in 4.5.0)",

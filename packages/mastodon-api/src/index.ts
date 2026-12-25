@@ -37,6 +37,7 @@ export type {
   MastodonBackend,
   BackendAccount,
   BackendAccountCounts,
+  BackendAccountSettings,
   BackendOwnerProfile,
   BackendProfileField,
   BackendProfileUpdate,

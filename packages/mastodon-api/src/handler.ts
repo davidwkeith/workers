@@ -9,11 +9,16 @@ import {
   handleAccountStatuses,
   handleFeaturedTags,
   handleGetAccount,
+  handleGetProfile,
   handleRelationships,
   handleSetFollowing,
   handleVerifyAccountCredentials,
 } from "./accounts.js";
-import { handleUpdateCredentials } from "./accounts-update.js";
+import {
+  handleRemovePicture,
+  handleUpdateCredentials,
+  handleUpdateProfile,
+} from "./accounts-update.js";
 import {
   handleAccounts,
   handleDirectory,
@@ -154,6 +159,16 @@ const ROUTES: ReadonlyMap<string, RouteHandler> = new Map<string, RouteHandler>(
     ["GET /api/v1/apps/verify_credentials", handleVerifyAppCredentials],
     ["GET /api/v1/accounts/verify_credentials", handleVerifyAccountCredentials],
     ["PATCH /api/v1/accounts/update_credentials", handleUpdateCredentials],
+    ["GET /api/v1/profile", handleGetProfile],
+    ["PATCH /api/v1/profile", handleUpdateProfile],
+    [
+      "DELETE /api/v1/profile/avatar",
+      (ctx) => handleRemovePicture(ctx, "avatar"),
+    ],
+    [
+      "DELETE /api/v1/profile/header",
+      (ctx) => handleRemovePicture(ctx, "header"),
+    ],
     // An exact route, so `relationships` is never misread as an account id by
     // the dynamic `accounts/:id` pattern (a 404 in the 2026-07-23 QA run).
     ["GET /api/v1/accounts/relationships", handleRelationships],

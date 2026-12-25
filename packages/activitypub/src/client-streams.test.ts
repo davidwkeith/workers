@@ -88,6 +88,9 @@ class Site {
       actor: {
         username: `owner-${crypto.randomUUID().slice(0, 8)}`,
         name: "The owner",
+        // Not the defaults, so that a live event without them differs from REST.
+        manuallyApprovesFollowers: true,
+        discoverable: false,
       },
       publicKeyPem: "PUBLIC-PEM",
       ...extra,

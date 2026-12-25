@@ -6,6 +6,7 @@ import { api, obtainAccessToken, resetDb, testConfig } from "./test-harness.js";
 /** Each route that needs a scope, and the granular scope in Mastodon's docs. */
 const SCOPED: readonly (readonly [string, string])[] = [
   ["/api/v1/accounts/verify_credentials", "read:accounts"],
+  ["/api/v1/profile", "read:accounts"],
   ["/api/v1/accounts/1", "read:accounts"],
   ["/api/v1/accounts/1/statuses", "read:statuses"],
   ["/api/v1/accounts/1/followers", "read:accounts"],
@@ -207,7 +208,11 @@ describe("the scope of a read route", () => {
     const token = await ownerToken("profile");
     for (const [path] of SCOPED) {
       expect((await send(path, token)).status, path).toBe(
-        path === "/api/v1/accounts/verify_credentials" ? 200 : 403,
+        ["/api/v1/accounts/verify_credentials", "/api/v1/profile"].includes(
+          path,
+        )
+          ? 200
+          : 403,
       );
     }
     // Not in `SCOPED`, because `read` does not cover `profile`.

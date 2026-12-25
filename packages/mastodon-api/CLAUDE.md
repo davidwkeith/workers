@@ -57,7 +57,9 @@ removed from `conformance/mastodon-client-api/calls.json`; else CI fails. Run
 /api/v1/accounts/update_credentials` exists only when the backend has
   `updateProfile`, not with `allowWrites`. `source` must hold the owner's real
   text (Markdown bio, plain fields): a client sends all of it back on a save, so
-  an empty `source.fields` deletes the `rel="me"` links.
+  an empty `source.fields` deletes the `rel="me"` links. The calls under
+  `/api/v1/profile` go through the same `changeProfile` (`accounts-update.ts`):
+  never give one of them a store of its own.
 - **Pictures are optional and cleaned.** The media routes exist only with
   `allowWrites` and the `MEDIA` bucket (shared with `@dwk/micropub`). `images.ts`
   keeps a list of permitted file parts: add a part there only when a viewer needs
