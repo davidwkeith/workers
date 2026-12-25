@@ -46,9 +46,16 @@ function v1Entity(
   };
 }
 
-/** The settings in the older form. The phrase is the title too. */
-function readV1Settings(params: Params): Partial<FilterSettings> {
-  const { phrase: title, context, expires_in, irreversible } = params;
+/**
+ * The settings in the older form.
+ *
+ * @param title The phrase, when it is the title too. A title has a lower limit
+ *   than a keyword, so the phrase is not checked as one otherwise.
+ */
+function readV1Settings(
+  { context, expires_in, irreversible }: Params,
+  title: unknown,
+): Partial<FilterSettings> {
   const hide = asBoolean(irreversible);
   return readSettings(
     {
@@ -76,7 +83,7 @@ const get: FilterRoute = async ({ filters }, id) => {
 
 const create: FilterRoute = async ({ ctx, store }) => {
   const params = await readParams(ctx);
-  const settings = newSettings(readV1Settings(params));
+  const settings = newSettings(readV1Settings(params, params["phrase"]));
   const filterId = await store.create(settings, [
     newKeyword(readV1Keyword(params)),
   ]);
@@ -101,27 +108,26 @@ const update: FilterRoute = async ({ ctx, store, filters }, id) => {
   if (!found) return null;
   const { filter, keyword } = found;
   const params = await readParams(ctx);
-  const { title, ...settings } = readV1Settings(params);
   const isOnly = filter.keywords.length === 1;
+  // A title that the owner gave in a newer app stays.
+  const followsPhrase = isOnly && filter.title === keyword.keyword;
+  const settings = readV1Settings(
+    params,
+    followsPhrase ? params["phrase"] : undefined,
+  );
   if (!isOnly && changes(filter, settings)) {
     // The app does not show the other keywords, which would change too.
     return invalid(
       "These parameters cannot be changed from this application because they apply to more than one filter keyword. Use a more recent application",
     );
   }
-  // A title that the owner gave in a newer app stays.
-  const followsPhrase = isOnly && filter.title === keyword.keyword;
-  const changed = {
-    ...settings,
-    ...(followsPhrase && title !== undefined ? { title } : {}),
-  };
   const newWords = readV1Keyword(params);
-  await store.update(filter.id, changed, {
+  await store.update(filter.id, settings, {
     add: [],
     change: [{ ...newWords, id: keyword.id }],
     remove: [],
   });
-  return v1Entity({ ...filter, ...changed }, { ...keyword, ...newWords });
+  return v1Entity({ ...filter, ...settings }, { ...keyword, ...newWords });
 };
 
 const remove: FilterRoute = async ({ store, filters }, id) => {

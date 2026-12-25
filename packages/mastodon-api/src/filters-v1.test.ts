@@ -1,6 +1,13 @@
 import { beforeEach, describe, expect, it } from "vitest";
 
-import { api, obtainAccessToken, resetDb, testConfig } from "./test-harness.js";
+import { createFilterStore } from "./filter-store.js";
+import {
+  api,
+  obtainAccessToken,
+  resetDb,
+  testConfig,
+  testEnv,
+} from "./test-harness.js";
 
 type Json = Record<string, unknown>;
 
@@ -161,6 +168,31 @@ describe("/api/v1/filters", () => {
     });
     await ok("PUT v1/filters/1", { ...football, phrase: "soccer" });
     expect((await ok("GET v2/filters/1"))["title"]).toBe("Sport");
+  });
+
+  it("changes a keyword that is too long for a title", async () => {
+    const phrase = "x".repeat(300);
+    await ok("POST v2/filters", {
+      title: "Sport",
+      context: ["home"],
+      keywords_attributes: [{ keyword: phrase }],
+    });
+    const changed = await ok("PUT v1/filters/1", {
+      ...football,
+      phrase,
+      whole_word: false,
+    });
+    expect(changed).toMatchObject({ phrase, whole_word: false });
+  });
+
+  it("keeps the posts of a filter when its last keyword goes", async () => {
+    await ok("POST v1/filters", football);
+    await createFilterStore(testEnv).addStatus(1, "10");
+    await ok("DELETE v1/filters/1");
+    expect(await ok("GET v2/filters/1")).toMatchObject({
+      keywords: [],
+      statuses: [{ id: "1", status_id: "10" }],
+    });
   });
 
   it("deletes a keyword, and the filter with the last one", async () => {
