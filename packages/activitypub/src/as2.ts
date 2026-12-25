@@ -585,10 +585,12 @@ export function isActivityMediaType(type: string | null): boolean {
   return (
     essence!.trim() === "application/activity+json" ||
     (essence!.trim() === "application/ld+json" &&
-      parameters.some(
-        (parameter) =>
-          parameter.trim().startsWith("profile=") && parameter.includes(AS2_NS),
-      ))
+      parameters.some((parameter) => {
+        // A profile is a list of addresses with spaces between them.
+        const [, profiles] =
+          /^\s*profile="?([^"]*)"?\s*$/.exec(parameter) ?? [];
+        return profiles?.split(/\s+/).some((profile) => profile === AS2_NS);
+      }))
   );
 }
 

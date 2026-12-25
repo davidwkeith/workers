@@ -196,8 +196,8 @@ const MAX_APP_TOKENS = 5;
 /** Apps that are old or too many, and that the owner did not authorize. */
 const UNWANTED_APPS = `SELECT app.client_id FROM mastodon_apps AS app
   WHERE (app.created_at <= ?1
-      OR app.created_at < (SELECT created_at FROM mastodon_apps
-                             ORDER BY created_at DESC LIMIT 1 OFFSET ?2))
+      OR app.rowid NOT IN (SELECT rowid FROM mastodon_apps
+                             ORDER BY created_at DESC, rowid DESC LIMIT ?2))
     AND NOT EXISTS (SELECT 1 FROM mastodon_tokens AS token
                       WHERE token.client_id = app.client_id
                         AND token.account_id IS NOT NULL)`;
@@ -308,7 +308,7 @@ export function createMastodonStore(env: MastodonApiEnv): MastodonStore {
       // Mastodon app registration is open, so this bounds its cost. A token
       // that the app got without the owner does not keep the app.
       // With the new one, `MAX_OPEN_APPS` are left.
-      const unwanted = [now - STALE_APP_SECONDS, MAX_OPEN_APPS - 2] as const;
+      const unwanted = [now - STALE_APP_SECONDS, MAX_OPEN_APPS - 1] as const;
       await db.batch([
         db
           .prepare("DELETE FROM mastodon_codes WHERE expires_at <= ?")

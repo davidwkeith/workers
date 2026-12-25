@@ -102,6 +102,12 @@ describe("createMastodonStore", () => {
     expect(await store.getToken("owner")).not.toBeNull();
     expect(await store.getToken("many-1")).toBeNull();
     expect(await store.getToken("many-2")).not.toBeNull();
+    // The same for many in one second.
+    for (let i = 0; i < 230; i++) await save(`fast-${i}`, now);
+    expect(await store.getClient("fast-29")).toBeNull();
+    expect(await store.getClient("fast-30")).not.toBeNull();
+    expect(await store.getClient("app-200")).toBeNull();
+    expect(await store.getClient("mine")).not.toBeNull();
   });
 
   it("redeems a code exactly once and never after expiry", async () => {

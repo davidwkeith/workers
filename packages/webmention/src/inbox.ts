@@ -101,7 +101,8 @@ export interface D1InboxOptions {
   /**
    * How many mentions can be verified in 24 hours before the inbox takes no new
    * one, so that strangers cannot fill the database. `store()` then throws, and
-   * the queue tries again later. A mention that is there can always be updated.
+   * the queue tries again after 9 hours, as many times as its `max_retries`. After
+   * that the mention is lost, or in the dead letter queue. A mention that is there can always be updated.
    * Defaults to {@link DEFAULT_DAILY_LIMIT}.
    */
   readonly dailyLimit?: number;
@@ -113,7 +114,7 @@ export const DEFAULT_LIST_LIMIT = 1000;
 export const DEFAULT_DAILY_LIMIT = 1000;
 
 /** The inbox takes no new mention now: {@link D1InboxOptions.dailyLimit}. */
-class InboxLimitError extends Error {
+export class InboxLimitError extends Error {
   override readonly name = "InboxLimitError";
 }
 

@@ -53,7 +53,8 @@ cannot provide:
   A callback that answers with a redirect did not take the delivery: only the
   callback itself confirmed the subscription.
 - **Limits:** the hub is open to all. A topic has at most 1000 subscriptions, and
-  100 with a callback on the same origin; a new one over that gets
+  100 with a callback on the same origin (compared as a normalized origin, in a
+  column of its own); a new one over that gets
   `hub.mode=denied`. The hub keeps a digest of what it distributed last for a
   topic, and a ping sends the same content one time only.
 - **Publish ping:** an entry point (called by the build / Micropub write path)

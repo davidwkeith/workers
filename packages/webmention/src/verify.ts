@@ -26,7 +26,12 @@ import {
   resolveUrl,
   scanElements,
 } from "./html.js";
-import { readBodyCapped, safeFetch, type FetchLike } from "@dwk/safe-fetch";
+import {
+  readBodyCapped,
+  safeFetch,
+  SsrfError,
+  type FetchLike,
+} from "@dwk/safe-fetch";
 import {
   extractEnrichment,
   type InteractionType,
@@ -248,7 +253,8 @@ export interface VerifyResult {
   readonly links: boolean;
   /**
    * Set when a `2xx` source could not be read, because its body is too large or
-   * did not end: `links` is then `false`, but says nothing about the page.
+   * did not end, and when its address is one that is never fetched: `links` is
+   * then `false`, but says nothing about the page.
    */
   readonly unread?: true;
   /** The source's HTTP status (`0` when the fetch threw). */
@@ -317,7 +323,10 @@ export async function verifySource(
       sourceHost: hostFromUrl(source),
       error: err instanceof Error ? err.name : "unknown",
     });
-    return { links: false, status: 0 };
+    // An address that is refused, or redirects without end, is refused again.
+    return err instanceof SsrfError
+      ? { links: false, unread: true, status: 0 }
+      : { links: false, status: 0 };
   }
 
   if (!response.ok) {
@@ -369,7 +378,8 @@ export function sourceAnswer({
   unread,
 }: VerifyResult): "gone" | "later" | "unknown" {
   if (status === 404 || status === 410) return "gone";
-  if (status >= 200 && status < 300) return unread ? "unknown" : "gone";
+  if (unread) return "unknown";
+  if (status >= 200 && status < 300) return "gone";
   return status === 0 || status === 408 || status === 429 || status >= 500
     ? "later"
     : "unknown";

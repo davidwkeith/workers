@@ -128,9 +128,21 @@ export function createD1SubscriptionStore(
           `lease_seconds INTEGER NOT NULL, ` +
           `expires_at INTEGER NOT NULL, ` +
           `created_at INTEGER NOT NULL, ` +
+          // Not from the callback column: the same origin has many spellings.
+          `origin TEXT, ` +
           `PRIMARY KEY (callback, topic))`,
       )
       .run()
+      // A table from before the column. A row there gets its origin when the
+      // subscriber renews it.
+      .then(async () => {
+        const { results } = await db
+          .prepare(`PRAGMA table_info(${table})`)
+          .all<{ name: string }>();
+        if (!results.some(({ name }) => name === "origin")) {
+          await db.prepare(`ALTER TABLE ${table} ADD COLUMN origin TEXT`).run();
+        }
+      })
       .then(() =>
         db
           .prepare(
@@ -151,23 +163,23 @@ export function createD1SubscriptionStore(
     async upsert(subscription) {
       await ensureSchema();
       const expiresAt = subscription.now + subscription.leaseSeconds * 1000;
-      // `/` and `0` are neighbors: this is each callback on the origin.
       const { origin } = new URL(subscription.callback);
       const { meta } = await db
         .prepare(
           `INSERT INTO ${table} ` +
-            `(callback, topic, secret, lease_seconds, expires_at, created_at) ` +
-            `SELECT ?1, ?2, ?3, ?4, ?5, ?6 WHERE EXISTS ` +
+            `(callback, topic, secret, lease_seconds, expires_at, created_at, origin) ` +
+            `SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?8 WHERE EXISTS ` +
             `(SELECT 1 FROM ${table} WHERE callback = ?1 AND topic = ?2) OR (` +
             `(SELECT COUNT(*) FROM ${table} ` +
             `WHERE topic = ?2 AND expires_at > ?6) < ?7 AND ` +
             `(SELECT COUNT(*) FROM ${table} WHERE topic = ?2 AND expires_at > ?6 ` +
-            `AND callback >= ?8 AND callback < ?9) < ?10) ` +
+            `AND origin = ?8) < ?9) ` +
             `ON CONFLICT (callback, topic) DO UPDATE SET ` +
             `secret = excluded.secret, ` +
             `lease_seconds = excluded.lease_seconds, ` +
             `expires_at = excluded.expires_at, ` +
-            `created_at = excluded.created_at`,
+            `created_at = excluded.created_at, ` +
+            `origin = excluded.origin`,
         )
         .bind(
           subscription.callback,
@@ -177,8 +189,7 @@ export function createD1SubscriptionStore(
           expiresAt,
           subscription.now,
           maxPerTopic,
-          `${origin}/`,
-          `${origin}0`,
+          origin,
           maxPerOrigin,
         )
         .run();

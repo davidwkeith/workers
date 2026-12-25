@@ -1,5 +1,7 @@
+import { env as testEnv } from "cloudflare:test";
 import { describe, it, expect, vi } from "vitest";
 import {
+  createD1Inbox,
   createWebmention,
   createWebmentionQueueConsumer,
   type InboxStore,
@@ -333,6 +335,18 @@ describe("createWebmentionQueueConsumer", () => {
     expect(
       await check(async () => new Response("x".repeat(3 * 1024 * 1024))),
     ).toEqual([1, 1]);
+    // Refused each time: a private address, and redirects without end.
+    for (const location of [
+      "http://127.0.0.1/",
+      "https://other.example/again",
+    ]) {
+      expect(
+        await check(
+          async () =>
+            new Response(null, { status: 302, headers: { location } }),
+        ),
+      ).toEqual([1, 1]);
+    }
   });
 
   it("retries a job when verification throws", async () => {
@@ -381,6 +395,33 @@ describe("createWebmentionQueueConsumer", () => {
     const { batch, retryDelays } = batchOf([job, job, job, job], [1, 2, 3, 20]);
     await consumer(batch, {} as WebmentionEnv, ctx);
     expect(retryDelays).toEqual([30, 60, 120, 3600]);
+  });
+
+  it("waits for hours when the inbox takes no new mentions today", async () => {
+    const consumer = createWebmentionQueueConsumer({
+      ...config,
+      inbox: createD1Inbox(
+        (testEnv as unknown as WebmentionEnv).WEBMENTION_INBOX!,
+        {
+          table: "wm_daily",
+          dailyLimit: 1,
+        },
+      ),
+      fetch: async () =>
+        new Response('<a href="https://example.com/article">x</a>', {
+          headers: { "content-type": "text/html" },
+        }),
+    });
+    const { batch, acks, retryDelays } = batchOf(
+      ["a", "b"].map((name) => ({
+        source: `https://other.example/${name}`,
+        target: "https://example.com/article",
+      })),
+    );
+    await consumer(batch, {} as WebmentionEnv, ctx);
+    expect(acks).toEqual([0]);
+    // Longer than a day with the three tries of a queue.
+    expect(retryDelays).toEqual([9 * 3600]);
   });
 
   it("fails loudly when no inbox is configured", async () => {

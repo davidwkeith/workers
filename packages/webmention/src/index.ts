@@ -28,7 +28,7 @@ import {
   type Metrics,
 } from "@dwk/log";
 import type { FetchLike } from "@dwk/safe-fetch";
-import { createD1Inbox, type InboxStore } from "./inbox.js";
+import { createD1Inbox, InboxLimitError, type InboxStore } from "./inbox.js";
 import { WebmentionLogEvent } from "./log.js";
 import { validateWebmentionParams } from "./validate.js";
 import { sourceAnswer, verifySource, verifyVouch } from "./verify.js";
@@ -336,6 +336,11 @@ class SourceUnavailableError extends Error {
 const RETRY_BASE_DELAY_SECONDS = 30;
 /** Ceiling on the retry delay (seconds), regardless of attempt count. */
 const RETRY_MAX_DELAY_SECONDS = 3600;
+/**
+ * Delay after the inbox refused a mention because of its limit for 24 hours.
+ * Three of them, the default `max_retries` of a queue, are longer than that.
+ */
+const LIMIT_RETRY_DELAY_SECONDS = 9 * 3600;
 
 /**
  * Exponential backoff (base {@link RETRY_BASE_DELAY_SECONDS}, doubling per
@@ -444,7 +449,12 @@ export function createWebmentionQueueConsumer(
         };
         logger.warn(WebmentionLogEvent.QueueRetry, fields);
         metrics.count(WebmentionLogEvent.QueueRetry, fields);
-        message.retry({ delaySeconds: retryDelaySeconds(message.attempts) });
+        message.retry({
+          delaySeconds:
+            err instanceof InboxLimitError
+              ? LIMIT_RETRY_DELAY_SECONDS
+              : retryDelaySeconds(message.attempts),
+        });
       }
     }
   };

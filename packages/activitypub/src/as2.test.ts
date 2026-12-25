@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  isActivityMediaType,
   ACTOR_CONTEXT,
   AS2_CONTENT_TYPE,
   AS2_LD_CONTENT_TYPE,
@@ -302,6 +303,36 @@ describe("wantsActivityJson", () => {
     ).toBe(true);
     expect(wantsActivityJson("text/html")).toBe(false);
     expect(wantsActivityJson(null)).toBe(false);
+  });
+});
+
+describe("isActivityMediaType", () => {
+  const AS2 = "https://www.w3.org/ns/activitystreams";
+
+  it("takes the two types of ActivityPub", () => {
+    for (const type of [
+      "application/activity+json",
+      "Application/Activity+JSON; charset=utf-8",
+      `application/ld+json; profile="${AS2}"`,
+      `application/ld+json;profile=${AS2}`,
+      `application/ld+json; charset=utf-8; profile="https://a.example/x ${AS2}"`,
+    ]) {
+      expect(isActivityMediaType(type), type).toBe(true);
+    }
+  });
+
+  it("takes no other type or profile", () => {
+    for (const type of [
+      null,
+      "",
+      "application/json",
+      "application/ld+json",
+      `application/ld+json; profile="https://a.example/?${AS2}"`,
+      `application/ld+json; profile="${AS2}-other"`,
+      `text/html; profile="${AS2}"`,
+    ]) {
+      expect(isActivityMediaType(type), String(type)).toBe(false);
+    }
   });
 });
 

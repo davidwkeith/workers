@@ -549,7 +549,7 @@ describe("listInteractions", () => {
       content: "hi",
     });
     for (const n of [1, 2, 3]) {
-      for (const type of ["Like", "Announce"]) {
+      for (const type of ["EmojiReact", "Like", "Announce"]) {
         await deliver(stub, config, {
           id: `https://other.example/${type}/${n}`,
           type,
