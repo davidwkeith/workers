@@ -67,8 +67,8 @@ export const authorizationsIri = ({ id }: Pick<ActorIris, "id">): string =>
 
 export const authorizationIri = (
   iris: Pick<ActorIris, "id">,
-  id: number,
-): string => `${authorizationsIri(iris)}/${id}`;
+  token: string,
+): string => `${authorizationsIri(iris)}/${token}`;
 
 /** The start of the id of each request that the owner sends. */
 export const requestPrefix = ({ id }: Pick<ActorIris, "id">): string =>
@@ -163,11 +163,11 @@ const escapeText = (text: string): string =>
 /** What the owner agreed to: `collection` can have the owner in it. */
 export function buildAuthorization(
   iris: Pick<ActorIris, "id">,
-  id: number,
+  token: string,
   collection: string,
 ): Record<string, JsonValue> {
   return {
-    id: authorizationIri(iris, id),
+    id: authorizationIri(iris, token),
     type: "FeatureAuthorization",
     interactingObject: collection,
     interactionTarget: iris.id,

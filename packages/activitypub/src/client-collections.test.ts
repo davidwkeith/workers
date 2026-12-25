@@ -448,6 +448,7 @@ describe("a collection of the owner", () => {
       "featured_collections/99",
       `featured_collections/${shown.id}/items/1`,
       `featured_collections/${shown.id}/other`,
+      "feature_authorizations/",
       "feature_authorizations/1",
       "feature_authorizations/x",
     ]) {
@@ -482,6 +483,13 @@ describe("a collection that wants the owner", () => {
       inbox: `${ALICE}/in`,
       activity: { actor: owner.me, object: HER_REQUEST },
     });
+    // Nobody can find it, and so the collection, by a count.
+    expect(proof.slice(owner.me.length)).toMatch(
+      /^\/feature_authorizations\/[\da-f]{8}(-[\da-f]{4}){3}-[\da-f]{12}$/,
+    );
+    const counted = `${owner.me}/feature_authorizations/1`;
+    expect(await owner.sql(`SELECT id FROM featured_in`)).toEqual([{ id: 1 }]);
+    expect(await owner.readJson(counted)).toBe(404);
     expect(await owner.readJson(proof)).toMatchObject({
       id: proof,
       type: "FeatureAuthorization",
@@ -633,25 +641,49 @@ describe("a collection that wants the owner", () => {
     expect(await owner.readJson(proof)).toMatchObject({ id: proof });
   });
 
+  /** Rows of this many other collections, each of the curator that it gives. */
+  const fill = (owner: Curator, count: number, curator: string) =>
+    owner.sql(
+      `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?)
+       INSERT INTO featured_in (token, collection, curator, request, state, created_at)
+         SELECT 't' || i, ? || i, ${curator}, '', 'revoked', 1 FROM n`,
+      count,
+      `${ALICE}/more/`,
+    );
+  const ask = (owner: Curator, curator: string) =>
+    owner.receive({
+      id: `${curator}/${crypto.randomUUID()}`,
+      type: "FeatureRequest",
+      actor: curator,
+      object: owner.me,
+      instrument: `${curator}/list/1`,
+    });
+
+  it("does not let one account take all the room", async () => {
+    const { owner } = await inHers();
+    const other = `${ALICE}2`;
+    await fill(owner, 19, `'${ALICE}'`);
+    await ask(owner, ALICE);
+    await ask(owner, other);
+    const sent = await owner.deliver(202, {
+      [`${other}/list/1`]: collection([], {
+        id: `${other}/list/1`,
+        attributedTo: other,
+      }),
+    });
+    expect(
+      sent.map(({ inbox, activity }) => [inbox, activity.type]).sort(),
+    ).toEqual([
+      [`${ALICE}/in`, "Reject"],
+      [`${other}/in`, "Accept"],
+    ]);
+  });
+
   it("does not let one server take all the room", async () => {
     const { owner } = await inHers();
-    await owner.sql(
-      `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 199)
-       INSERT INTO featured_in (collection, curator, request, state, created_at)
-         SELECT ? || i, ? || i, '', 'revoked', 1 FROM n`,
-      `${ALICE}/more/`,
-      `${ALICE}-`,
-    );
-    const ask = (curator: string) =>
-      owner.receive({
-        id: `${curator}/request`,
-        type: "FeatureRequest",
-        actor: curator,
-        object: owner.me,
-        instrument: `${curator}/list/1`,
-      });
-    await ask(ALICE);
-    await ask(BOB);
+    await fill(owner, 199, `'${ALICE}-' || i`);
+    await ask(owner, ALICE);
+    await ask(owner, BOB);
     const sent = await owner.deliver(202, {
       [`${BOB}/list/1`]: collection([], {
         id: `${BOB}/list/1`,
@@ -710,7 +742,15 @@ describe("a collection that wants the owner", () => {
     ]) {
       const { owner, proof } = await inHers();
       const { id } = await owner.make([ALICE]);
+      // One that the owner left, and one that waits.
+      await fill(owner, 1, `'${ALICE}'`);
+      await ask(owner, ALICE);
+      await ask(owner, BOB);
       await block(owner);
+      // None of these takes room any more.
+      expect(await owner.sql(`SELECT curator FROM featured_in`)).toEqual([
+        { curator: BOB },
+      ]);
       expect((await owner.collections.withOwner(PAGE)).collections).toEqual([]);
       expect(await owner.readJson(proof)).toBe(404);
       expect(await owner.states(id)).toEqual({});

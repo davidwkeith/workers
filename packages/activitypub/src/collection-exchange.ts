@@ -133,7 +133,7 @@ export class CollectionExchange {
       ? this.#store.byAuthorization(address.slice(start.length))
       : undefined;
     return row
-      ? standalone(buildAuthorization(iris, row.id, row.collection))
+      ? standalone(buildAuthorization(iris, row.token, row.collection))
       : null;
   }
 
@@ -281,9 +281,9 @@ export class CollectionExchange {
   /** The owner agrees to be in an own collection at once. */
   #addOwner(collection: OwnCollection): OwnItem {
     const iris = this.#host.iris();
-    const id = this.#store.addOwn(this.#address(collection), iris.id);
+    const token = this.#store.addOwn(this.#address(collection), iris.id);
     return this.#store.addItem(collection.id, iris.id, {
-      proof: authorizationIri(iris, id),
+      proof: authorizationIri(iris, token),
     });
   }
 
@@ -360,19 +360,19 @@ export class CollectionExchange {
   }
 
   /** Take the agreement back, and tell the curator. */
-  #withdraw({ id, collection, curator }: FeaturedIn): void {
+  #withdraw({ id, token, collection, curator }: FeaturedIn): void {
     const iris = this.#host.iris();
     this.#store.revoke(id);
-    const authorization = buildAuthorization(iris, id, collection);
+    const authorization = buildAuthorization(iris, token, collection);
     // An `Accept` that still waits would come after this.
     this.#host.dropQueued(
-      authorizationIri(iris, id),
+      authorizationIri(iris, token),
       ({ type }) => type === "Accept",
     );
     this.#host.sendTo(
       curator,
       standalone({
-        id: `${authorizationIri(iris, id)}#delete`,
+        id: `${authorizationIri(iris, token)}#delete`,
         type: "Delete",
         actor: iris.id,
         to: [curator],
@@ -406,7 +406,7 @@ export class CollectionExchange {
     const row = this.#store.inCollection(collection);
     if (row && row.state !== "asked" && row.curator !== curator) return;
     if (row?.state === "accepted") {
-      this.#answer("Accept", curator, id, row.id);
+      this.#answer("Accept", curator, id, row.token);
     } else if (
       row?.state === "revoked" ||
       !isWelcome ||
@@ -420,7 +420,7 @@ export class CollectionExchange {
     type: "Accept" | "Reject",
     curator: string,
     request: string,
-    authorization?: number,
+    token?: string,
   ): void {
     const iris = this.#host.iris();
     this.#host.sendTo(
@@ -431,9 +431,9 @@ export class CollectionExchange {
         actor: iris.id,
         to: [curator],
         object: request,
-        ...(authorization === undefined
+        ...(token === undefined
           ? {}
-          : { result: authorizationIri(iris, authorization) }),
+          : { result: authorizationIri(iris, token) }),
       }),
     );
   }
@@ -509,8 +509,9 @@ export class CollectionExchange {
   }
 
   /**
-   * The owner blocks these accounts: end it both ways. With `isGone`, the
-   * accounts are not there any more, so they get no message.
+   * The owner blocks these accounts: end it both ways, and keep nothing that
+   * takes the room of others. A blocked account cannot ask again. With `isGone`,
+   * the accounts are not there any more, so they get no message.
    */
   part(isOne: (actor: string) => boolean, isGone = false): void {
     const me = this.#host.iris().id;
@@ -520,7 +521,7 @@ export class CollectionExchange {
     for (const row of this.#store.featuredBy(isOne)) {
       if (row.curator === me) continue;
       if (row.state === "accepted" && !isGone) this.#withdraw(row);
-      else this.#store.forget(row.id);
+      this.#store.forget(row.id);
     }
   }
 
@@ -573,7 +574,7 @@ export class CollectionExchange {
       }
       this.#store.keep(row.id, collection, mine, lease);
       if (row.state === "asked") {
-        this.#answer("Accept", row.curator, row.request, row.id);
+        this.#answer("Accept", row.curator, row.request, row.token);
       }
     }
     return due.length;

@@ -25,6 +25,8 @@ import type {
 const MAX_FEATURED_IN = 1000;
 /** Most of these from one server, so that it cannot lock the others out. */
 const MAX_FEATURED_IN_BY_SERVER = 200;
+/** Most of these from one account: twice what an account can have on Mastodon. */
+const MAX_FEATURED_IN_BY_CURATOR = 20;
 
 /** One account in a collection of the owner. */
 export interface OwnItem {
@@ -45,6 +47,11 @@ export interface OwnItem {
  */
 export interface FeaturedIn {
   readonly id: number;
+  /**
+   * The end of the address of the owner's agreement. It is random, so that nobody
+   * can find out which collections have the owner by a count.
+   */
+  readonly token: string;
   readonly collection: string;
   readonly curator: string;
   /** The id of the request; empty in a collection of the owner. */
@@ -86,6 +93,7 @@ type ItemRow = {
 
 type FeaturedInRow = {
   id: number;
+  token: string;
   collection: string;
   curator: string;
   request: string;
@@ -118,6 +126,7 @@ const toItem = ({ created_at, ...row }: ItemRow): OwnItem => ({
 
 const toFeaturedIn = (row: FeaturedInRow): FeaturedIn => ({
   id: row.id,
+  token: row.token,
   collection: row.collection,
   curator: row.curator,
   request: row.request,
@@ -154,7 +163,8 @@ export class ClientCollections {
     // when nothing is to do.
     sql.exec(
       `CREATE TABLE IF NOT EXISTS featured_in (
-         id INTEGER PRIMARY KEY AUTOINCREMENT, collection TEXT NOT NULL UNIQUE,
+         id INTEGER PRIMARY KEY AUTOINCREMENT, token TEXT NOT NULL UNIQUE,
+         collection TEXT NOT NULL UNIQUE,
          curator TEXT NOT NULL, request TEXT NOT NULL, state TEXT NOT NULL,
          json TEXT, listed INTEGER NOT NULL DEFAULT 0, item TEXT,
          in_doubt INTEGER NOT NULL DEFAULT 0,
@@ -319,8 +329,8 @@ export class ClientCollections {
   #featuredIn(where: string, ...bound: (string | number)[]): FeaturedIn[] {
     return this.#sql
       .exec<FeaturedInRow>(
-        `SELECT id, collection, curator, request, state, json, listed, item,
-                in_doubt, attempts, created_at FROM featured_in WHERE ${where}`,
+        `SELECT id, token, collection, curator, request, state, json, listed,
+                item, in_doubt, attempts, created_at FROM featured_in WHERE ${where}`,
         ...bound,
       )
       .toArray()
@@ -340,16 +350,15 @@ export class ClientCollections {
     return this.#featuredIn(`collection = ?`, collection)[0];
   }
 
-  byAuthorization(id: string): FeaturedIn | undefined {
-    if (!/^[1-9]\d{0,14}$/.test(id)) return undefined;
-    return this.#featuredIn(`id = ? AND state = 'accepted'`, id)[0];
+  byAuthorization(token: string): FeaturedIn | undefined {
+    return this.#featuredIn(`token = ? AND state = 'accepted'`, token)[0];
   }
 
-  /** Those of these curators. A revoked one is over already. */
+  /** Those of these curators, also the revoked ones. */
   featuredBy(isOne: (curator: string) => boolean): FeaturedIn[] {
     return this.#sql
       .exec<{ collection: string; curator: string }>(
-        `SELECT collection, curator FROM featured_in WHERE state != 'revoked'`,
+        `SELECT collection, curator FROM featured_in`,
       )
       .toArray()
       .flatMap(({ collection, curator }) =>
@@ -357,43 +366,50 @@ export class ClientCollections {
       );
   }
 
-  /** The owner is in this collection of their own. */
-  addOwn(collection: string, me: string): number {
-    return this.#sql
-      .exec<{ id: number }>(
-        `INSERT INTO featured_in (collection, curator, request, state, listed,
-           created_at) VALUES (?, ?, '', 'accepted', 1, ?) RETURNING id`,
-        collection,
-        me,
-        Date.now(),
-      )
-      .one().id;
+  /** The owner is in this collection of their own. Returns the token. */
+  addOwn(collection: string, me: string): string {
+    const token = crypto.randomUUID();
+    this.#sql.exec(
+      `INSERT INTO featured_in (token, collection, curator, request, state,
+         listed, created_at) VALUES (?, ?, ?, '', 'accepted', 1, ?)`,
+      token,
+      collection,
+      me,
+      Date.now(),
+    );
+    return token;
   }
 
   /**
    * Keep a request until the alarm looked at the collection. `false` when there
-   * are too many, of all servers or of this one. A request that waits gives way to a newer one, because nobody
-   * checked yet whose collection it is.
+   * are too many: of all servers, of this one or of this account. A request that
+   * waits gives way to a newer one, because nobody checked yet whose collection it
+   * is.
    */
   ask(collection: string, curator: string, request: string): boolean {
-    const { n, by_server } = this.#sql
-      .exec<{ n: number; by_server: number }>(
+    const { n, by_server, by_curator } = this.#sql
+      .exec<{ n: number; by_server: number; by_curator: number }>(
         `SELECT COUNT(*) AS n,
-                COUNT(CASE WHEN instr(curator, ?) = 1 THEN 1 END) AS by_server
+                COUNT(CASE WHEN instr(curator, ?) = 1 THEN 1 END) AS by_server,
+                COUNT(CASE WHEN curator = ? THEN 1 END) AS by_curator
            FROM featured_in`,
         `${new URL(curator).origin}/`,
+        curator,
       )
       .one();
     const isFull =
-      n >= MAX_FEATURED_IN || by_server >= MAX_FEATURED_IN_BY_SERVER;
+      n >= MAX_FEATURED_IN ||
+      by_server >= MAX_FEATURED_IN_BY_SERVER ||
+      by_curator >= MAX_FEATURED_IN_BY_CURATOR;
     if (isFull && !this.inCollection(collection)) return false;
     const now = Date.now();
     this.#sql.exec(
-      `INSERT INTO featured_in (collection, curator, request, state, next_at,
-         created_at) VALUES (?, ?, ?, 'asked', ?, ?)
+      `INSERT INTO featured_in (token, collection, curator, request, state,
+         next_at, created_at) VALUES (?, ?, ?, ?, 'asked', ?, ?)
          ON CONFLICT(collection) DO UPDATE SET curator = excluded.curator,
            request = excluded.request, attempts = 0, next_at = excluded.next_at
            WHERE state = 'asked'`,
+      crypto.randomUUID(),
       collection,
       curator,
       request,

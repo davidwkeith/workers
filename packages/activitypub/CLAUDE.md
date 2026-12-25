@@ -184,6 +184,8 @@ Also contributes a read-only `@dwk/mcp` tool (`createActivitypubMcpTools` →
   Mastodon sends a `FeatureRequest` without an `actor`: use the signer. For a
   collection of someone else, only what its server serves counts, never the text of an
   `Add` or an `Update`.
+  The address of an agreement of the owner has a random token, never a row id: a count
+  would list the collections that have the owner.
 - **Hosting `Group` actors (#376).** `actor.type: "Group"` hosts a FEP-1b12
   community: members are `followers` (a `Follow`, or a `Join`/`Leave` targeting
   the Group actor itself rather than one of its owned events, is the same
