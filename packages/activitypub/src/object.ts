@@ -38,6 +38,7 @@ import {
   isPollEnded,
   isSamePoll,
   MAX_PINNED_STATUSES,
+  MAX_SCHEDULED_STATUSES,
   readPoll,
   type PushNotification,
   type PushPolicy,
@@ -71,6 +72,13 @@ import {
   withResults,
 } from "./client-polls.js";
 import {
+  ClientScheduled,
+  refusedTime,
+  toScheduledPost,
+  type ScheduledRow,
+  type ScheduleRequest,
+} from "./client-scheduled.js";
+import {
   postMatches,
   queryWords,
   rankAccount,
@@ -85,11 +93,11 @@ import {
   buildPostObject,
   classifyActivity,
   isValidPublished,
+  parseAppPost,
   parsePostInput,
   postAddressing,
   POST_CONTEXT,
   type PostInput,
-  type PostPoll,
 } from "./objects.js";
 import { INTERNAL_HEADERS, type ForwardedConfig } from "./config.js";
 import {
@@ -132,6 +140,7 @@ export const ALARM_QUEUES = [
   "rejected_follow",
   "push_queue",
   "poll_update",
+  "scheduled_post",
 ] as const;
 
 /** How long the owner can see that a follow was rejected (30 days, #646). */
@@ -522,6 +531,8 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
   readonly #lists: ClientLists;
   /** The votes in polls. */
   readonly #polls: ClientPolls;
+  /** The posts from an app that go out later. */
+  readonly #scheduled: ClientScheduled;
   #config: ForwardedConfig | null = null;
   /** The imported FEP-8b32 signer, keyed by the persisted actor + JWK it came from. */
   #integrityCache: { key: string; signer: IntegritySigner | null } | null =
@@ -999,6 +1010,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     this.#lists = new ClientLists(this.#sql);
     this.#polls = new ClientPolls(this.#sql);
     this.#foldPollUpdates();
+    this.#scheduled = new ClientScheduled(this.#sql);
   }
 
   /**
@@ -1059,9 +1071,10 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       return json(200, { processed: resolved });
     }
     if (path === `${pathOf(iris.id)}/__deliver`) {
-      this.#processPollResults();
       // Resolve due auto-Accepts first so a newly-resolved inbox is attempted
       // in this same pass (see `alarm()`).
+      const published = await this.#publishScheduled();
+      this.#processPollResults();
       const resolved = await this.#processPendingAccepts();
       this.#processProfileUpdate();
       const due = await this.#processDeliveries();
@@ -1069,7 +1082,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       const profiles = await this.#processActorProfiles();
       const pushes = await this.#processPushes();
       return json(200, {
-        processed: due + resolved + verified + profiles + pushes,
+        processed: published + due + resolved + verified + profiles + pushes,
       });
     }
     // The front door's report that a signer's actor document answered `410`
@@ -1222,6 +1235,12 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         return text(404, "not found");
       }
       return this.#clientPublish(request);
+    }
+    if (path === `${pathOf(iris.id)}/__client/scheduled`) {
+      if (request.headers.get(INTERNAL_HEADERS.internal) !== "1") {
+        return text(404, "not found");
+      }
+      return this.#clientScheduled(request);
     }
     if (path === `${pathOf(iris.id)}/__client/delete`) {
       if (request.headers.get(INTERNAL_HEADERS.internal) !== "1") {
@@ -3530,7 +3549,8 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
 
     const skipDelivery =
       request.headers.get(INTERNAL_HEADERS.skipDelivery) === "1";
-    const stored = await this.#storePost(parsed.input, { skipDelivery });
+    const stored = this.#storePost(parsed.input, { skipDelivery });
+    if (!skipDelivery) await this.#armAlarm();
     return json(201, stored.activity as JsonValue, {
       location: stored.activityId,
     });
@@ -3538,21 +3558,21 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
 
   /**
    * Build a `Create(Note|Article|Page)` from a parsed {@link PostInput}, store
-   * it to the outbox, and deliver it to everyone it is addressed to. The insert
-   * comes before the first `await`. Shared by `#publishPost` and
-   * `#clientPublish`.
+   * it to the outbox, and queue it for everyone it is addressed to. The caller
+   * arms the alarm. Shared by `#publishPost`, `#clientPublish` and
+   * `#publishScheduled`.
    */
-  async #storePost(
+  #storePost(
     input: PostInput,
     opts: { skipDelivery?: boolean; activityId?: string } = {},
-  ): Promise<{ activityId: string; activity: Record<string, JsonValue> }> {
-    const config = this.#config!;
+  ): { activityId: string; activity: Record<string, JsonValue> } {
+    const iris = this.#iris();
     const activityId =
-      opts.activityId ?? `${config.iris.outbox}/${crypto.randomUUID()}`;
+      opts.activityId ?? `${iris.outbox}/${crypto.randomUUID()}`;
     const published = isValidPublished(input.published)
       ? new Date(input.published).toISOString()
       : new Date().toISOString();
-    const activity = buildPostActivity(input, config.iris, {
+    const activity = buildPostActivity(input, iris, {
       activityId,
       objectId: `${activityId}/object`,
       published,
@@ -3561,33 +3581,28 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     // one for followers or for a few accounts reaches them by delivery alone.
     this.#insertOwnActivity(activityId, activity, !isForEveryone(activity));
     if (input.poll) {
-      this.#schedulePollEnd(
-        activity.object as Record<string, JsonValue>,
-        config.iris,
-      );
+      this.#schedulePollEnd(activity.object as Record<string, JsonValue>, iris);
     }
 
     // Quiet-insert mode (#451, backfill): store the row and stop — no
     // follower fan-out, no community delivery, no alarm. `#clientPublish`
     // never sets this, so its live-posting behavior is unchanged.
-    if (!opts.skipDelivery) {
-      this.#deliverAddressed(activity, input.audience);
-      await this.#armAlarm();
-    }
+    if (!opts.skipDelivery) this.#deliverAddressed(activity, input.audience);
     return { activityId, activity };
   }
 
-  /** The address of the actor and its collections, also in a cold alarm. */
-  #iris(): ActorIris {
+  /** The actor's addresses, also in an alarm on a cold isolate (`#config`). */
+  #iris(): ForwardedConfig["iris"] {
     return (
-      this.#config?.iris ?? (JSON.parse(this.#kvGet("pollIris")!) as ActorIris)
+      this.#config?.iris ??
+      (JSON.parse(this.#kvGet("iris")!) as ForwardedConfig["iris"])
     );
   }
 
   /** The readers of one of the owner's polls get the results at its end. */
   #schedulePollEnd(post: Record<string, JsonValue>, iris: ActorIris): void {
     const { endsAt } = readPoll(post) ?? {};
-    this.#kvPut("pollIris", JSON.stringify(iris));
+    this.#kvPut("iris", JSON.stringify(iris));
     if (endsAt) this.#polls.schedule(post.id as string, endsAt);
   }
 
@@ -3991,14 +4006,14 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     } catch {
       return text(400, "Malformed post JSON");
     }
-    const parsed = parsePostInput(body);
+    const parsed = parseAppPost(body);
     if (!parsed.ok) return text(400, parsed.error);
 
     const params = new URL(request.url).searchParams;
     const key = params.get("key");
     const now = Date.now();
     this.#sql.exec(`DELETE FROM client_post WHERE until <= ?`, now);
-    // No `await` from here to the insert in `#storePost`, so two requests that
+    // No `await` from here to the insert of the post, so two requests that
     // arrive together cannot both pass the check.
     const known = this.#sql
       .exec<{ outbox_id: string }>(
@@ -4017,20 +4032,150 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
           now + Number(params.get("key_ttl")),
         );
       }
-      const { poll } = body as { poll?: PostPoll };
-      const stored = this.#storePost(
-        { ...parsed.input, ...(poll ? { poll } : {}) },
-        { activityId },
-      );
-      // The row is there already: `#storePost` inserts it before its first
-      // `await`. So no post from an app is ever without its mark.
+      this.#storePost(parsed.input, { activityId });
+      // Before the first `await`, so no post from an app is without its mark.
       this.#keepTyped(activityId, body);
-      await stored;
+      await this.#armAlarm();
     }
     const { seq } = this.#sql
       .exec<{ seq: number }>(`SELECT seq FROM outbox WHERE id = ?`, activityId)
       .one();
     return json(200, this.#renderClientRow(this.#clientRowBySeq(1, seq)!));
+  }
+
+  /**
+   * `__client/scheduled` — the posts from an app that go out later: the one with
+   * `id`, or a page with the cursors of `__client/interacted`. `POST` with a
+   * {@link ScheduleRequest} keeps one, with `key` and `key_ttl` as for
+   * `__client/publish`. With `id`, `PUT` gives it another time and `DELETE` drops
+   * it. Nothing is sent to anyone before `#publishScheduled`.
+   */
+  async #clientScheduled(request: Request): Promise<Response> {
+    const { searchParams } = new URL(request.url);
+    const id = searchParams.get("id");
+    const answer = (row: ScheduledRow | null): Response =>
+      row
+        ? json(200, toScheduledPost(row) as unknown as JsonValue)
+        : text(404, "Record not found");
+    if (request.method === "GET") {
+      if (id !== null) return answer(this.#scheduled.get(id));
+      const rows = this.#cursorPage<ScheduledRow>(
+        "scheduled_post",
+        searchParams,
+      );
+      return json(200, {
+        items: rows.map(toScheduledPost),
+        first: rows[0]?.seq ?? null,
+        last: rows.at(-1)?.seq ?? null,
+      } as unknown as JsonValue);
+    }
+    if (request.headers.get(INTERNAL_HEADERS.publish) !== "1") {
+      return text(403, "Publishing is not enabled");
+    }
+    if (request.method === "POST") {
+      return this.#schedulePost(
+        (await request.json()) as ScheduleRequest,
+        searchParams,
+      );
+    }
+    const change = (await request.json()) as { at: number } | null;
+    // No `await` from here to the write: the alarm could publish the post.
+    const row = this.#scheduled.get(id ?? "");
+    if (!row) return answer(null);
+    if (request.method === "DELETE") {
+      this.#scheduled.remove(row.seq);
+      // The owner can schedule the same post again at once.
+      this.#sql.exec(
+        `DELETE FROM client_post WHERE outbox_id = ?`,
+        row.activity_id,
+      );
+      return answer(row);
+    }
+    const { at } = change!;
+    const refused = refusedTime(at, Date.now());
+    if (refused) return text(422, refused);
+    this.#scheduled.move(row.seq, at);
+    await this.#armAlarm();
+    return answer({ ...row, next_at: at });
+  }
+
+  async #schedulePost(
+    body: ScheduleRequest,
+    params: URLSearchParams,
+  ): Promise<Response> {
+    // The same check as in `#clientPublish`: the alarm has nobody to tell.
+    const parsed = parsePostInput(body.post);
+    if (!parsed.ok) return text(400, parsed.error);
+    const key = params.get("key") ?? "";
+    const now = Date.now();
+    this.#sql.exec(`DELETE FROM client_post WHERE until <= ?`, now);
+    // No `await` from here to the insert, as in `#clientPublish`.
+    const [known] = this.#sql
+      .exec<{ outbox_id: string }>(
+        `SELECT outbox_id FROM client_post WHERE key = ?`,
+        key,
+      )
+      .toArray();
+    if (known) {
+      const waiting = this.#scheduled.byActivity(known.outbox_id);
+      return waiting
+        ? json(200, toScheduledPost(waiting) as unknown as JsonValue)
+        : text(422, "Validation failed: This scheduled post is already out");
+    }
+    const refused =
+      refusedTime(body.at, now) ??
+      (this.#scheduled.isFull()
+        ? `Validation failed: You have exceeded the limit of ${MAX_SCHEDULED_STATUSES} scheduled posts`
+        : null);
+    if (refused) return text(422, refused);
+
+    const { iris } = this.#config!;
+    const activityId = `${iris.outbox}/${crypto.randomUUID()}`;
+    this.#sql.exec(
+      `INSERT INTO client_post (key, outbox_id, until) VALUES (?, ?, ?)`,
+      key,
+      activityId,
+      now + Number(params.get("key_ttl")),
+    );
+    this.#scheduled.add(activityId, body);
+    this.#kvPut("iris", JSON.stringify(iris));
+    await this.#armAlarm();
+    return json(
+      200,
+      toScheduledPost(
+        this.#scheduled.byActivity(activityId)!,
+      ) as unknown as JsonValue,
+    );
+  }
+
+  /**
+   * Publish the scheduled posts whose time has come, exactly as `#clientPublish`
+   * would. The post leaves the table and reaches the outbox and the delivery
+   * queues in one transaction, so a second alarm finds nothing, and a run that
+   * dies halfway publishes nothing. `published` is the time now.
+   */
+  async #publishScheduled(): Promise<number> {
+    const due = this.#scheduled.due(Date.now());
+    for (const { seq, activity_id: activityId, post } of due) {
+      try {
+        this.ctx.storage.transactionSync(() => {
+          const body = JSON.parse(post) as unknown;
+          const parsed = parseAppPost(body);
+          if (!parsed.ok) throw new Error(parsed.error);
+          this.#scheduled.remove(seq);
+          this.#storePost(parsed.input, { activityId });
+          this.#keepTyped(activityId, body);
+        });
+      } catch (error) {
+        // One post must not hold up the others, nor the rest of the alarm.
+        this.#scheduled.retry(seq, Date.now());
+        this.#logDelivery(ActivityPubLogEvent.ScheduledPostFailed, {
+          errorName: error instanceof Error ? error.name : "unknown",
+        });
+      }
+    }
+    if (due.length > 0) await this.#armAlarm();
+    return due.length;
   }
 
   /**
@@ -9053,10 +9198,12 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       `DELETE FROM rejected_follow WHERE next_at <= ?`,
       Date.now(),
     );
-    // First, because the inbox of a voter can still be unknown.
+    // First, so that a post goes out in this same pass.
+    await this.#publishScheduled();
+    // Before the deliveries too, because the inbox of a voter can be unknown.
     this.#processPollResults();
-    // Resolve any due auto-Accepts before the deliveries, so a newly-resolved
-    // inbox is attempted in this same pass, not deferred to the next wake.
+    // Resolve any due auto-Accepts first so a newly-resolved inbox is attempted
+    // in this same pass, not deferred to the next wake.
     await this.#processPendingAccepts();
     this.#processProfileUpdate();
     await this.#processDeliveries();

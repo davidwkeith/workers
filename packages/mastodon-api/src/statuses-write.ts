@@ -23,6 +23,7 @@ import {
   type MastodonBackend,
   type Visibility,
 } from "./backend.js";
+import type { BackendScheduledStatus } from "./backend-scheduled.js";
 import { sha256Hex } from "./encoding.js";
 import { credentialAccountEntity, statusEntity } from "./entities.js";
 import {
@@ -37,6 +38,7 @@ import { statusFilters } from "./filters.js";
 import type { RouteContext } from "./handler.js";
 import {
   backendPicture,
+  inputPictures,
   nowSeconds,
   ownPictureIds,
   sweep,
@@ -45,6 +47,7 @@ import {
 import { MAX_ATTACHMENTS } from "./media-limits.js";
 import { hasPoll, pollInput } from "./poll.js";
 import { createMediaStore } from "./media-store.js";
+import { readTime, scheduledStatusEntity } from "./scheduled-statuses.js";
 import { createMastodonStore } from "./store.js";
 
 /** Default Mastodon status character ceiling; clients read it from `Instance`. */
@@ -63,6 +66,8 @@ export const VISIBILITIES: readonly Visibility[] = [
 interface StatusForm extends Omit<BackendPublishInput, "pictures"> {
   /** The ids of uploaded pictures. */
   readonly mediaIds: readonly string[];
+  /** When the post goes out, as the app sent it. Absent: now. */
+  readonly scheduledAt?: string;
   /** Something in the request that is wrong or would be lost. */
   readonly error?: string;
 }
@@ -159,6 +164,7 @@ export function statusForm(
     return typeof value === "string" && value !== "" ? value : undefined;
   };
   const inReplyToId = string("in_reply_to_id");
+  const scheduledAt = string("scheduled_at");
   const visibility = VISIBILITIES.find((v) => v === string("visibility"));
   const media = raw["media_ids"] || [];
   const mediaIds = [
@@ -176,17 +182,16 @@ export function statusForm(
           ? "A post cannot have both a poll and media attachments"
           : string("quoted_status_id")
             ? "Quote posts are not supported"
-            : string("scheduled_at")
-              ? "Scheduled posts are not supported"
-              : raw["visibility"] && !visibility
-                ? "Visibility is not included in the list"
-                : undefined;
+            : raw["visibility"] && !visibility
+              ? "Visibility is not included in the list"
+              : undefined;
   return {
     ...(error ? { error } : {}),
     ...(visibility ? { visibility } : {}),
     ...(typeof poll === "object" ? { poll } : {}),
     ...(inReplyToId ? { inReplyToId } : {}),
     ...(idempotencyKey ? { idempotencyKey } : {}),
+    ...(scheduledAt ? { scheduledAt } : {}),
     mediaIds,
     status: (string("status") ?? "").trim(),
     ...(typeof raw["spoiler_text"] === "string" && raw["spoiler_text"] !== ""
@@ -226,7 +231,10 @@ export async function refuseWrite(
   return tokenHasScope(token.scope, scope) ? null : insufficientScope();
 }
 
-/** `POST /api/v1/statuses`. */
+/** What a new post becomes: one that is out, or one that waits. */
+type Posted = BackendEntry | BackendScheduledStatus;
+
+/** `POST /api/v1/statuses`, now or at `scheduled_at`. */
 export async function handleCreateStatus(ctx: RouteContext): Promise<Response> {
   // Writes are opt-in and require a backend that can publish. When either is
   // absent the route does not exist — `404`, keeping the read-only default.
@@ -240,18 +248,33 @@ export async function handleCreateStatus(ctx: RouteContext): Promise<Response> {
     await readFields(ctx.request),
     ctx.request.headers.get("idempotency-key"),
   );
-  const { error = textError(form), mediaIds, ...input } = form;
-  if (error) return unprocessable(`Validation failed: ${error}`);
-
   const { backend } = ctx.config;
-  const publish = (pictures?: readonly BackendPicture[]) =>
-    backend.publishStatus!({ ...input, ...(pictures ? { pictures } : {}) });
-  const entry =
+  const { mediaIds, scheduledAt, ...input } = form;
+  const error =
+    form.error ??
+    (scheduledAt && !backend.scheduled
+      ? "Scheduled posts are not supported"
+      : textError(form));
+  if (error) return unprocessable(`Validation failed: ${error}`);
+  const at = scheduledAt === undefined ? undefined : readTime(scheduledAt);
+  if (at instanceof Response) return at;
+
+  const publish = (
+    pictures?: readonly BackendPicture[],
+  ): Promise<Posted | BackendRefusal> => {
+    const post = { ...input, ...(pictures ? { pictures } : {}) };
+    return at === undefined
+      ? backend.publishStatus!(post)
+      : backend.scheduled!.create(post, at);
+  };
+  const posted =
     mediaIds.length > 0
-      ? await publishWithPictures(ctx, input, mediaIds, publish)
+      ? await publishWithPictures(ctx, input, mediaIds, publish, at)
       : await publish();
-  if ("refused" in entry) return mastodonError(entry.refused, entry.message);
-  return ownStatus(ctx, backend, entry);
+  if ("refused" in posted) return mastodonError(posted.refused, posted.message);
+  return "scheduledAt" in posted
+    ? Response.json(scheduledStatusEntity(ctx.config, posted))
+    : ownStatus(ctx, backend, posted);
 }
 
 /**
@@ -264,8 +287,9 @@ async function publishWithPictures(
   ids: readonly string[],
   publish: (
     pictures: readonly BackendPicture[],
-  ) => Promise<BackendEntry | BackendRefusal>,
-): Promise<BackendEntry | BackendRefusal> {
+  ) => Promise<Posted | BackendRefusal>,
+  at?: number,
+): Promise<Posted | BackendRefusal> {
   const store = uploadStore(ctx);
   if (!store) {
     return {
@@ -275,7 +299,7 @@ async function publishWithPictures(
   }
   // The same request again gets its pictures again, for as long as the backend
   // answers it with the first post.
-  const claim = `post:${await sha256Hex(JSON.stringify([input, ids]))}`;
+  const claim = `post:${await sha256Hex(JSON.stringify([input, ids, ...(at === undefined ? [] : [at])]))}`;
   const claimed = await store.claim(
     ids,
     claim,
@@ -290,18 +314,23 @@ async function publishWithPictures(
     };
   }
   // When this throws, the post can be out all the same, so the pictures stay.
-  const entry = await publish(
+  const posted = await publish(
     claimed.pictures.map((picture) => backendPicture(ctx.config, picture)),
   );
   // An earlier request has them, and its post can be out: a repeat can still be
   // refused, when the server of a mentioned account does not answer this time.
-  if (claimed.isRepeat) return entry;
+  if (claimed.isRepeat) return posted;
   // Also when the answer is an earlier post, which has other pictures.
-  const used = "refused" in entry ? [] : ownPictureIds(ctx.config, entry);
+  const used =
+    "refused" in posted
+      ? []
+      : "scheduledAt" in posted
+        ? inputPictures(ctx.config, posted.input).map(({ id }) => id)
+        : ownPictureIds(ctx.config, posted);
   if (ids.some((id) => !used.includes(id))) {
     await store.releaseClaim(claim, nowSeconds(), used);
   }
-  return entry;
+  return posted;
 }
 
 /** `DELETE /api/v1/statuses/:id`. */
@@ -316,21 +345,20 @@ export async function handleDeleteStatus(
   const entry = await backend.deleteStatus(id);
   if (!entry) return recordNotFound();
   if ("refused" in entry) return mastodonError(entry.refused, entry.message);
-  await releasePictures(ctx, entry);
+  await releasePictures(ctx, ownPictureIds(ctx.config, entry));
   return ownStatus(ctx, backend, entry);
 }
 
 /**
- * After a post was deleted. As in Mastodon, its pictures stay for one more day,
- * because "delete and redraft" in an app uses them in a new post; with
- * `delete_media=true` they go now. The post is deleted already, so a fault here
- * must not tell the app that it is not.
+ * After the post with these pictures was deleted, or cancelled before it went
+ * out. As in Mastodon, they stay for one more day, because "delete and redraft" in
+ * an app uses them in a new post; with `delete_media=true` they go now. The post is
+ * deleted already, so a fault here must not tell the app that it is not.
  */
-async function releasePictures(
+export async function releasePictures(
   ctx: RouteContext,
-  entry: BackendEntry,
+  ids: readonly string[],
 ): Promise<void> {
-  const ids = ownPictureIds(ctx.config, entry);
   const store = createMediaStore(ctx.env);
   if (!store || ids.length === 0) return;
   try {

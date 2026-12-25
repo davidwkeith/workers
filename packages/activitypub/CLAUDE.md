@@ -108,6 +108,11 @@ Also contributes a read-only `@dwk/mcp` tool (`createActivitypubMcpTools` →
   again before each try. The encryption, the message and the D1 table are
   `@dwk/mastodon-api`'s (`createPushSender`). Never log a push address: it names
   the owner's device. Log only the host.
+- **Scheduled posts.** `client-scheduled.ts` has the posts from an app that go out
+  later; `#publishScheduled` publishes them from the alarm with the same
+  `#storePost` as `#clientPublish`. Its transaction must stay free of an `await`, or
+  a post can go out twice or not at all. `#config` can be `null` there: use
+  `#iris()` in `#storePost` and in what it calls.
 - **Lists of accounts.** `client-lists.ts` has the owner's lists. A member must be
   followed: the trigger `client_list_unfollow` removes it with its `following` row,
   so never replace that `DELETE` with an update of the row. Code that follows a new
@@ -123,7 +128,8 @@ Also contributes a read-only `@dwk/mcp` tool (`createActivitypubMcpTools` →
   `ClientPolls.store`, never in a second place. A vote is a secret: `#receiveVote` and
   `#receivePollResults` run before `#storeInbox`, `#maybeForward` and the `Group`
   announce, so keep them first. Never write a vote or an `Update` with results to the
-  outbox. The alarm sends results with no `#config`, so use `#iris()` there.
+  outbox. The alarm sends results with no `#config`, so use `#iris()` there. A post
+  from an app is read with `parseAppPost`: `parsePostInput` drops the poll.
 - **Muted threads.** `#storeInbox` dismisses what arrives in one, so nothing else
   has to know about the mute. Do not add a check to `notificationRows`.
 - **Remote interactions.** `createRemoteInteraction` (`remote-interaction.ts`) is

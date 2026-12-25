@@ -144,7 +144,7 @@ export interface PostInput {
   readonly bto?: readonly string[];
   /**
    * A poll (AS2 `Question`). Only a Mastodon app can send one:
-   * {@link parsePostInput} does not read it.
+   * {@link parseAppPost} reads it, and {@link parsePostInput} does not.
    */
   readonly poll?: PostPoll;
   /**
@@ -278,6 +278,17 @@ function parseAttachment(
     attachment.focalPoint = focus as unknown as readonly [number, number];
   }
   return attachment;
+}
+
+/**
+ * The same for a post from a Mastodon app, which can have a poll. The adapter made
+ * this body, so the poll is good.
+ */
+export function parseAppPost(value: unknown): ParsedPostInput {
+  const parsed = parsePostInput(value);
+  if (!parsed.ok) return parsed;
+  const { poll } = value as { poll?: PostPoll };
+  return poll ? { ok: true, input: { ...parsed.input, poll } } : parsed;
 }
 
 /**

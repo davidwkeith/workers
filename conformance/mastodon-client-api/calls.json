@@ -67,13 +67,6 @@
       "DELETE /api/v1/featured_tags/{id}": "planned",
       "GET /api/v1/featured_tags/suggestions": "planned"
     },
-    "filters": {
-      "GET /api/v1/filters": "stub",
-      "POST /api/v1/filters": "planned",
-      "GET /api/v1/filters/{id}": "planned",
-      "PUT /api/v1/filters/{id}": "planned",
-      "DELETE /api/v1/filters/{id}": "planned"
-    },
     "grouped_notifications": {
       "GET /api/v2/notifications/{group_key}": "planned (new in 4.3.0)",
       "GET /api/v2/notifications/{group_key}/accounts": "planned (new in 4.3.0)",
@@ -123,12 +116,6 @@
     },
     "reports": {
       "POST /api/v1/reports": "planned"
-    },
-    "scheduled_statuses": {
-      "GET /api/v1/scheduled_statuses": "planned",
-      "GET /api/v1/scheduled_statuses/{id}": "planned",
-      "PUT /api/v1/scheduled_statuses/{id}": "planned",
-      "DELETE /api/v1/scheduled_statuses/{id}": "planned"
     },
     "statuses": {
       "PUT /api/v1/statuses/{id}/interaction_policy": "planned (new in 4.5.0)",
