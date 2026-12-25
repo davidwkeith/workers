@@ -290,6 +290,19 @@ on the server. Another account on a Mastodon server follows the owner.
 - [ ] Schedule a post for 2 minutes from now: the app does not permit it, or shows
       "The scheduled date must be in the future".
 
+## Block a server (not run yet)
+
+With `allowWrites` on, in Tusky (**Mute** and the name of the server, in the menu of
+a profile) or Elk. Use a second account on a server where you follow nobody that you
+want to keep: the follows with that server end, and do not come back.
+
+- [ ] Block the server of the second account. Its posts and notifications go, and it
+      is not a follower any more, here and on its own server.
+- [ ] Mention the owner from it: nothing comes.
+- [ ] Open its profile: the app shows that the server is blocked.
+- [ ] The app's list of blocked servers has the name. End the block there.
+- [ ] Mention the owner again: the notification comes. The account must follow again.
+
 ## Profile editing (not run yet)
 
 `conformance.dwk.io` sets `editableProfile`, so this can be tested there before
@@ -302,7 +315,12 @@ a release. In Ice Cubes: open your own profile, then **Edit profile**.
 - [ ] After 5 minutes, a Mastodon server that follows the account shows the
       change.
 - [ ] Choose a new avatar and header: the profile shows them.
-- [ ] Privacy, sensitive, private, bot and discoverable do not change. **Expected, not a bug**: this server does not have these settings.
+- [ ] In an app that can remove a picture (the source of
+      [Flare](https://github.com/flaresocialapp/Flare) has it), remove the avatar and
+      then the header. The configured picture shows again, or none. After 5 minutes
+      the other server shows the same.
+- [ ] Privacy, sensitive, private, bot and discoverable do not change. **Expected, not a bug**: an app cannot change these settings here. Private and
+      discoverable show what the configuration says.
 
 ### Pictures
 
@@ -395,6 +413,22 @@ In Ice Cubes, and then in Tusky:
 - [ ] Follow the hashtag. It stays followed after a restart of the app, and it is in
       the list of followed hashtags. The home timeline does not change.
 - [ ] Open the local and the federated timeline.
+
+## Server information (not run yet)
+
+The site needs `rules` in its `instance` config.
+
+- [ ] In Ice Cubes, open Settings, then the information about the server: the rules
+      are there.
+- [ ] In Phanpy, report a post of a test account for a rule: the form offers the rules,
+      and sends the report with no error.
+
+No app that we examined (Ice Cubes, Phanpy and Elk) shows the privacy policy, the
+extended description, the activity or the directory. Test those with a request.
+
+- [ ] In Ice Cubes, tap a link to a post on another server: it opens in the browser
+      and not in the app. **Expected, not a bug**: Ice Cubes opens such a link itself
+      only when the server is in `instance/peers`, which is always empty here.
 
 ## Likes, boosts, pins and muted threads (not run yet)
 

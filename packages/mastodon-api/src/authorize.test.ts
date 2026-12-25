@@ -6,6 +6,7 @@ import { api, obtainAccessToken, resetDb, testConfig } from "./test-harness.js";
 /** Each route that needs a scope, and the granular scope in Mastodon's docs. */
 const SCOPED: readonly (readonly [string, string])[] = [
   ["/api/v1/accounts/verify_credentials", "read:accounts"],
+  ["/api/v1/profile", "read:accounts"],
   ["/api/v1/accounts/1", "read:accounts"],
   ["/api/v1/accounts/1/statuses", "read:statuses"],
   ["/api/v1/accounts/1/followers", "read:accounts"],
@@ -46,6 +47,7 @@ const SCOPED: readonly (readonly [string, string])[] = [
   ["/api/v1/bookmarks", "read:bookmarks"],
   ["/api/v1/blocks", "read:blocks"],
   ["/api/v1/mutes", "read:mutes"],
+  ["/api/v1/domain_blocks", "read:blocks"],
   ["/api/v1/filters", "read:filters"],
   ["/api/v2/filters", "read:filters"],
   ["/api/v1/lists", "read:lists"],
@@ -197,17 +199,26 @@ describe("the scope of a read route", () => {
     "/api/v1/follow_requests",
     "/api/v1/blocks",
     "/api/v1/mutes",
+    "/api/v1/domain_blocks",
   ])("GET %s accepts Mastodon's older follow scope", async (path) => {
     expect((await send(path, await ownerToken("follow"))).status).toBe(200);
   });
 
-  it("opens only verify_credentials to the profile scope", async () => {
+  it("opens only who the owner is to the profile scope", async () => {
     const token = await ownerToken("profile");
     for (const [path] of SCOPED) {
       expect((await send(path, token)).status, path).toBe(
-        path === "/api/v1/accounts/verify_credentials" ? 200 : 403,
+        ["/api/v1/accounts/verify_credentials", "/api/v1/profile"].includes(
+          path,
+        )
+          ? 200
+          : 403,
       );
     }
+    // Not in `SCOPED`, because `read` does not cover `profile`.
+    expect((await send("/oauth/userinfo", token)).status).toBe(200);
+    const others = await ownerToken("read write follow push");
+    expect((await send("/oauth/userinfo", others)).status).toBe(403);
   });
 
   it.each([

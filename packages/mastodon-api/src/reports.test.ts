@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 
 import type { BackendReportInput, MastodonBackend } from "./backend.js";
+import type { InstanceRule } from "./config.js";
 import { encodeRemoteAccountId } from "./entities.js";
 import { api, obtainAccessToken, resetDb, testConfig } from "./test-harness.js";
 
@@ -41,9 +42,17 @@ const post = (token: string, body?: BodyInit, query = "") =>
     ...(body === undefined ? {} : { body }),
   });
 
-async function setUp(scopes = "read write:reports") {
+async function setUp(
+  scopes = "read write:reports",
+  rules: readonly InstanceRule[] = [],
+) {
   const backend = recordingBackend();
-  const on = api({ ...testConfig, allowWrites: true, backend });
+  const on = api({
+    ...testConfig,
+    instance: { ...testConfig.instance, rules },
+    allowWrites: true,
+    backend,
+  });
   const token = await obtainAccessToken("authorization_code", scopes);
   return {
     backend,
@@ -135,6 +144,40 @@ describe("POST /api/v1/reports", () => {
     const response = await report(...(fields as [string, string][]));
     expect(response.status).toBe(422);
     expect(backend.reports).toEqual([]);
+  });
+
+  it("names the rules of the site that the account broke", async () => {
+    const { backend, report } = await setUp(undefined, [
+      { text: "Be kind" },
+      { text: "No spam" },
+    ]);
+    // The rules decide, also when the app sends another category or none.
+    for (const fields of [[["category", "violation"]], []]) {
+      const response = await report(
+        ...(fields as [string, string][]),
+        ["rule_ids[]", "2"],
+        ["rule_ids[]", "1"],
+      );
+      expect(await response.json()).toMatchObject({
+        category: "violation",
+        rule_ids: ["2", "1"],
+      });
+    }
+    const violation = { ...KEPT, category: "violation" };
+    expect(backend.reports).toEqual([violation, violation]);
+
+    for (const fields of [
+      [["category", "violation"]],
+      [["rule_ids[]", "3"]],
+      [
+        ["rule_ids[]", "1"],
+        ["rule_ids[]", "3"],
+      ],
+    ]) {
+      const response = await report(...(fields as [string, string][]));
+      expect(response.status).toBe(422);
+    }
+    expect(backend.reports).toHaveLength(2);
   });
 
   it("counts the characters of a comment, not its UTF-16 units", async () => {

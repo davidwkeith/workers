@@ -8,9 +8,15 @@ import type { BackendConversations } from "./backend-conversations.js";
 import type { BackendLists } from "./backend-lists.js";
 import type { BackendStreams } from "./streaming.js";
 import type { BackendScheduled } from "./backend-scheduled.js";
+import type { BackendServerBlocks } from "./backend-server-blocks.js";
 
-/** Why the owner reports an account. This server has no rules to break. */
-export const REPORT_CATEGORIES = ["other", "spam", "legal"] as const;
+/** Why the owner reports an account; `violation` is of a rule of this site. */
+export const REPORT_CATEGORIES = [
+  "other",
+  "spam",
+  "legal",
+  "violation",
+] as const;
 
 export interface BackendReportInput {
   /** The actor IRI of the reported account. */
@@ -59,8 +65,9 @@ export interface BackendOwnerProfile {
 }
 
 /**
- * What the owner changed in `PATCH /api/v1/accounts/update_credentials`, as
- * typed. An absent member stays as it is; `fields` replaces all of them.
+ * What the owner changed with `PATCH /api/v1/accounts/update_credentials` or the
+ * calls under `/api/v1/profile`, as typed. An absent member stays as it is;
+ * `fields` replaces all of them.
  */
 export interface BackendProfileUpdate {
   /** Empty for none, which shows the username. */
@@ -68,8 +75,22 @@ export interface BackendProfileUpdate {
   /** Markdown. */
   readonly note?: string;
   readonly fields?: readonly BackendProfileField[];
-  readonly avatar?: BackendPicture;
-  readonly header?: BackendPicture;
+  /** `null` takes the uploaded one away, so that the configured one shows. */
+  readonly avatar?: BackendPicture | null;
+  /** As {@link avatar}. */
+  readonly header?: BackendPicture | null;
+}
+
+/** What the account publishes about itself. An app cannot change it here. */
+export interface BackendAccountSettings {
+  /** Whether the owner approves each follower. Default: no. */
+  readonly locked?: boolean;
+  /** Whether the account wants to be found. Default: yes. */
+  readonly discoverable?: boolean;
+  /** Which tabs the profile has. Default: all, with replies. */
+  readonly showFeatured?: boolean;
+  readonly showMedia?: boolean;
+  readonly showMediaReplies?: boolean;
 }
 
 /** Actor profile + live counts. */
@@ -80,6 +101,7 @@ export interface BackendAccount {
    * the backend has none of its own.
    */
   readonly profile?: BackendOwnerProfile;
+  readonly settings?: BackendAccountSettings;
 }
 
 export interface BackendPageQuery {
@@ -342,6 +364,8 @@ export interface BackendRelationship {
   /** The actor's follow waits for the owner's `Accept`. */
   readonly requestedBy: boolean;
   readonly blocking: boolean;
+  /** The owner blocks the whole server of the actor. */
+  readonly blockingServer?: boolean;
   /** The owner does not see the actor's posts. The actor does not know. */
   readonly muting?: boolean;
   /** Nor the actor's notifications. */
@@ -555,6 +579,14 @@ export interface MastodonBackend {
   /** Actor profile + live counts (followers/following/statuses). */
   account(): Promise<BackendAccount>;
   /**
+   * How many public and unlisted posts the owner published in each week (7 days)
+   * from `since`, in milliseconds. The first number is the week that starts at
+   * `since`; weeks after the last number have none. The answer is public, so it
+   * MUST NOT count a post that is not. Optional: without it
+   * `GET /api/v1/instance/activity` answers `404`.
+   */
+  weeklyPosts?(since: number): Promise<readonly number[]>;
+  /**
    * Store the owner's changes to the profile that {@link account} returns, and
    * publish it. Optional, and its presence is the opt-in: a backend provides it
    * only where the deployment lets the owner edit the profile, and without it
@@ -716,6 +748,11 @@ export interface MastodonBackend {
    * and the writes answer `404`.
    */
   readonly conversations?: BackendConversations;
+  /**
+   * The servers that the owner blocked. Optional: without it
+   * `GET /api/v1/domain_blocks` answers `[]`, and the writes answer `404`.
+   */
+  readonly serverBlocks?: BackendServerBlocks;
   /** Newest-first page of notification entries. */
   notifications(
     query: BackendNotificationQuery,

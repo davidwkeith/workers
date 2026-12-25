@@ -316,6 +316,35 @@ describe("buildMastodonBackend", () => {
     });
   });
 
+  it("account() gives the settings of the actor document", async () => {
+    const config = freshConfig();
+    const settings = async (
+      actor: Partial<ResolvedConfig["actor"]> = {},
+    ): Promise<unknown> =>
+      (
+        await buildMastodonBackend({
+          config: { ...config, actor: { ...config.actor, ...actor } },
+          actor: testEnv.ACTOR,
+        }).account()
+      ).settings;
+    expect(await settings()).toEqual({ locked: false, discoverable: true });
+    expect(
+      await settings({
+        manuallyApprovesFollowers: true,
+        discoverable: false,
+        showFeatured: true,
+        showMedia: false,
+        showRepliesInMedia: false,
+      }),
+    ).toEqual({
+      locked: true,
+      discoverable: false,
+      showFeatured: true,
+      showMedia: false,
+      showMediaReplies: false,
+    });
+  });
+
   it("timeline() lists Create/Note rows newest-first as snowflake-id BackendEntry rows", async () => {
     const config = freshConfig();
     const first = createNote(config);
@@ -847,6 +876,7 @@ describe("buildMastodonBackend", () => {
         followedBy: false,
         requestedBy: false,
         blocking: false,
+        blockingServer: false,
         muting: false,
         mutingNotifications: false,
         note: "",

@@ -39,7 +39,8 @@ removed from `conformance/mastodon-client-api/calls.json`; else CI fails. Run
   boost and bookmark (`POST /api/v1/statuses/:id/favourite`/`reblog`/`bookmark`
   and their undos), pin a post and mute a thread
   (`POST /api/v1/statuses/:id/pin`/`mute` and their undos), block and mute
-  (`POST /api/v1/accounts/:id/block`/`mute` and their undos), change the
+  (`POST /api/v1/accounts/:id/block`/`mute` and their undos), block a server
+  (`POST`/`DELETE /api/v1/domain_blocks`), change the
   notification policy and answer its requests
   (`PATCH /api/v2/notifications/policy`,
   `POST /api/v1/notifications/requests/:id/accept`/`dismiss`),
@@ -56,7 +57,9 @@ removed from `conformance/mastodon-client-api/calls.json`; else CI fails. Run
 /api/v1/accounts/update_credentials` exists only when the backend has
   `updateProfile`, not with `allowWrites`. `source` must hold the owner's real
   text (Markdown bio, plain fields): a client sends all of it back on a save, so
-  an empty `source.fields` deletes the `rel="me"` links.
+  an empty `source.fields` deletes the `rel="me"` links. The calls under
+  `/api/v1/profile` go through the same `changeProfile` (`accounts-update.ts`):
+  never give one of them a store of its own.
 - **Pictures are optional and cleaned.** The media routes exist only with
   `allowWrites` and the `MEDIA` bucket (shared with `@dwk/micropub`). `images.ts`
   keeps a list of permitted file parts: add a part there only when a viewer needs
@@ -110,4 +113,8 @@ removed from `conformance/mastodon-client-api/calls.json`; else CI fails. Run
   tables) — never KV. Codes are single-use via conditional UPDATE.
 - **No login UI.** Owner authentication/consent is the config-injected
   `approveAuthorization` hook (the IndieAuth pattern).
+- **Server information is public.** `instance.ts`, `stubs.ts` and the directory
+  answer everyone. Never fill `instance/peers` or `instance/domain_blocks`, and
+  never count a post in `instance/activity` that is not public: they would show whom
+  the owner knows or avoids.
 - **Mastodon error shape** (`{"error": "..."}`) everywhere under `/api/`.

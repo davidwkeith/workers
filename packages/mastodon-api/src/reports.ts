@@ -11,7 +11,11 @@
 
 import { REPORT_CATEGORIES } from "./backend.js";
 import { OWNER_ACCOUNT_ID } from "./config.js";
-import { decodeRemoteAccountId, remoteAccountEntity } from "./entities.js";
+import {
+  decodeRemoteAccountId,
+  remoteAccountEntity,
+  ruleEntities,
+} from "./entities.js";
 import { mastodonError, recordNotFound, unprocessable } from "./errors.js";
 import type { RouteContext } from "./handler.js";
 import { asBoolean, asList, asText, readParams } from "./params.js";
@@ -49,9 +53,15 @@ export async function handleCreateReport(ctx: RouteContext): Promise<Response> {
       `Validation failed: Comment is too long (maximum is ${MAX_COMMENT_LENGTH} characters)`,
     );
   }
-  const named = asText(params["category"]) || "other";
-  // The instance documents give no rules, so no report can name one.
-  if (named === "violation" || ids(params["rule_ids"]).length > 0) {
+  // As in Mastodon, a rule makes the report one of a violation.
+  const ruleIds = ids(params["rule_ids"]);
+  const named =
+    ruleIds.length > 0 ? "violation" : asText(params["category"]) || "other";
+  const rules = ruleEntities(ctx.config).map((rule) => rule["id"]);
+  if (
+    named === "violation" &&
+    (ruleIds.length === 0 || !ruleIds.every((id) => rules.includes(id)))
+  ) {
     return unprocessable(
       "Validation failed: Rule ids does not reference valid rules",
     );
@@ -81,7 +91,7 @@ export async function handleCreateReport(ctx: RouteContext): Promise<Response> {
     forwarded: forward,
     created_at: new Date(report.createdAt).toISOString(),
     status_ids: statusIds,
-    rule_ids: null,
+    rule_ids: ruleIds.length > 0 ? ruleIds : null,
     target_account: remoteAccountEntity(
       actor,
       await backend.actorProfile?.(actor),

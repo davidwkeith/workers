@@ -339,6 +339,9 @@ the binding acceptance test is real clients (see Conformance).
 | Endpoint | Backing |
 | --- | --- |
 | `GET /api/v1/instance`, `GET /api/v2/instance` | config + extended `__stats` counts |
+| `GET /api/v1/instance/rules`, `/privacy_policy`, `/extended_description` | config |
+| `GET /api/v1/instance/activity` | `__client/weekly_posts` |
+| `GET /api/v1/directory`, `GET /oauth/userinfo` | the owner's account |
 | `POST /api/v1/apps`, `GET /api/v1/apps/verify_credentials` | D1 app store |
 | `GET /oauth/authorize`, `POST /oauth/token`, `POST /oauth/revoke` | D1 codes/tokens + approval hook |
 | `GET /api/v1/accounts/verify_credentials` | `ActorProfile` config + `__stats` counts |
@@ -350,9 +353,11 @@ the binding acceptance test is real clients (see Conformance).
 | `GET /api/v1/timelines/public`, `GET /api/v1/timelines/tag/:hashtag`, `GET /api/v1/timelines/link` | `__client/timeline?public=1` via the `publicTimeline` seam: the public posts that the DO holds, and not all of the network |
 | `/api/v1/lists`, `/api/v1/lists/:id`, `/api/v1/lists/:id/accounts`, `GET /api/v1/accounts/:id/lists`, `GET /api/v1/timelines/list/:id` | `__client/lists`, `__client/list_members`, and `__client/timeline?list=<id>`. `GET /api/v1/lists` was a stub. |
 | `/api/v1/conversations`, `/api/v1/conversations/:id`, `GET /api/v1/timelines/direct` | `__client/conversations`, `__client/direct`. `GET /api/v1/conversations` was a stub. |
+| `/api/v1/domain_blocks` | `__client/server_blocks` |
 | `GET /api/v1/tags/:name` (also `/follow`, `/unfollow`), `GET /api/v1/followed_tags` | `__client/hashtag`, `__client/followed_tags` |
 | `GET /api/v1/polls/:id`, `POST /api/v1/polls/:id/votes` | `entry(id)`, and `__client/vote` |
 | `POST /api/v1/reports` | `__client/report` |
+| `/api/v1/profile`, `DELETE /api/v1/profile/avatar`, `DELETE /api/v1/profile/header` | `__stats` and `__client/profile`, as for `verify_credentials` and `update_credentials` |
 | `GET`/`POST /api/v1/markers` | D1 `mastodon_markers` (two rows: `home` + `notifications` read positions) |
 | `GET /api/v1/notifications` | `__client/notifications` |
 | `GET`/`PATCH /api/v2/notifications/policy` | `__client/notification_policy` |
@@ -463,6 +468,7 @@ deduplicate) and `AUTH_DB` (shared D1). Route claims:
 - `/api/v1/` and `/api/v2/` — `prefix` claims (the Mastodon API root is a
   delegated subtree, the same justification as `/users/` and `/xrpc/`), with
   `specificationURL: https://docs.joinmastodon.org/api/`.
+- `/oauth/userinfo` (`GET`, `POST`) — `exact`.
 - `/oauth/authorize` (`GET`), `/oauth/token` (`POST`), `/oauth/revoke`
   (`POST`) — `exact`, `authorityBinding: true`. **No overlap** with
   `indieauth`'s claims (`/authorize`, `/token`, `/revocation` — different
@@ -474,12 +480,13 @@ deduplicate) and `AUTH_DB` (shared D1). Route claims:
 The handler mounted by composers is `@dwk/activitypub`'s
 `createActivitypubMastodonApi` (as the catalog's webdav entries reference
 `createSolidPodWebdav`, the composed adapter, not the bare core). The
-conformance target adds one mount matching `/api/` and the three `/oauth/*`
+conformance target adds one mount matching `/api/` and the four `/oauth/*`
 paths — which also finally gives `conformance.dwk.io` the inbox read path
 `pixelfed-qa.md` step 4 lacked.
 
 Config (factory-injected per the composition contract): instance metadata
-(`title`, `description`, contact email, languages, thumbnail), the approval
+(`title`, `description`, contact email, languages, thumbnail, rules, privacy
+policy, extended description), the approval
 hook, token lifetime overrides, page-size ceiling, and the shared
 `ResolvedConfig`/`ACTOR` wiring supplied by the adapter.
 

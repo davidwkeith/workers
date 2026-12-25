@@ -114,6 +114,8 @@ large media; bodies **MUST** stream and **MUST NOT** be buffered in the DO.
   of the `Block` that was sent (`blocked.block_id`), and a newer one replaces
   what still waits. When the account moved, the follow of its new address ends
   too, with an `Undo(Follow)`, because the `Block` goes only to the old one.
+- **It blocks a whole server** over the internal `__client/server_blocks` route:
+  see [Blocked servers](#blocked-servers).
 - **It removes a follower** with the `Reject` of the owner follower control, one
   time for two presses, and only for an accepted follower.
 - **It mutes** over the internal `__client/mute` route. A mute is a `muted` row
@@ -240,8 +242,8 @@ week for Mastodon).
 
 With `editableProfile` (default `false`), `createActivitypubMastodonApi` lets the
 owner change the display name, the bio, the profile fields, the avatar and the
-header from a client app (`PATCH /api/v1/accounts/update_credentials`,
-`spec/packages/mastodon-api.md`).
+header from a client app (`PATCH /api/v1/accounts/update_credentials` and the
+calls under `/api/v1/profile`, `spec/packages/mastodon-api.md`).
 
 - The DO stores the edit (`kv` `profileEdit`: `name`, `note` as Markdown,
   `fields`, and `icon` and `image` as `{url, mediaType}`) behind an
@@ -250,8 +252,9 @@ header from a client app (`PATCH /api/v1/accounts/update_credentials`,
 - **The edit wins over the config, part by part.** Only a part that differs
   from the config is stored; the others follow later changes of the config. A
   part saved with the config's own text is removed from the edit. A picture
-  stays until another one replaces it. With the option off, the config is
-  served, and the edit is kept but not used.
+  stays until another one replaces it, or until the owner takes it away: then
+  the config's own picture shows again, or none. With the option off, the config
+  is served, and the edit is kept but not used.
 - The actor document, the client API and the `Update` MUST show the same
   profile. The front door reads the edit from the DO for each request of the
   actor document, and answers `503` when it cannot: the configured profile in
@@ -262,6 +265,9 @@ header from a client app (`PATCH /api/v1/accounts/update_credentials`,
   was on in the last report it accepted, so an isolate of a previous deploy, with
   the option on or off, MUST NOT undo the edit or bring it back. A save that such
   an isolate makes is refused, and the client API answers `503`.
+- With or without the option, the client API gets `manuallyApprovesFollowers`,
+  `discoverable` and the profile-preference flags of the actor document
+  (`BackendAccount.settings`), so that an app shows what other servers see.
 - While no edit is stored, the recorded profile MUST be the same as without the
   option, so that turning it on sends nothing.
 
@@ -764,10 +770,10 @@ when the home server's WebFinger answer has no template.
   - The owner's own post, which another site shows too, gets the same page. It is
     read from the Durable Object, because a Worker cannot fetch its own hostname.
     A reply to a followers-only post can go to the followers.
-  - There is no form for a post by an account that the owner blocks, and a
-    submit checks the block again. A poll cannot be voted in.
+  - There is no form for a post by an account that the owner blocks, alone or with
+    its server, and a submit checks the block again. A poll cannot be voted in.
 - **State.** The page shows no form for an account that is followed, requested
-  or blocked, or whose old address is blocked. The Durable Object makes the same
+  or blocked, or whose server or old address is blocked. The Durable Object makes the same
   check together with the insert, so two submits at the same time send one
   `Follow`.
 - **Waiting for the answer.** While a follow is requested, a script on the page
@@ -905,6 +911,10 @@ separate package (`@dwk/mastodon-api`); this package's additive part is a
 `__client/*` DO read routes and extended `__stats` counts, mirroring how
 `createSolidPodWebdav` composes `@dwk/webdav`. Federation behavior is
 unchanged.
+
+`__client/weekly_posts` counts the posts that `__stats` counts (each `Create` that
+anyone may read and that is not deleted), for each week from a given time until now.
+Its answer is public, so a followers-only or direct post MUST NOT change it.
 
 For the profiles that API shows, the actor's alarm also reads the `totalItems`
 of a remote actor's `followers`, `following` and `outbox` collections (same
@@ -1133,6 +1143,39 @@ the owner follows. All of it is SQL in the DO, with no fetch.
   reads or changes one, with its use in the last 7 days, and
   `__client/followed_tags` lists them. Nothing is sent to anyone, and the home
   timeline does not change.
+
+## Blocked servers
+
+The owner can block a server from a Mastodon app (`server-blocks.ts`). The rows are
+in `blocked_server`, one for each name.
+
+- **The name is the whole host of the actor IRI**, without a port. A block of
+  `b.example` is not one of `a.b.example`, as in Mastodon. The Mastodon client API
+  shows the same host in the handle of an account, so an app names the right server.
+- **The inbox refuses every activity** from an actor on a blocked server with `403`,
+  as for a blocked actor. Mastodon itself takes the activity and hides it.
+- **The follows end in both directions, once.** As in Mastodon, each follower and
+  each account that asked to follow gets a `Reject`, and each account that the owner
+  follows an `Undo(Follow)`. No `Block` is sent, and none of these is in the outbox,
+  so nothing tells anyone that the server is blocked. They do not come back when
+  the block ends.
+- **One test in two forms:** `#isBlocked` for one actor, and `onBlockedServer` in
+  SQL, which `notHidden` includes. Each read that leaves out blocked accounts MUST
+  use one of these, and not the `blocked` table alone. So the home timeline, lists,
+  conversations, public timelines, notifications, push messages and threads leave the
+  server out.
+- What another server passes on stays hidden too: a boost on someone's profile, the
+  quoted post in a quote, and a post that a group relayed, also on the profile of the
+  group. A search by words does not find the posts. All of this is the same for a
+  block of one account. The address of a post still does, and the profile of an
+  account still shows its posts.
+- **No new follow:** the DO refuses the owner's `Follow`, and a `Move` to a blocked
+  account or server is not followed (`target_blocked`).
+- The rows in `inbox` stay, and show again when the block ends.
+- SQL cannot write a name in its `xn--` form. When an address was stored with other
+  letters than ASCII in its host, the lists do not hide that row. Servers send the
+  `xn--` form, and new activities from the server are refused in each form.
+- The actor's own server is refused with `422`.
 
 ## Lists of accounts
 

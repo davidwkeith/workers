@@ -466,6 +466,12 @@ describe("conversations", () => {
     expect(await show()).toHaveLength(3);
     await backend.setBlocking!(ALICE, true);
     expect(await show()).toEqual(["*bob (alice)"]);
+    await backend.setBlocking!(ALICE, false);
+    await backend.serverBlocks!.block(new URL(ALICE).hostname);
+    expect(await show()).toEqual(["*bob (alice)"]);
+    expect(await direct()).toEqual(["carol", "bob"]);
+    await backend.serverBlocks!.unblock(new URL(ALICE).hostname);
+    expect(await show()).toHaveLength(3);
   });
 
   it("does not become unread for a muted account or in a muted thread", async () => {

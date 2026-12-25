@@ -25,7 +25,9 @@ export {
   type MastodonApiEnv,
   type MastodonHandlerEnv,
   type MastodonMediaEnv,
+  type InstanceDocument,
   type InstanceMetadata,
+  type InstanceRule,
   type OwnerAccount,
   type MastodonAuthorizationRequest,
   type MastodonApproval,
@@ -35,6 +37,7 @@ export type {
   MastodonBackend,
   BackendAccount,
   BackendAccountCounts,
+  BackendAccountSettings,
   BackendOwnerProfile,
   BackendProfileField,
   BackendProfileUpdate,
@@ -89,6 +92,7 @@ export {
   type BackendScheduled,
   type BackendScheduledStatus,
 } from "./backend-scheduled.js";
+export type { BackendServerBlocks } from "./backend-server-blocks.js";
 export { htmlToMarkdown, markdownToHtml } from "./markdown.js";
 export { assertWebPushConfig, type WebPushConfig } from "./web-push.js";
 export {

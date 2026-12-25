@@ -19,6 +19,7 @@ import {
   RetryLaterError,
   MAX_PINNED_STATUSES,
   type BackendAccount,
+  type BackendAccountSettings,
   type BackendActorProfile,
   type BackendContext,
   type BackendEditInput,
@@ -79,9 +80,11 @@ import { currentProfile, forwardedConfig, readProfileEdit } from "./handler.js";
 import { createConversations } from "./mastodon-conversations.js";
 import { createLists } from "./mastodon-lists.js";
 import { createScheduled } from "./mastodon-scheduled.js";
+import { createServerBlocks } from "./mastodon-server-blocks.js";
 import type { ActivityPubObject } from "./object.js";
 import { classifyActivity } from "./objects.js";
 import {
+  accountSettings,
   ownerProfile,
   profileEditChange,
   type ProfileEditRequest,
@@ -137,6 +140,8 @@ export interface StreamSettings extends Pick<
 > {
   /** Set while the owner can edit the profile: it then comes from here. */
   readonly actor?: ActorProfile;
+  /** Absent only when an earlier version stored this. */
+  readonly settings?: BackendAccountSettings;
 }
 
 /** What the owner did with a post (`#clientViewer`). */
@@ -1135,12 +1140,25 @@ export function buildMastodonBackend(options: {
           following: stats.following ?? 0,
           statuses: stats.statuses ?? 0,
         },
+        settings: accountSettings(config.actor),
         // While the owner cannot edit it here, the profile stays the one that
         // `mastodonConfig.account` gives.
         ...(config.editableProfile
           ? { profile: ownerProfile(config.actor, edit) }
           : {}),
       };
+    },
+
+    async weeklyPosts(since: number): Promise<readonly number[]> {
+      const response = await stub().fetch(
+        new Request(`${config.iris.id}/__client/weekly_posts?since=${since}`, {
+          headers: internalHeaders(),
+        }),
+      );
+      if (!response.ok) {
+        throw new Error(`__client/weekly_posts failed (${response.status})`);
+      }
+      return (await response.json()) as number[];
     },
 
     ...(config.editableProfile
@@ -1187,6 +1205,17 @@ export function buildMastodonBackend(options: {
       cursorPage("followed_tags", "", query, (item: BackendHashtag) => item),
     lists,
     conversations,
+    serverBlocks: createServerBlocks({
+      list: (query) =>
+        cursorPage("server_blocks", "", query, (host: string) => host),
+      write: (host, method) => {
+        const url = new URL(`${config.iris.id}/__client/server_blocks`);
+        url.searchParams.set("host", host);
+        return stub().fetch(
+          new Request(url.toString(), { method, headers: publishHeaders() }),
+        );
+      },
+    }),
     notifications: ({ types, actor: from, includeFiltered, ...query }) =>
       listEntries("notifications", query, {
         ...(types ? { types: types.join(",") } : {}),
@@ -1839,6 +1868,7 @@ function createStreams({
   const settings: StreamSettings = {
     account,
     baseUrl,
+    settings: accountSettings(config.actor),
     ...(config.editableProfile ? { actor: config.actor } : {}),
   };
   const call = async (

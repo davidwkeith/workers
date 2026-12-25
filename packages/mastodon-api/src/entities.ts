@@ -102,7 +102,7 @@ function fieldEntity(field: BackendProfileField): Record<string, unknown> {
  */
 export function credentialAccountEntity(
   config: Pick<MastodonApiConfig, "account" | "baseUrl">,
-  { counts, profile }: BackendAccount,
+  { counts, profile, settings }: BackendAccount,
 ): Record<string, unknown> {
   const account = config.account;
   const note = profile?.note ?? account.note ?? "";
@@ -114,9 +114,9 @@ export function credentialAccountEntity(
     acct: account.username,
     display_name:
       profile?.displayName ?? account.displayName ?? account.username,
-    locked: false,
+    locked: settings?.locked ?? false,
     bot: false,
-    discoverable: true,
+    discoverable: settings?.discoverable ?? true,
     // The actor document does not ask search engines to index the posts.
     indexable: false,
     group: false,
@@ -146,6 +146,46 @@ export function credentialAccountEntity(
       follow_requests_count: 0,
       indexable: false,
     },
+  };
+}
+
+/**
+ * The owner's `Profile` (`/api/v1/profile`): what an edit screen starts from. The
+ * bio and the fields are the owner's text and not HTML, and a picture that is not
+ * there is `null`. It has the same values as {@link credentialAccountEntity}.
+ */
+export function profileEntity(
+  config: Pick<MastodonApiConfig, "account" | "baseUrl">,
+  account: BackendAccount,
+): Record<string, unknown> {
+  const { id, display_name, locked, bot, discoverable, source } =
+    credentialAccountEntity(config, account);
+  const { note, fields } = source as Record<string, unknown>;
+  const { profile, settings } = account;
+  const avatar = profile?.avatar ?? config.account.avatar ?? null;
+  const header = profile?.header ?? config.account.header ?? null;
+  return {
+    id,
+    display_name,
+    note,
+    fields,
+    avatar,
+    avatar_static: avatar,
+    avatar_description: "",
+    header,
+    header_static: header,
+    header_description: "",
+    locked,
+    bot,
+    // The lists of followers and followed accounts are public.
+    hide_collections: false,
+    discoverable,
+    indexable: false,
+    show_media: settings?.showMedia ?? true,
+    show_media_replies: settings?.showMediaReplies ?? true,
+    show_featured: settings?.showFeatured ?? true,
+    attribution_domains: [],
+    featured_tags: [],
   };
 }
 
@@ -195,6 +235,18 @@ function instanceConfiguration(uploads: boolean): Record<string, unknown> {
   };
 }
 
+/** The rules of the site as `Rule` entities; without rules, none. */
+export function ruleEntities({
+  instance,
+}: MastodonApiConfig): Record<string, unknown>[] {
+  return (instance.rules ?? []).map(({ text, hint }, index) => ({
+    id: String(index + 1),
+    text,
+    hint: hint ?? "",
+    translations: {},
+  }));
+}
+
 /**
  * The v1 `Instance` document. An app with no `urls.streaming_api` asks again at
  * intervals.
@@ -223,7 +275,7 @@ export function instanceV1Entity(
     invites_enabled: false,
     configuration: instanceConfiguration(uploads),
     contact_account: null,
-    rules: [],
+    rules: ruleEntities(config),
   };
 }
 
@@ -258,7 +310,7 @@ export function instanceV2Entity(
     },
     registrations: { enabled: false, approval_required: true, message: null },
     contact: { email: config.instance.contactEmail ?? "", account: null },
-    rules: [],
+    rules: ruleEntities(config),
   };
 }
 
@@ -403,8 +455,8 @@ export function remoteAccountEntity(
  * A Mastodon `Relationship` entity, returned by `accounts/relationships` and
  * by the `follow_requests` authorize/reject write routes (#473). A field that
  * `opts` leaves out is `false`, or an empty `note`. This deployment tracks no
- * endorsement or domain-block state per remote actor, and a stale `true` would
- * mislead a client more than an honest `false`.
+ * endorsement per remote actor, and a stale `true` would mislead a client more
+ * than an honest `false`.
  */
 export function relationshipEntity(
   actorIri: string,
@@ -422,7 +474,7 @@ export function relationshipEntity(
     muting_notifications: opts.mutingNotifications ?? false,
     requested: opts.requested ?? false,
     requested_by: opts.requestedBy ?? false,
-    domain_blocking: false,
+    domain_blocking: opts.blockingServer ?? false,
     endorsed: false,
     note: opts.note ?? "",
   };

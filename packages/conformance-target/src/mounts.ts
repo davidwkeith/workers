@@ -167,7 +167,8 @@ export function buildMounts(env: ConformanceEnv): readonly Mount[] {
         u.pathname.startsWith("/api/v2/") ||
         u.pathname === "/oauth/authorize" ||
         u.pathname === "/oauth/token" ||
-        u.pathname === "/oauth/revoke",
+        u.pathname === "/oauth/revoke" ||
+        u.pathname === "/oauth/userinfo",
       handler: createActivitypubMastodonApi({
         config: resolveConfig(c.activitypub),
         actor: env.ACTOR,

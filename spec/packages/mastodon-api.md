@@ -48,6 +48,10 @@ calls stay out and when the reported version goes up.
 | `POST /oauth/token` | client secret (post or Basic) | D1 `mastodon_tokens` |
 | `POST /oauth/revoke` | client secret | `@dwk/oauth` RFC 7009 handler |
 | `GET /api/v1/instance`, `GET /api/v2/instance` | none | config |
+| `GET /api/v1/instance/rules`, `/privacy_policy`, `/extended_description` | none | config (see [Server information](#server-information)) |
+| `GET /api/v1/instance/activity` | none | `MastodonBackend.weeklyPosts()`; `404` without it |
+| `GET /api/v1/directory` | none | the owner |
+| `GET`, `POST /oauth/userinfo` | account token | the owner |
 | `GET /api/v1/accounts/verify_credentials` | account token | config + backend counts (zeros without a backend) |
 | `GET`/`POST /api/v1/markers` | account token | D1 `mastodon_markers` |
 | stub roster (below) | per-route | static bodies |
@@ -57,7 +61,9 @@ calls stay out and when the reported version goes up.
 `/api/v1/announcements`, `/api/v1/follow_requests`,
 `/api/v1/preferences` (defaults
 object), `/api/v1/trends/{tags,statuses,links}` (public, as in Mastodon), and
-`/api/v1/suggestions` and `/api/v2/suggestions`. The last five are what the
+`/api/v1/suggestions` and `/api/v2/suggestions`, and (public)
+`/api/v1/instance/{peers,domain_blocks,translation_languages}` (see
+[Server information](#server-information)). The trends and suggestions are what the
 Trending and Explore views ask for: Ice Cubes shows an error in place of the
 Trending timeline on a `404`, and loads nothing in Explore when one of its four
 requests fails. Trends rank what many accounts on one server share, so for a
@@ -138,7 +144,8 @@ routes are in the next section.
 
 | Route (`GET` when no method is given) | Scope |
 | --- | --- |
-| `accounts/verify_credentials` | `read:accounts` or `profile` |
+| `accounts/verify_credentials`, `profile` | `read:accounts` or `profile` |
+| `/oauth/userinfo` | `profile` (`read` does not cover it, as in Mastodon) |
 | `accounts/:id`, `accounts/:id/followers`, `accounts/:id/following`, `accounts/search`, `accounts/lookup`, `preferences`, `suggestions` (v1 and v2) | `read:accounts` |
 | `timelines/home`, `timelines/public`, `timelines/tag/:hashtag`, `timelines/direct`, `timelines/link`, `statuses` (several by id), `statuses/:id`, `statuses/:id/context`, `statuses/:id/source`, `statuses/:id/history`, `statuses/:id/favourited_by`, `statuses/:id/reblogged_by`, `polls/:id`, `accounts/:id/statuses`, `scheduled_statuses`, `scheduled_statuses/:id`, `conversations`, `markers` | `read:statuses` |
 | `POST markers` | `write:statuses` |
@@ -147,7 +154,7 @@ routes are in the next section.
 | `search` (v2) | `read:search` |
 | `notifications/policy` (v2), `notifications/requests`, `notifications/requests/:id`, `notifications/requests/merged` | `read:notifications` |
 | `accounts/relationships`, `accounts/familiar_followers`, `follow_requests`, `followed_tags` | `read:follows` or `follow` |
-| `blocks` | `read:blocks` or `follow` |
+| `blocks`, `domain_blocks` | `read:blocks` or `follow` |
 | `mutes` | `read:mutes` or `follow` |
 | `favourites` | `read:favourites` |
 | `bookmarks` | `read:bookmarks` |
@@ -157,7 +164,7 @@ routes are in the next section.
 | `streaming` | any valid token of the owner; [each stream](#live-updates) has its scope |
 | `apps/verify_credentials`, `accounts/:id/featured_tags`, `announcements` | any valid token |
 | `accounts` (several by id) | no token, or a token with `read:accounts` |
-| `instance` (v1 and v2), `custom_emojis`, `trends/*`, `tags/:name`, `streaming/health` | no token |
+| `instance` (v1 and v2) and all calls below it, `directory`, `custom_emojis`, `trends/*`, `tags/:name`, `streaming/health` | no token |
 
 - Without the scope the answer is `403` with Mastodon's text:
   `{"error": "This action is outside the authorized scopes"}`.
@@ -169,6 +176,44 @@ routes are in the next section.
 - `follow` is Mastodon's older scope for relationships. It covers the `follows`,
   `blocks` and `mutes` scopes, read and write.
 - A new read route MUST get its row here and in `authorize.test.ts`.
+
+## Server information
+
+What an app can ask about the site itself
+([instance](https://docs.joinmastodon.org/methods/instance/),
+[directory](https://docs.joinmastodon.org/methods/directory/),
+[userinfo](https://docs.joinmastodon.org/methods/oauth/#userinfo)). All but
+`/oauth/userinfo` are public, so an answer MUST NOT show whom the owner knows.
+
+- **`instance/rules`** gives `instance.rules` of the config as `Rule` entities, in
+  that order, and both instance documents have the same list. The `id` is the place
+  in the list, from `"1"`. Without rules it is `[]`. `translations` is always `{}`.
+  Phanpy and Elk offer the rules when the owner reports a post.
+- **`instance/privacy_policy`** and **`instance/extended_description`** give the
+  `content` (HTML, as the config has it) and the `updatedAt` of the config. A wrong
+  date MUST fail at startup. Without a privacy policy the answer is `404`: Mastodon
+  gives a standard text there, which says how Mastodon works and is not true here.
+  Without an extended description, `content` is empty and `updated_at` is `null`, as
+  in Mastodon.
+- **`instance/activity`** has 12 weeks, this one first. A week starts on Monday at
+  00:00 UTC. `statuses` is the number of public and unlisted posts that were not
+  deleted. Boosts do not count here; in Mastodon they do. The site does not record
+  when the owner uses it, so `logins` is `"1"` from the week of `account.createdAt`,
+  and `registrations` is `"1"` in that week.
+- **`instance/peers`** and **`instance/domain_blocks`** are always `[]`. The
+  servers that this one knows are those of the accounts that the owner follows and
+  is followed by, and the servers that the owner blocks are private. Ice Cubes reads
+  `peers` to decide if a link to a post on another server opens in the app. With the
+  empty list such a link opens in the browser, as it did without the call.
+- **`instance/translation_languages`** is `{}`: nothing is translated here.
+- **`directory`** has the owner, and nobody with an `offset`. Mastodon also lists
+  accounts of other servers, with and without `local`. `limit`, `order` and `local`
+  change nothing for one account.
+- **`/oauth/userinfo`** gives the OpenID Connect claims `iss` (the root address),
+  `sub` (the actor), `name`, `preferred_username`, `profile` and `picture`, which is
+  absent without an avatar. It MUST have the owner's token with `profile`. This is
+  not a full OpenID Connect provider: there is no `id_token`. A composer MUST send
+  this path to the handler, because it is not below `/api/`.
 
 ## Write surface (opt-in; `config.allowWrites`)
 
@@ -288,6 +333,9 @@ That extension is therefore **opt-in and owner-scoped**, not on by default:
     when it is absent.
   - The home timeline, notifications and threads leave out both. The profile of
     the account still shows its posts.
+- **`POST`** and **`DELETE /api/v1/domain_blocks`**, with the scope `write:blocks`
+  or `follow` (`MastodonBackend.serverBlocks?`): see
+  [Blocked servers](#blocked-servers).
 - **`POST /api/v1/notifications/:id/dismiss`** and
   **`POST /api/v1/notifications/clear`**, with the scope `write:notifications`
   (`MastodonBackend.dismissNotification?` and `.clearNotifications?`). Both
@@ -332,7 +380,8 @@ That extension is therefore **opt-in and owner-scoped**, not on by default:
   - Both answer the new `Relationship`. A follow that waits for an `Accept`
     reads `requested`, but, as in Mastodon, `following` in this one answer when
     the account is known to approve everyone.
-  - Following a blocked account or the owner is `403`; an id that does not name
+  - Following a blocked account, an account on a blocked server or the owner is
+    `403`; an id that does not name
     an account that can be followed is `404`.
   - `reblogs`, `notify` and `languages` are ignored: `showing_reblogs` is always
     `true` and `notifying` always `false`.
@@ -374,6 +423,21 @@ That extension is therefore **opt-in and owner-scoped**, not on by default:
     and would take a `200` as done.
   - Limits: name 100, note 2000, field label and value 255 characters each, 10
     fields. A field needs both parts, and a URL with credentials is refused.
+- **`PATCH /api/v1/profile`, `DELETE /api/v1/profile/avatar` and `DELETE
+  /api/v1/profile/header`**
+  ([Mastodon's documentation](https://docs.joinmastodon.org/methods/profile/))
+  change the same stored profile, with the same opt-in, token and scope as
+  `update_credentials`. A change through one call MUST show in the others.
+  - `PATCH` reads the same parameters with the same rules, and answers with a
+    [`Profile`](#entity-fields-emitted-phase-1). It ignores `avatar_description`,
+    `header_description`, `attribution_domains`, `show_media` and the other
+    settings that an app cannot change here.
+  - `DELETE` takes the owner's picture away (`null` in `BackendProfileUpdate`),
+    and **the configured picture shows again**, or none. An app cannot take the
+    configured one away, because it belongs to the configuration. Without an
+    uploaded picture nothing changes, and the answer is also `200`, as in
+    Mastodon. It answers with a `CredentialAccount`. The file stays for one more
+    day, as a replaced one does.
 
 ## Filters
 
@@ -671,24 +735,34 @@ because other servers show it.
   `scopes`; plus `client_id`/`client_secret` only in the registration
   response, and `vapid_key` only with `webPush`.
 - **`CredentialAccount`**: `id` (constant `"1"` — single owner), `username`,
-  `acct` (local), `display_name`, `locked:false`, `bot:false`,
-  `discoverable:true`, `indexable:false`, `hide_collections:false`, `group:false`,
-  `created_at`, `note`, `url`, `uri` (the
-  actor IRI),
+  `acct` (local), `display_name`, `locked`, `bot:false`, `discoverable`,
+  `indexable:false`, `hide_collections:false`, `group:false`, `created_at`,
+  `note`, `url`, `uri` (the actor IRI),
   `avatar`/`avatar_static`/`header`/`header_static` (transparent-pixel data
   URI fallback), `followers_count`/`following_count`/`statuses_count`
   (backend counts or zeros), `last_status_at:null`, `emojis:[]`,
   `fields` (`[]` without a backend profile), `source{privacy,sensitive,language,
   note,fields,follow_requests_count,indexable:false}`. A backend `profile` wins over the
   configured `account` for the name, bio and fields, wherever the owner's
-  account is shown.
+  account is shown. `locked` and `discoverable` come from
+  `BackendAccount.settings`, which MUST say what the account publishes; without
+  it they are `false` and `true`.
+- **`Profile`** (`/api/v1/profile`): what an edit screen starts from, with the same
+  values as `CredentialAccount`. `note` and `fields` are the text of `source`, and
+  not HTML. `avatar`, `avatar_static`, `header` and `header_static` are `null` when
+  there is no picture, also no configured one. `locked`, `discoverable`,
+  `show_media`, `show_media_replies` and `show_featured` come from
+  `BackendAccount.settings`; the last three are `true` without it. Fixed:
+  `bot:false`, `hide_collections:false` (the lists of followers and followed
+  accounts are public), `indexable:false`, `attribution_domains:[]`,
+  `featured_tags:[]`, and an empty `avatar_description` and `header_description`.
 - **`Instance` v1**: `uri`, `title`, `short_description`, `description`,
   `email`, `version` (`"4.3.0 (compatible; dwk-workers/<v>)"`,
   see [Reported version](#reported-version)), `urls`
   (`{streaming_api}` with [live updates](#live-updates), else `{}`), `stats`, `thumbnail`, `languages`,
   `registrations:false`, `approval_required:true`, `invites_enabled:false`,
   `configuration` (as in v2, without `translation`), `contact_account:null`,
-  `rules:[]`.
+  `rules` (see [Server information](#server-information)).
 - **`Instance` v2**: `domain`, `title`, `version`,
   `api_versions{mastodon:2}` (see [Reported version](#reported-version)),
   `icon:[]` (the config has none), `source_url`,
@@ -698,7 +772,7 @@ because other servers show it.
   `vapid{public_key}` with `webPush`, `urls{streaming}` with
   [live updates](#live-updates)),
   `registrations{enabled:false,approval_required,message}`,
-  `contact{email,account}`, `rules:[]`. `media_attachments` has the limits for
+  `contact{email,account}`, `rules`. `media_attachments` has the limits for
   pictures, `0` for each video limit, and no types where nothing can be uploaded.
 - **`Marker`**: `last_read_id`, `version` (incremented per save),
   `updated_at` (ISO 8601).
@@ -753,10 +827,12 @@ entry endpoints) rather than erroring.
 | `GET /api/v1/statuses/:id/favourited_by`, `/reblogged_by` | account token | `MastodonBackend.interactedBy()`; `404` for a status that is not held (see [Likes, boosts, pins and muted threads](#likes-boosts-pins-and-muted-threads)) |
 | `GET /api/v1/polls/:id` | account token | the poll of `MastodonBackend.entry(id)`; `404` for a status that is not held or has no poll (see [Polls](#polls)) |
 | `GET /api/v1/statuses/:id/context` | account token | `MastodonBackend.context(id)`: the held posts above (at most 40) and below (at most 60) in the thread; what is not held is left out |
+| `GET /api/v1/profile` | account token | `MastodonBackend.account()`, as a `Profile`; also where the owner cannot edit the profile |
 | `GET /api/v1/accounts/:id` | bearer | owner (config) or reversibly-decoded remote id + `MastodonBackend.actorProfile()` (cached profile and counts) |
 | `GET /api/v1/accounts/:id/statuses` | account token | owner id → `MastodonBackend.ownStatuses()` (own outbox posts); remote ids → `MastodonBackend.accountStatuses()` (only the posts already held; nothing is fetched); undecodable ids → `404` |
 | `GET /api/v1/favourites`, `GET /api/v1/bookmarks` | account token | `MastodonBackend.interactedWith()`: the held posts that the owner liked or bookmarked, the latest first. The `Link` cursors belong to the list, not to the statuses; without a backend member it answers `[]` |
 | `GET /api/v1/blocks`, `GET /api/v1/mutes` | account token | `MastodonBackend.hiddenAccounts()`: the accounts that the owner blocked or muted, the latest first, paged like the row above; a mute has `mute_expires_at` |
+| `GET /api/v1/domain_blocks` | account token | `MastodonBackend.serverBlocks.list()`: the names of the blocked servers, the latest first; without it `[]` (see [Blocked servers](#blocked-servers)) |
 | `GET /api/v1/accounts/:id/followers`, `/following` | bearer | `MastodonBackend.accountFollows()` for the owner's token; `[]` for an app-level one (see [Followers and following](#followers-and-following)) |
 | `GET /api/v1/accounts/:id/featured_tags` | bearer | valid-but-empty `[]` |
 | `GET /api/v1/accounts` | none | the accounts with the given `id[]` (at most 40, else `422`), like `accounts/:id`; without the owner's token, only the owner's account |
@@ -978,11 +1054,34 @@ is sent to anyone, and nobody but the owner can read it: an app-level token gets
 - The one with the latest post is first, with 20 in a page and 40 at most. The
   `Link` cursors are the ids of the last posts, as in Mastodon, and not those of the
   conversations.
-- A blocked account hides each conversation that it is in, until the owner ends the
-  block; Mastodon deletes them. The posts of a muted account do not show, and
+- A blocked account, or one on a blocked server, hides each conversation that it is
+  in, until the owner ends the block; Mastodon deletes them. The posts of a muted account do not show, and
   neither does a conversation with muted accounts alone.
 - **`GET /api/v1/timelines/direct`** has the same posts one by one. Mastodon removed
   this call in 3.0.0.
+
+### Blocked servers
+
+[`/api/v1/domain_blocks`](https://docs.joinmastodon.org/methods/domain_blocks/)
+hides everything from one server (`MastodonBackend.serverBlocks?`;
+[how](activitypub.md#blocked-servers)).
+
+- `GET` gives the names as texts, 100 by default and 200 at most. The `Link` cursors
+  belong to the list. `POST` and `DELETE` take `domain` from a form, JSON or the
+  query, and answer `{}`, also when there is nothing to change.
+- `domain` is the name after the last `@` in a handle. It is read as in Mastodon:
+  without case, in the `xn--` form, and without a `/` at the end. A blank one, or
+  one that is not a name (an address, a handle, a port), is `422`. Only the server
+  with that whole name is blocked.
+- A block ends the follows in both directions, and a follow after it is `403`. The
+  documentation of Mastodon says that the owner's follows stay, but
+  [Mastodon ends them](https://github.com/mastodon/mastodon/blob/v4.2.0/app/services/after_block_domain_from_account_service.rb).
+- `domain_blocking` is `true` in the `Relationship` of each account of the server.
+  `blocking` is only for a block of the account itself. The two are apart: the end of
+  one leaves the other.
+- The owner's own server is `422`. In Mastodon that block has no effect.
+- Notifications from the server are hidden and not deleted, so they show again after
+  the block. Mastodon deletes them.
 
 ### Followers and following
 
@@ -1094,8 +1193,10 @@ only the moderators of the other server can act on a report.
 - Each of `status_ids` MUST be a held post of the account, or a post that the
   account relayed as a group; else the answer is `404` and nothing is kept or sent.
   At most 40 posts, and 1000 characters in the comment.
-- The server has no rules. So `category=violation` or a `rule_ids` is `422`, as in
-  Mastodon for a rule that is not there. `forward_to_domains`, which only Mastodon's
+- `rule_ids` are ids of the [rules of this site](#server-information). As in Mastodon,
+  they make the `category` `violation`, and that category without a rule, or with one
+  that is not there, is `422`. The other moderators do not get the rules, so the owner
+  says in the comment what is wrong. `forward_to_domains`, which only Mastodon's
   own web page sends, is ignored.
 - The parameters can be in a form, in JSON or in the query: Ice Cubes puts them in
   the query. It sends no `forward`, so its reports are only kept.

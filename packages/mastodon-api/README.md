@@ -17,6 +17,10 @@ profile: see `editableProfile` in `@dwk/activitypub`).
   ships no login UI and stores no password.
 - `GET /api/v1/instance`, `GET /api/v2/instance` — instance metadata with a
   GoToSocial-style compatibility `version` string.
+- `GET /api/v1/instance/rules`, `/privacy_policy`, `/extended_description` and
+  `/activity`, and `GET /api/v1/directory` — [what your site says about
+  itself](#server-information).
+- `GET /oauth/userinfo` — your name and picture, for an app that only signs you in.
 - `GET /api/v1/accounts/verify_credentials` — the owner account (live counts
   arrive with the phase-2 backend; zeros until then).
 - `GET`/`POST /api/v1/markers` — saved read positions, persisted in D1.
@@ -54,6 +58,28 @@ tables are `mastodon_`-prefixed and coexist with other packages'). For pictures,
 also one R2 bucket, `MEDIA`. It is optional, and can be the one that
 `@dwk/micropub` has: the keys here start with `mastodon/`. `MastodonApiEnv` is
 the type of the first binding, and `MastodonMediaEnv` of the second.
+
+## Server information
+
+Three optional texts in the `instance` config go to the apps:
+
+```ts
+instance: {
+  title: "My site",
+  rules: [{ text: "Be kind", hint: "To everyone." }],
+  privacyPolicy: { content: "<p>…</p>", updatedAt: "2026-12-24" },
+  extendedDescription: { content: "<p>…</p>", updatedAt: "2026-12-24" },
+}
+```
+
+`content` is HTML. Without a privacy policy, its call answers `404`. Phanpy and Elk
+offer the rules when you report an account.
+
+Everyone can ask for these, for the number of public posts in each of the last 12
+weeks, and for the directory, which has only you. The lists of servers that yours
+knows or blocks are always empty, so that nobody can see whom you know.
+
+`/oauth/userinfo` is not below `/api/`: send that path to the handler too.
 
 ## Token model
 
@@ -111,6 +137,10 @@ With `allowWrites: true` in the config, an app that the owner approved with the
   `POST /api/v1/statuses/:id/mute` and `/unmute`
 - block and mute: `POST /api/v1/accounts/:id/block` and `/mute`, and `/unblock`
   and `/unmute`
+- block a whole server: `POST /api/v1/domain_blocks`, and `DELETE` to end it. Your
+  server then takes nothing more from it, and apps hide what is there. It ends the
+  follows in both directions, and they do not come back. The other server is not
+  told that you block it
 - follow and unfollow: `POST /api/v1/accounts/:id/follow` and `/unfollow`
 - follow a hashtag: `POST /api/v1/tags/:name/follow` and `/unfollow`. The app shows
   it as followed, but it brings no more posts
@@ -144,6 +174,26 @@ With `allowWrites: true` in the config, an app that the owner approved with the
 
 Without it, each of these answers `404`. A stolen token can then do these things
 too, until you revoke it.
+
+## Profile edits (opt-in)
+
+With a backend that has `updateProfile`, an app with the `write` scope can change
+your profile. For `@dwk/activitypub`, that is
+[`editableProfile`](../activitypub/README.md#edit-the-profile-from-an-app), and
+`allowWrites` is not necessary.
+
+- `PATCH /api/v1/accounts/update_credentials`, or the newer
+  [`PATCH /api/v1/profile`](https://docs.joinmastodon.org/methods/profile/):
+  the display name, the bio, the profile fields, the avatar and the header. Both
+  change the same profile
+- `DELETE /api/v1/profile/avatar` and `DELETE /api/v1/profile/header`: take away the
+  picture that you uploaded. The one in your configuration then shows again. To have
+  no picture at all, take it out of the configuration too
+
+An app cannot change the other settings, such as follower approval, or the
+alternative text of the two pictures. It gets no error for them, and the answer shows
+the values that apply. `GET /api/v1/profile` gives the current values, also without
+the opt-in.
 
 ## Push notifications (opt-in)
 
