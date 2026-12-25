@@ -87,6 +87,15 @@ import {
 import { ClientStreams } from "./client-streams.js";
 import { htmlToText } from "./compose.js";
 import { participationTarget } from "./events.js";
+import {
+  countGroups,
+  dismissGroup,
+  listGroupActors,
+  listGroups,
+  readGroup,
+  type NotificationGroup,
+  type NotificationSource,
+} from "./notification-groups.js";
 import { hashtagKey, postHashtags } from "./hashtag.js";
 import {
   buildAnnounceActivity,
@@ -145,6 +154,7 @@ export const ALARM_QUEUES = [
   "report_prune",
   "profile_update",
   "rejected_follow",
+  "client_report",
   "push_queue",
   "scheduled_post",
 ] as const;
@@ -640,6 +650,10 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
          received_at INTEGER NOT NULL, object_type TEXT, audience TEXT,
          relayed_by TEXT, verify_state TEXT)`,
     );
+    // The lists of an app read by time. Without it, each page sorts the inbox.
+    this.#sql.exec(
+      `CREATE INDEX IF NOT EXISTS idx_inbox_received_at ON inbox (received_at, seq)`,
+    );
     this.#sql.exec(
       `CREATE TABLE IF NOT EXISTS outbox (
          seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE, json TEXT NOT NULL,
@@ -742,6 +756,16 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     this.#sql.exec(
       `CREATE TABLE IF NOT EXISTS account_note (
          actor TEXT PRIMARY KEY, note TEXT NOT NULL)`,
+    );
+    // The owner's own reports about accounts. `posts` is a JSON list of addresses,
+    // and the row goes at `next_at`. What others report is in `inbox`. With
+    // `AUTOINCREMENT`, no later report gets an id that an app already has.
+    this.#sql.exec(
+      `CREATE TABLE IF NOT EXISTS client_report (
+         id INTEGER PRIMARY KEY AUTOINCREMENT, actor TEXT NOT NULL,
+         posts TEXT NOT NULL, comment TEXT NOT NULL, category TEXT NOT NULL,
+         forwarded INTEGER NOT NULL, created_at INTEGER NOT NULL,
+         next_at INTEGER NOT NULL)`,
     );
     this.#sql.exec(
       `CREATE INDEX IF NOT EXISTS idx_actor_profile_queue_next_at
@@ -1218,6 +1242,12 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       }
       return this.#clientDismiss(request);
     }
+    if (path === `${pathOf(iris.id)}/__client/notification_groups`) {
+      if (request.headers.get(INTERNAL_HEADERS.internal) !== "1") {
+        return text(404, "not found");
+      }
+      return this.#clientNotificationGroups(request);
+    }
     if (path === `${pathOf(iris.id)}/__client/entry`) {
       if (request.headers.get(INTERNAL_HEADERS.internal) !== "1") {
         return text(404, "not found");
@@ -1342,6 +1372,12 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         return text(404, "not found");
       }
       return this.#clientNote(request);
+    }
+    if (path === `${pathOf(iris.id)}/__client/report`) {
+      if (request.headers.get(INTERNAL_HEADERS.internal) !== "1") {
+        return text(404, "not found");
+      }
+      return this.#clientReport(request);
     }
     if (path === `${pathOf(iris.id)}/__client/follows`) {
       if (request.headers.get(INTERNAL_HEADERS.internal) !== "1") {
@@ -4914,6 +4950,64 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
   }
 
   /**
+   * `POST __client/report` — keep the owner's report about an account, and with
+   * `forward`, send it as a `Flag` to the account's own inbox. Nobody else may
+   * know of it, so it is never in the outbox. The alarm deletes the row after
+   * `reportRetentionDays`.
+   */
+  async #clientReport(request: Request): Promise<Response> {
+    if (request.headers.get(INTERNAL_HEADERS.publish) !== "1") {
+      return text(403, "Publishing is not enabled");
+    }
+    const { iris } = this.#config!;
+    const { actor, posts, comment, category, forward } =
+      (await request.json()) as {
+        actor: string;
+        posts: string[];
+        comment: string;
+        category: string;
+        forward: boolean;
+      };
+    if (!isSafeTarget(actor) || actor === iris.id) {
+      return json(404, { error: "not found" } as JsonValue);
+    }
+    const createdAt = Date.now();
+    const { id } = this.#sql
+      .exec<{ id: number }>(
+        `INSERT INTO client_report
+           (actor, posts, comment, category, forwarded, created_at, next_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+        actor,
+        JSON.stringify(posts),
+        comment,
+        category,
+        forward ? 1 : 0,
+        createdAt,
+        // As long as a resolved report of someone else.
+        createdAt +
+          this.#deliveryPolicy("reportRetentionMs", 30 * 24 * 60 * 60 * 1000),
+      )
+      .one();
+    if (forward) {
+      // Mastodon's own form, which other servers read: with no `to`, and the
+      // account first. So only the inbox says whom it is for.
+      this.#enqueueBlindDelivery(
+        actor,
+        JSON.stringify({
+          "@context": AS2_NS,
+          id: `${iris.id}#reports/${crypto.randomUUID()}`,
+          type: "Flag",
+          actor: iris.id,
+          content: comment,
+          object: [actor, ...posts],
+        }),
+      );
+    }
+    await this.#armAlarm();
+    return json(200, { id: String(id), createdAt });
+  }
+
+  /**
    * `__client/follows?kind=followers|following&limit=…` — the accounts that
    * follow the owner, or that the owner follows, the latest first, with the
    * cursors of `__client/interacted`. One that still waits for an answer is in
@@ -6463,18 +6557,24 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
 
   /**
    * The notifications of these types (`activityTypesOf`) that the owner's apps
-   * show, as SQL for a query on `inbox`. Check each row with `#isNotification`.
+   * show, as SQL for a query on `inbox`; with `actor`, only those that it caused.
+   * Check each row with `#isNotification`.
    */
-  #shownNotifications(types: string | null): {
+  #shownNotifications(
+    types: string | null,
+    actor: string | null = null,
+  ): {
     where: string;
     params: (string | number)[];
   } {
     const activityTypes = activityTypesOf(types);
     return {
-      where: `${notHidden("notifications")} AND ${notificationRows(activityTypes)}`,
+      where: `${notHidden("notifications")} AND ${notificationRows(activityTypes)}
+        ${actor === null ? "" : `AND ${INBOX_ACTOR} = ?`}`,
       params: [
         Date.now(),
         ...notificationParams(activityTypes, this.#config!.iris.id),
+        ...(actor === null ? [] : [actor]),
       ],
     };
   }
@@ -6522,15 +6622,16 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     const { searchParams } = new URL(request.url);
     const limit = Number(searchParams.get("limit")) || 0;
     const since = searchParams.get("since_received_at");
-    const actor = searchParams.get("actor");
-    const shown = this.#shownNotifications(searchParams.get("types"));
+    const shown = this.#shownNotifications(
+      searchParams.get("types"),
+      searchParams.get("actor"),
+    );
     const rows = this.#sql.exec<{ json: string }>(
       // The cursor first: SQLite then does the costly checks only on what is
       // newer. An app asks for this number again and again.
       `SELECT json FROM inbox WHERE ${READABLE_ROW}
          ${since === null ? "" : "AND (received_at > ? OR (received_at = ? AND seq % 32768 > ?))"}
-         AND ${shown.where}
-         ${actor === null ? "" : `AND ${INBOX_ACTOR} = ?`}`,
+         AND ${shown.where}`,
       ...(since === null
         ? []
         : [
@@ -6539,7 +6640,6 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
             Number(searchParams.get("tie_seq") ?? 0),
           ]),
       ...shown.params,
-      ...(actor === null ? [] : [actor]),
     );
     let count = 0;
     // Row by row, so that a long list is not in memory at once.
@@ -6577,6 +6677,78 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       row.seq,
     );
     return json(200, {});
+  }
+
+  /**
+   * `__client/notification_groups?limit=…` — one page of the groups
+   * (`notification-groups.ts`), with `max_id`, `since_id` and `min_id` as the app
+   * sends them, and `types`, `actor` and `grouped_types` like `__client/unread`.
+   * `count=1` answers only how many there are. With `key`, one group, or a page
+   * of its accounts (`accounts=1`); a `POST` dismisses it.
+   */
+  #clientNotificationGroups(request: Request): Response {
+    const { searchParams } = new URL(request.url);
+    const shown = this.#shownNotifications(
+      searchParams.get("types"),
+      searchParams.get("actor"),
+    );
+    const source: NotificationSource = {
+      sql: this.#sql,
+      shown: { ...shown, where: `${READABLE_ROW} AND ${shown.where}` },
+      type: INBOX_TYPE,
+      actor: INBOX_ACTOR,
+      isNotification: (seq) =>
+        this.#isNotification(
+          JSON.parse(this.#clientRowBySeq(0, seq)!.json) as ActivityObject,
+        ),
+      isDeleted: (post) => this.#ownPostDeleted(post),
+    };
+    const page = {
+      limit: Number(searchParams.get("limit")) || 20,
+      maxId: searchParams.get("max_id"),
+      sinceId: searchParams.get("since_id"),
+      minId: searchParams.get("min_id"),
+      groupedTypes: (
+        searchParams.get("grouped_types") ?? "favourite,reblog,follow"
+      ).split(","),
+    };
+    const render = ({ latest, actors, ...group }: NotificationGroup) => ({
+      ...group,
+      latest: this.#renderClientRow(this.#clientRowBySeq(0, latest)!),
+      accounts: actors.map((actor) => this.#actorProfile(actor)),
+    });
+    const key = searchParams.get("key");
+    if (request.method.toUpperCase() === "POST") {
+      if (request.headers.get(INTERNAL_HEADERS.publish) !== "1") {
+        return text(403, "Publishing is not enabled");
+      }
+      dismissGroup(source, key ?? "");
+      return json(200, {});
+    }
+    if (searchParams.get("count") === "1") {
+      return json(200, { count: countGroups(source, page) });
+    }
+    if (key === null) {
+      const { groups, first, last } = listGroups(source, page);
+      return json(200, {
+        items: groups.map(render),
+        first,
+        last,
+      } as unknown as JsonValue);
+    }
+    if (searchParams.get("accounts") === "1") {
+      const actors = listGroupActors(source, key, page);
+      if (!actors) return json(404, { error: "not found" } as JsonValue);
+      return json(200, {
+        items: actors.map(({ actor }) => this.#actorProfile(actor)),
+        first: actors[0]?.id ?? null,
+        last: actors.at(-1)?.id ?? null,
+      } as unknown as JsonValue);
+    }
+    const group = readGroup(source, key);
+    return group
+      ? json(200, render(group) as unknown as JsonValue)
+      : json(404, { error: "not found" } as JsonValue);
   }
 
   /** Whether the owner follows one of these accounts, and it accepted. */
@@ -9298,10 +9470,9 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
   }
 
   override async alarm(): Promise<void> {
-    this.#sql.exec(
-      `DELETE FROM rejected_follow WHERE next_at <= ?`,
-      Date.now(),
-    );
+    for (const table of ["rejected_follow", "client_report"]) {
+      this.#sql.exec(`DELETE FROM ${table} WHERE next_at <= ?`, Date.now());
+    }
     // First, so that a post goes out in this same pass.
     await this.#publishScheduled();
     // Resolve any due auto-Accepts first so a newly-resolved inbox is attempted

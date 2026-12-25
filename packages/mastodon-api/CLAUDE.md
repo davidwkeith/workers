@@ -40,7 +40,7 @@ removed from `conformance/mastodon-client-api/calls.json`; else CI fails. Run
   and their undos), pin a post and mute a thread
   (`POST /api/v1/statuses/:id/pin`/`mute` and their undos), block and mute (`POST /api/v1/accounts/:id/block`/`mute` and
   their undos), block a server (`POST`/`DELETE /api/v1/domain_blocks`), dismiss notifications (`POST /api/v1/notifications/:id/dismiss`
-  and `/clear`),
+  and `/clear`, `POST /api/v2/notifications/:group_key/dismiss`),
   follow and unfollow (`POST /api/v1/accounts/:id/follow`/`unfollow`) and
   manage pending follow requests
   (`POST /api/v1/follow_requests/:id/authorize`/`reject`). See
@@ -85,6 +85,8 @@ removed from `conformance/mastodon-client-api/calls.json`; else CI fails. Run
   only the backend knows that it is one.
 - **Lists (`lists.ts`).** Read each parameter of a write from the body and from the
   query: Ice Cubes sends no body. The backend decides who can be in a list.
+- **Reports (`reports.ts`).** Send nothing when `forward` is absent, also if an app
+  has no switch for it: a report names the owner to the other server.
 - **Conversations (`conversations.ts`) are private.** Each route starts with
   `refuseUnlessOwner`: an app-level token must never get a direct post.
 - **Public and hashtag timelines are for the owner alone**, unlike Mastodon's:

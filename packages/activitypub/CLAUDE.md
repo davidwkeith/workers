@@ -108,6 +108,10 @@ Also contributes a read-only `@dwk/mcp` tool (`createActivitypubMcpTools` →
   again before each try. The encryption, the message and the D1 table are
   `@dwk/mastodon-api`'s (`createPushSender`). Never log a push address: it names
   the owner's device. Log only the host.
+- **Grouped notifications.** `notification-groups.ts` finds the rows of a group from
+  its key, and stores nothing. Apps keep the keys, so never change how one is made.
+  Read `inbox` there through `INBOX`, which names the index: without it, SQLite
+  reads the whole table for each group.
 - **Live updates.** `client-streams.ts` holds the WebSockets of the apps, with
   hibernation: keep nothing about a connection in memory, only in its attachment.
   `#streamRow` sends what the lists show, with their own tests (`#isInHome`,
@@ -140,6 +144,10 @@ Also contributes a read-only `@dwk/mcp` tool (`createActivitypubMcpTools` →
   row with a post is deleted.
 - **Pinned posts.** `<actor>/collections/featured` is public. `#pinnedPosts` checks
   at each read that anyone can read the post; never serve the `Pin` rows without it.
+- **Reports by the owner.** `#clientReport` sends the `Flag` straight to the
+  account's own inbox. Never write one to the outbox, or send it with
+  `#deliverAddressed`: followers would get it. `GET <actor>/reports` has only what
+  others report.
 - **Muted threads.** `#storeInbox` dismisses what arrives in one, so nothing else
   has to know about the mute. Do not add a check to `notificationRows`.
 - **Remote interactions.** `createRemoteInteraction` (`remote-interaction.ts`) is

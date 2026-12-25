@@ -10,6 +10,21 @@ import type { BackendStreams } from "./streaming.js";
 import type { BackendScheduled } from "./backend-scheduled.js";
 import type { BackendServerBlocks } from "./backend-server-blocks.js";
 
+/** Why the owner reports an account. This server has no rules to break. */
+export const REPORT_CATEGORIES = ["other", "spam", "legal"] as const;
+
+export interface BackendReportInput {
+  /** The actor IRI of the reported account. */
+  readonly actor: string;
+  /** Posts of that account, as status ids. */
+  readonly statusIds: readonly string[];
+  /** Plain text, for the moderators of the other server. */
+  readonly comment: string;
+  readonly category: (typeof REPORT_CATEGORIES)[number];
+  /** Send the report to the server of the account. */
+  readonly forward: boolean;
+}
+
 /** Live collection counts for the owner actor. */
 export interface BackendAccountCounts {
   readonly followers: number;
@@ -105,6 +120,34 @@ export interface BackendUnreadQuery {
   readonly types?: BackendNotificationQuery["types"];
   /** Only those that this actor IRI caused. */
   readonly actor?: string;
+}
+
+/** The notification types that Mastodon puts in groups. */
+export const GROUPED_TYPES = ["favourite", "reblog", "follow"] as const;
+
+/** One page of groups, or what `v2/notifications/unread_count` counts. */
+export interface BackendGroupQuery extends BackendNotificationQuery {
+  /** Only what this actor IRI caused. It also makes the counts smaller. */
+  readonly actor?: string;
+  /** Make groups of these types alone. Absent: of all {@link GROUPED_TYPES}. */
+  readonly groupedTypes?: readonly (typeof GROUPED_TYPES)[number][];
+}
+
+/** Notifications of one type, about one post or none, of about the same time. */
+export interface BackendNotificationGroup {
+  /**
+   * The same for each request, safe in a path, and with a hyphen in it:
+   * `ungrouped-<id>` for a notification that is in no group.
+   */
+  readonly key: string;
+  /** All its notifications, also those that no page shows. */
+  readonly count: number;
+  /** The newest one. */
+  readonly latest: BackendEntry;
+  /** The id of the oldest one that is not older than the page it is on. */
+  readonly pageMinId: string;
+  /** Some of those who caused it, the latest first. */
+  readonly accounts: readonly BackendActorProfile[];
 }
 
 /** What the owner did with a post. */
@@ -559,6 +602,19 @@ export interface MastodonBackend {
     query: BackendPageQuery,
   ): Promise<BackendCursorPage<BackendHiddenAccount>>;
   /**
+   * Keep the owner's report about an account, and with `forward`, send it to the
+   * server of that account and to no other. Without `forward`, it MUST NOT be sent
+   * to anyone. A report MUST NOT be public. Answers `null`, and does nothing, when
+   * the IRI names no remote account, or when a post is not held or is not one of
+   * that account. Optional and `allowWrites`-gated.
+   */
+  report?(input: BackendReportInput): Promise<{
+    /** Decimal digits. */
+    readonly id: string;
+    /** Epoch milliseconds. */
+    readonly createdAt: number;
+  } | null>;
+  /**
    * The owner's lists of accounts. Optional: without it `GET /api/v1/lists`
    * answers `[]`, and the other routes for lists answer `404`.
    */
@@ -603,6 +659,36 @@ export interface MastodonBackend {
   dismissNotification?(id: string): Promise<boolean>;
   /** The same for every entry that is there now. */
   clearNotifications?(): Promise<void>;
+  /**
+   * Newest-first page of the {@link notifications} in groups. A group is in the
+   * list once, where its newest entry is, with the count of all its entries.
+   * Optional: without it each notification is a group of its own.
+   */
+  notificationGroups?(
+    query: BackendGroupQuery,
+  ): Promise<BackendCursorPage<BackendNotificationGroup>>;
+  /** One group by its key. Optional: without it the route answers `404`. */
+  notificationGroup?(key: string): Promise<BackendNotificationGroup | null>;
+  /**
+   * Everyone who caused a group, the latest first, each of them once; `null` for
+   * a key that names none. Optional: without it the route answers `404`.
+   */
+  notificationGroupAccounts?(
+    key: string,
+    query: BackendPageQuery,
+  ): Promise<BackendCursorPage<BackendActorProfile> | null>;
+  /**
+   * How many groups have an entry that is newer than `sinceId`, up to `limit`.
+   * Optional: without it the route answers `404`.
+   */
+  unreadNotificationGroups?(
+    query: BackendUnreadQuery & Pick<BackendGroupQuery, "groupedTypes">,
+  ): Promise<number>;
+  /**
+   * {@link dismissNotification} for each entry that is in the group now. A key
+   * that names none is no error. Optional and `allowWrites`-gated.
+   */
+  dismissNotificationGroup?(key: string): Promise<void>;
   /** Single stored entry by snowflake id. */
   entry(id: string): Promise<BackendEntry | null>;
   /**

@@ -353,9 +353,10 @@ the binding acceptance test is real clients (see Conformance).
 | `/api/v1/conversations`, `/api/v1/conversations/:id`, `GET /api/v1/timelines/direct` | `__client/conversations`, `__client/direct`. `GET /api/v1/conversations` was a stub. |
 | `/api/v1/domain_blocks` | `__client/server_blocks` |
 | `GET /api/v1/tags/:name` (also `/follow`, `/unfollow`), `GET /api/v1/followed_tags` | `__client/hashtag`, `__client/followed_tags` |
+| `POST /api/v1/reports` | `__client/report` |
 | `GET`/`POST /api/v1/markers` | D1 `mastodon_markers` (two rows: `home` + `notifications` read positions) |
 | `GET /api/v1/notifications` | `__client/notifications` |
-| `GET /api/v2/notifications` | `__client/notifications`, each notification as a group of one. Added for the 2026-12-24 client-QA run — the Metrics view of Ice Cubes reads only this one, and shows zeros without it. |
+| `GET /api/v2/notifications` (also `/:group_key`, `/:group_key/accounts`, `/unread_count`) | `__client/notification_groups`. The list was added for the 2026-12-24 client-QA run, each notification as a group of one — the Metrics view of Ice Cubes reads only this one, and shows zeros without it. Now the likes and boosts of one post, and the new followers, are in groups. |
 | `GET /api/v1/streaming` (WebSocket) | the `streams` seam: the actor's Durable Object holds the connection (`__client/streams`) |
 | `GET /api/v1/streaming/health` | static answer |
 | `GET /api/v1/statuses/:id` | `entry(id)` |

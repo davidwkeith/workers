@@ -39,12 +39,14 @@ export type {
   BackendProfileField,
   BackendProfileUpdate,
   BackendCursorPage,
+  BackendGroupQuery,
   BackendHashtag,
   BackendHeldPost,
   BackendHiddenAccount,
   BackendInteraction,
   BackendListedAccount,
   BackendPage,
+  BackendNotificationGroup,
   BackendNotificationQuery,
   BackendPageQuery,
   BackendPublicFilter,
@@ -62,6 +64,7 @@ export type {
   BackendPicture,
   BackendPublishInput,
   BackendRefusal,
+  BackendReportInput,
   Visibility,
 } from "./backend.js";
 export { MAX_PINNED_STATUSES, repeatSeconds } from "./backend.js";

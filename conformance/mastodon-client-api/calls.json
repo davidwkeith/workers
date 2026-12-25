@@ -57,12 +57,6 @@
       "DELETE /api/v1/featured_tags/{id}": "planned",
       "GET /api/v1/featured_tags/suggestions": "planned"
     },
-    "grouped_notifications": {
-      "GET /api/v2/notifications/{group_key}": "planned (new in 4.3.0)",
-      "GET /api/v2/notifications/{group_key}/accounts": "planned (new in 4.3.0)",
-      "POST /api/v2/notifications/{group_key}/dismiss": "planned (new in 4.3.0)",
-      "GET /api/v2/notifications/unread_count": "planned"
-    },
     "health": {
       "GET /health": "left out: no app that we examined uses it"
     },
@@ -107,9 +101,6 @@
       "PATCH /api/v1/profile": "planned (new in 4.6.0)",
       "DELETE /api/v1/profile/avatar": "planned",
       "DELETE /api/v1/profile/header": "planned"
-    },
-    "reports": {
-      "POST /api/v1/reports": "planned"
     },
     "statuses": {
       "PUT /api/v1/statuses/{id}/interaction_policy": "planned (new in 4.5.0)",

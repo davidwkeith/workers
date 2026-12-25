@@ -123,15 +123,21 @@ With `allowWrites: true` in the config, an app that the owner approved with the
   posts stay
 - remove a follower: `POST /api/v1/accounts/:id/remove_from_followers`
 - keep a private note about an account: `POST /api/v1/accounts/:id/note`
+- report an account to its server: `POST /api/v1/reports`. When the app forwards the
+  report, it goes to that server alone. The app can call the copy anonymous, but the
+  moderators there see that it comes from you. A report that is not forwarded
+  only goes into your storage. You cannot read it there, and `@dwk/activitypub`
+  deletes each report after `reportRetentionDays` (30 days)
 - answer follow requests: `POST /api/v1/follow_requests/:id/authorize` and
   `/reject`
 - filter posts by a keyword, or one by one: the calls under
   [`/api/v2/filters`](https://docs.joinmastodon.org/methods/filters/). Your server
   marks a post that matches, and the app hides it. Nothing is sent to anyone.
   Older apps can use `/api/v1/filters` for the same filters
-- dismiss notifications: `POST /api/v1/notifications/:id/dismiss` and
-  `POST /api/v1/notifications/clear`. The replies, likes and boosts stay on the
-  posts
+- dismiss notifications: `POST /api/v1/notifications/:id/dismiss`,
+  `POST /api/v1/notifications/clear`, and `POST
+  /api/v2/notifications/:group_key/dismiss` for a group. The replies, likes and
+  boosts stay on the posts
 
 Without it, each of these answers `404`. A stolen token can then do these things
 too, until you revoke it.
