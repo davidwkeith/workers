@@ -21,6 +21,10 @@ Receives and sends Webmentions for the user's domain.
   fetching and parsing the source for the `target` link).
 - Store verified mentions to an **inbox** (D1, or the pod DO when composed with
   `@dwk/solid-pod`).
+- **Remove a stored mention** only when its source has no link to the target any
+  more, or answers `404` or `410`. Anyone can start a check, so any other answer
+  leaves the inbox as it is. When the source does not answer, or answers `408`,
+  `429` or `5xx`, the queue tries again later.
 
 ### Indie RSVP
 

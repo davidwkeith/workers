@@ -31,7 +31,7 @@ import type { FetchLike } from "@dwk/safe-fetch";
 import { createD1Inbox, type InboxStore } from "./inbox.js";
 import { WebmentionLogEvent } from "./log.js";
 import { validateWebmentionParams } from "./validate.js";
-import { verifySource, verifyVouch } from "./verify.js";
+import { sourceAnswer, verifySource, verifyVouch } from "./verify.js";
 
 export {
   validateWebmentionParams,
@@ -327,6 +327,11 @@ export function createWebmention(config: WebmentionConfig): WebmentionHandler {
   };
 }
 
+/** The source did not answer, or has a problem now: try the job again later. */
+class SourceUnavailableError extends Error {
+  override readonly name = "SourceUnavailableError";
+}
+
 /** Base delay (seconds) before the first queue retry, doubled per attempt. */
 const RETRY_BASE_DELAY_SECONDS = 30;
 /** Ceiling on the retry delay (seconds), regardless of attempt count. */
@@ -356,7 +361,8 @@ function retryDelaySeconds(attempts: number): number {
  *
  * For each job it fetches the source and checks for a link to the target: a
  * verified mention is upserted into the inbox, while a source that no longer
- * links is removed. A job that throws is retried; otherwise it is acked. Fails
+ * links or exists is removed. A source that has a problem now leaves the inbox as
+ * it is. That job is retried, as is one that throws; otherwise it is acked. Fails
  * loudly if no inbox is configured.
  */
 export function createWebmentionQueueConsumer(
@@ -423,7 +429,9 @@ export function createWebmentionQueueConsumer(
             ...(vouchOutcome !== undefined ? { vouch: vouchOutcome } : {}),
           });
         } else {
-          await inbox.remove(source, target);
+          const answer = sourceAnswer(result);
+          if (answer === "gone") await inbox.remove(source, target);
+          if (answer === "later") throw new SourceUnavailableError();
         }
         message.ack();
       } catch (err) {

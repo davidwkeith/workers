@@ -298,11 +298,47 @@ describe("createWebmentionQueueConsumer", () => {
     expect(acks).toEqual([0]);
   });
 
+  it("removes a mention only when its source is gone or has no link", async () => {
+    const mention = {
+      source: "https://other.example/p",
+      target: "https://example.com/article",
+    };
+    const check = async (fetchImpl: FetchLike) => {
+      const inbox = new MemoryInbox();
+      await inbox.store({ ...mention, verifiedAt: 1 });
+      const consumer = createWebmentionQueueConsumer({
+        ...config,
+        inbox,
+        fetch: fetchImpl,
+      });
+      const { batch, acks } = batchOf([mention]);
+      await consumer(batch, {} as WebmentionEnv, ctx);
+      return [(await inbox.list()).length, acks.length];
+    };
+    const answer = (status: number) => async () => new Response("", { status });
+    for (const status of [404, 410]) {
+      expect([status, await check(answer(status))]).toEqual([status, [0, 1]]);
+    }
+    for (const status of [401, 403, 451]) {
+      expect([status, await check(answer(status))]).toEqual([status, [1, 1]]);
+    }
+    for (const status of [429, 500, 503]) {
+      expect([status, await check(answer(status))]).toEqual([status, [1, 0]]);
+    }
+    expect(
+      await check(async () => {
+        throw new Error("network");
+      }),
+    ).toEqual([1, 0]);
+    expect(
+      await check(async () => new Response("x".repeat(3 * 1024 * 1024))),
+    ).toEqual([1, 1]);
+  });
+
   it("retries a job when verification throws", async () => {
     const fetchImpl: FetchLike = vi.fn(async () => {
       throw new Error("boom");
     });
-    // Force the catch path: even the fallback inbox.remove rejects.
     const throwingInbox: InboxStore = {
       store: () => Promise.reject(new Error("db down")),
       remove: () => Promise.reject(new Error("db down")),
