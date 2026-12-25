@@ -419,8 +419,34 @@ function upload() {
 const uploaded = (answers) =>
   `/api/v1/media/${answers["POST /api/v2/media"].id}`;
 
+/** The filter that the first sample of them made, and what was added to it. */
+const FILTER = "/api/v2/filters";
+const filterPath = (answers) => `${FILTER}/${answers[`POST ${FILTER}`].id}`;
+const filterPartPath = (part) => (answers) =>
+  `${FILTER}/${part}/${answers[`POST ${FILTER}/{filter_id}/${part}`].id}`;
+
 /** @type {Sample[]} */
 export const SAMPLES = [
+  // First, so that the posts in the later answers have a `filtered` result.
+  {
+    call: `POST ${FILTER}`,
+    path: FILTER,
+    init: json({
+      title: "Posts",
+      context: ["home", "notifications", "public", "thread", "account"],
+      filter_action: "warn",
+      expires_in: 3600,
+      keywords_attributes: [{ keyword: "post", whole_word: true }],
+    }),
+  },
+  ...[
+    ["keywords", { keyword: "hello", whole_word: false }],
+    ["statuses", { status_id: "101" }],
+  ].map(([part, body]) => ({
+    call: `POST ${FILTER}/{filter_id}/${part}`,
+    path: (answers) => `${filterPath(answers)}/${part}`,
+    init: json(body),
+  })),
   get("GET /api/v1/apps/verify_credentials"),
   get("GET /api/v1/instance"),
   get("GET /api/v2/instance"),
@@ -577,6 +603,34 @@ export const SAMPLES = [
   },
   get("GET /api/v1/filters"),
   get("GET /api/v2/filters"),
+  { call: `GET ${FILTER}/{id}`, path: filterPath },
+  ...["keywords", "statuses"].flatMap((part) => [
+    {
+      call: `GET ${FILTER}/{filter_id}/${part}`,
+      path: (answers) => `${filterPath(answers)}/${part}`,
+    },
+    { call: `GET ${FILTER}/${part}/{id}`, path: filterPartPath(part) },
+  ]),
+  {
+    call: `PUT ${FILTER}/keywords/{id}`,
+    path: filterPartPath("keywords"),
+    init: { ...json({ keyword: "hi" }), method: "PUT" },
+  },
+  {
+    call: `PUT ${FILTER}/{id}`,
+    path: filterPath,
+    init: { ...json({ title: "Some posts" }), method: "PUT" },
+  },
+  ...["keywords", "statuses"].map((part) => ({
+    call: `DELETE ${FILTER}/${part}/{id}`,
+    path: filterPartPath(part),
+    init: { method: "DELETE" },
+  })),
+  {
+    call: `DELETE ${FILTER}/{id}`,
+    path: filterPath,
+    init: { method: "DELETE" },
+  },
   get("GET /api/v1/lists"),
   get("GET /api/v1/custom_emojis"),
   get("GET /api/v1/announcements"),
@@ -630,4 +684,7 @@ export const ANSWER_SCHEMAS = {
     maxProperties: 0,
   },
   "POST /api/v1/notifications/clear": { type: "object", maxProperties: 0 },
+  [`DELETE ${FILTER}/{id}`]: { type: "object", maxProperties: 0 },
+  [`DELETE ${FILTER}/keywords/{id}`]: { type: "object", maxProperties: 0 },
+  [`DELETE ${FILTER}/statuses/{id}`]: { type: "object", maxProperties: 0 },
 };

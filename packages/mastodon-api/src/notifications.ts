@@ -20,6 +20,8 @@ import {
   notificationEntity,
 } from "./entities.js";
 import { recordNotFound } from "./errors.js";
+import type { StatusFilter } from "./filter-match.js";
+import { statusFilters } from "./filters.js";
 import type { RouteContext } from "./handler.js";
 import { buildLinkHeader, pageQuery } from "./pagination.js";
 import { createMastodonStore } from "./store.js";
@@ -40,6 +42,7 @@ async function renderNotifications(
   ctx: RouteContext,
   backend: MastodonBackend,
   entries: readonly BackendEntry[],
+  filters: readonly StatusFilter[],
 ): Promise<Map<string, Record<string, unknown>>> {
   // The status of a like or a boost is the owner's own post, and that of a
   // `mention` is often a reply to one. Both need the real owner account, not a
@@ -53,6 +56,7 @@ async function renderNotifications(
     const notification = notificationEntity(entry, {
       baseUrl: ctx.config.baseUrl,
       ownerAccount,
+      filters,
     });
     if (notification) rendered.set(entry.id, notification);
   }
@@ -116,13 +120,14 @@ async function notificationPage(
   let cursor = ascending ? minId : maxId;
   let done = types?.length === 0;
   const { backend } = ctx.config;
+  const filters = await statusFilters(ctx);
   for (let read = 0; backend && !done && read < MAX_BACKEND_PAGES; read += 1) {
     const { entries } = await backend.notifications(
       ascending
         ? { limit, minId: cursor, types }
         : { limit, maxId: cursor, types },
     );
-    const rendered = await renderNotifications(ctx, backend, entries);
+    const rendered = await renderNotifications(ctx, backend, entries, filters);
     // A backend page is newest first, whichever way it was selected.
     for (const { id } of ascending ? [...entries].reverse() : entries) {
       const value = idValue(id);
@@ -248,9 +253,9 @@ export async function handleGetNotification(
   const entry = await backend?.notification?.(id);
   if (!backend || !entry) return recordNotFound();
 
-  const notification = (await renderNotifications(ctx, backend, [entry])).get(
-    entry.id,
-  );
+  const filters = await statusFilters(ctx);
+  const rendered = await renderNotifications(ctx, backend, [entry], filters);
+  const notification = rendered.get(entry.id);
   return notification ? Response.json(notification) : recordNotFound();
 }
 
