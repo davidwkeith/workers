@@ -14,8 +14,8 @@
  *
  * Outbound `POST` deliveries can be signed with either profile —
  * {@link signRequest} (draft-cavage) or {@link signRequestRfc9421} — and
- * `delivery.ts` "double-knocks": RFC 9421 first, falling back to draft-cavage
- * when a peer rejects it. Outbound `GET`s ({@link signGetRequest}) stay on
+ * `delivery.ts` "double-knocks": draft-cavage first, then RFC 9421 when a peer
+ * rejects it. Outbound `GET`s ({@link signGetRequest}) stay on
  * draft-cavage, which every authorized-fetch peer accepts.
  *
  * Inputs are plain data — method, URL, headers, body bytes, and a resolved key —

@@ -11,11 +11,17 @@
  * limitation.) `signature.ts` owns the signing primitives; this module wires
  * them to the network.
  *
- * Signing "double-knocks": a peer with no known preference is sent an RFC 9421
- * signature first, and if it rejects that with a signature-shaped status
- * (`400`/`401`/`403`) the same body is re-signed with draft-cavage and sent
+ * Signing "double-knocks": a peer with no known preference is sent a
+ * draft-cavage signature first, and if it rejects that with a signature-shaped
+ * status (`400`/`401`/`403`) the same body is re-signed with RFC 9421 and sent
  * once more. The result reports which profile the peer accepted so the caller
- * can remember draft-cavage peers and skip the first knock next time.
+ * can remember RFC 9421 peers and skip the first knock next time.
+ *
+ * draft-cavage goes first because the second knock needs a refusal, and some
+ * peers never send one. Friendica (2026.05) answers `202` to every delivery,
+ * and does not trust one with a signature that it cannot read: it then fetches
+ * the post again, but loses each edit, like and `Undo`. The fediverse reads
+ * draft-cavage, so there this order costs nothing.
  */
 
 import { assertPublicUrl, safeFetch, SsrfError } from "@dwk/safe-fetch";
@@ -31,7 +37,7 @@ import {
 
 /**
  * Statuses that may mean "I could not verify that signature", and so warrant a
- * second knock with draft-cavage. Mastodon answers `401`; others use `400` or
+ * second knock with RFC 9421. Mastodon answers `401`; others use `400` or
  * `403`. A `404`/`410`/`422`/`5xx` is not about the signature, so it never
  * triggers the fallback.
  *
@@ -108,9 +114,9 @@ export interface DeliveryOptions {
   /** Timeout for each `POST`, in milliseconds. Defaults to 10 s. */
   readonly timeoutMs?: number;
   /**
-   * The signature profile the peer is known to want: `"cavage"` skips the
-   * RFC 9421 knock; anything else (including unknown) double-knocks — RFC 9421
-   * first, then draft-cavage if the first answer is in
+   * The signature profile the peer is known to want: `"rfc9421"` skips the
+   * draft-cavage knock; anything else (including unknown) double-knocks —
+   * draft-cavage first, then RFC 9421 if the first answer is in
    * {@link KNOCK_AGAIN_STATUSES}.
    */
   readonly preference?: SignatureProfile;
@@ -142,20 +148,22 @@ export async function deliverActivity(
     postSigned(fetchImpl, inboxUrl, signed, userAgent, timeoutMs);
 
   let profile: SignatureProfile =
-    preference === "cavage" ? "cavage" : "rfc9421";
+    preference === "rfc9421" ? "rfc9421" : "cavage";
   let response =
-    profile === "cavage"
-      ? await post(await signRequest(inboxUrl, body, signer, { now }))
-      : await post(await signRequestRfc9421(inboxUrl, body, signer, { now }));
+    profile === "rfc9421"
+      ? await post(await signRequestRfc9421(inboxUrl, body, signer, { now }))
+      : await post(await signRequest(inboxUrl, body, signer, { now }));
   if (
-    profile === "rfc9421" &&
+    profile === "cavage" &&
     response !== null &&
     KNOCK_AGAIN_STATUSES.has(response.status)
   ) {
     // The first knock's body is never read; release it before knocking again.
     await response.body?.cancel();
-    profile = "cavage";
-    response = await post(await signRequest(inboxUrl, body, signer, { now }));
+    profile = "rfc9421";
+    response = await post(
+      await signRequestRfc9421(inboxUrl, body, signer, { now }),
+    );
   }
   // Network error or timeout: worth retrying.
   if (response === null) return { ok: false, status: 0, retryable: true };

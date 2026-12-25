@@ -949,6 +949,98 @@ describe("inbox", () => {
   });
 });
 
+describe("a second follow with the id of the first", () => {
+  /** An actor that takes follows from its inbox, and who follows it. */
+  function followable() {
+    const config = makeConfig({
+      verifyInboxSignature: (request) => {
+        const actor = request.headers.get("x-signer") ?? REMOTE;
+        return { ok: true, keyId: `${actor}#main-key`, actor };
+      },
+      actor: {
+        username: `bob-${crypto.randomUUID().slice(0, 8)}`,
+        manuallyApprovesFollowers: true,
+      },
+    });
+    const handler = createActivityPub(config);
+    const me = actorUrl(config);
+    const send = (activity: Record<string, unknown>) =>
+      handler(
+        new Request(`${me}/inbox`, {
+          method: "POST",
+          headers: {
+            "content-type": "application/activity+json",
+            "x-signer": activity.actor as string,
+          },
+          body: JSON.stringify(activity),
+        }),
+        testEnv,
+        ctx,
+      );
+    const followers = async () => {
+      const res = await handler(
+        new Request(`${me}/followers?page=1`),
+        testEnv,
+        ctx,
+      );
+      const page = (await res.json()) as { orderedItems?: string[] };
+      return page.orderedItems ?? [];
+    };
+    return { me, send, followers };
+  }
+
+  const FOLLOW_ID = "https://remote.example/activity/contact-7";
+  const OTHER = "https://other.example/users/carol";
+
+  it("counts after an Undo of the first, as Friendica sends it", async () => {
+    const { me, send, followers } = followable();
+    const follow = { id: FOLLOW_ID, type: "Follow", actor: REMOTE, object: me };
+    await send(follow);
+    expect(await followers()).toEqual([REMOTE]);
+
+    await send({
+      id: "https://remote.example/activity/undo-1",
+      type: "Undo",
+      actor: REMOTE,
+      object: follow,
+    });
+    expect(await followers()).toEqual([]);
+
+    expect((await send(follow)).status).toBe(202);
+    expect(await followers()).toEqual([REMOTE]);
+  });
+
+  it("does not free the id of a follow of someone else", async () => {
+    const { me, send, followers } = followable();
+    const theirs = {
+      id: "https://other.example/activity/9",
+      type: "Follow",
+      actor: OTHER,
+      object: me,
+    };
+    await send(theirs);
+    await send({ id: FOLLOW_ID, type: "Follow", actor: REMOTE, object: me });
+    // The `Undo` ends the follow of its sender, and names the one of `OTHER`.
+    await send({
+      id: "https://remote.example/activity/undo-2",
+      type: "Undo",
+      actor: REMOTE,
+      object: theirs,
+    });
+    expect(await followers()).toEqual([OTHER]);
+
+    const stub = testEnv.ACTOR.get(testEnv.ACTOR.idFromName(me));
+    const seen = await runInDurableObject(stub, async (_instance, state) =>
+      state.storage.sql
+        .exec<{ id: string }>("SELECT id FROM seen")
+        .toArray()
+        .map(({ id }) => id),
+    );
+    expect(seen).toContain(theirs.id);
+    expect(seen).not.toContain(FOLLOW_ID);
+  });
+});
+
 describe("outbox items through the front door", () => {
   it("hands a browser the object's redirect instead of following it", async () => {
     const config = makeConfig({ publishToken: "s3cret" });
@@ -1610,9 +1702,9 @@ describe("Accept-on-Follow delivery", () => {
         expect(delivery).toBeDefined();
         expect(delivery?.init?.method).toBe("POST");
         const headers = delivery?.init?.headers as Record<string, string>;
-        // First knock is RFC 9421 (see delivery.ts's double-knock).
-        expect(headers["Signature-Input"]).toContain(`keyid="${iris.keyId}"`);
-        expect(headers["Content-Digest"]).toMatch(/^sha-256=:/);
+        // First knock is draft-cavage (see delivery.ts's double-knock).
+        expect(headers.Signature).toContain(`keyId="${iris.keyId}"`);
+        expect(headers.Digest).toMatch(/^SHA-256=/);
         const raw = delivery?.init?.body as ArrayBufferView;
         const body = JSON.parse(new TextDecoder().decode(raw));
         expect(body.type).toBe("Accept");
@@ -1680,7 +1772,7 @@ describe("Accept-on-Follow delivery", () => {
     });
   });
 
-  it("remembers a draft-cavage peer after a double-knock and skips RFC 9421 next time", async () => {
+  it("remembers an RFC 9421 peer after a double-knock and skips draft-cavage next time", async () => {
     const username = `bob-${crypto.randomUUID().slice(0, 8)}`;
     const iris = deriveIris(BASE, username);
     const stub = testEnv.ACTOR.get(testEnv.ACTOR.idFromName(iris.id));
@@ -1702,9 +1794,9 @@ describe("Accept-on-Follow delivery", () => {
         }
         const headers = init?.headers as Record<string, string>;
         inboxCalls.push(headers);
-        // A draft-cavage-only peer: rejects RFC 9421 the way Mastodon does.
+        // A peer that rejects draft-cavage and accepts only RFC 9421.
         return new Response(null, {
-          status: headers["Signature-Input"] ? 401 : 202,
+          status: headers["Signature-Input"] ? 202 : 401,
         });
       }) as unknown as typeof fetch;
 
@@ -1735,15 +1827,15 @@ describe("Accept-on-Follow delivery", () => {
         await deliver();
 
         expect(inboxCalls.map((h) => Boolean(h["Signature-Input"]))).toEqual([
-          true,
           false,
+          true,
         ]);
         const pref = state.storage.sql
           .exec<{ host: string; profile: string }>(
             "SELECT host, profile FROM sig_pref",
           )
           .toArray();
-        expect(pref).toEqual([{ host: "remote.example", profile: "cavage" }]);
+        expect(pref).toEqual([{ host: "remote.example", profile: "rfc9421" }]);
 
         inboxCalls.length = 0;
         state.storage.sql.exec(
@@ -1754,8 +1846,9 @@ describe("Accept-on-Follow delivery", () => {
         await deliver();
 
         expect(inboxCalls).toHaveLength(1);
-        expect(inboxCalls[0]!["Signature-Input"]).toBeUndefined();
-        expect(inboxCalls[0]!.Signature).toContain(`keyId="${iris.keyId}"`);
+        expect(inboxCalls[0]!["Signature-Input"]).toContain(
+          `keyid="${iris.keyId}"`,
+        );
 
         // Once the row is older than the 7-day TTL it is ignored (the peer is
         // double-knocked again) and pruned on that delivery pass.
@@ -1772,15 +1865,14 @@ describe("Accept-on-Follow delivery", () => {
         globalThis.fetch = (async (_url: string | URL, init?: RequestInit) => {
           const headers = init?.headers as Record<string, string>;
           inboxCalls.push(headers);
-          // The peer now accepts RFC 9421, so the first knock lands.
+          // The peer now accepts draft-cavage, so the first knock lands.
           return new Response(null, { status: 202 });
         }) as unknown as typeof fetch;
         await deliver();
 
         expect(inboxCalls).toHaveLength(1);
-        expect(inboxCalls[0]!["Signature-Input"]).toContain(
-          `keyid="${iris.keyId}"`,
-        );
+        expect(inboxCalls[0]!["Signature-Input"]).toBeUndefined();
+        expect(inboxCalls[0]!.Signature).toContain(`keyId="${iris.keyId}"`);
         expect(
           state.storage.sql.exec("SELECT host FROM sig_pref").toArray(),
         ).toEqual([]);
