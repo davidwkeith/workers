@@ -136,6 +136,11 @@ Also contributes a read-only `@dwk/mcp` tool (`createActivitypubMcpTools` →
 - **Conversations.** `client_direct` is an index of the direct posts, and
   `#keepDirectPost` alone decides what gets there: call it wherever a `Create` is
   stored. Triggers delete its rows with the post.
+- **Blocked servers.** `server-blocks.ts` has the servers that the owner blocked. Ask
+  `#isBlocked` (or `#isHidden`) for one actor and use `notHidden` or
+  `onBlockedServer` in SQL; never read the `blocked` table alone to hide or refuse
+  something. `#isAccountBlocked` is only for the block of one account. Never put the
+  activities of a server block in the outbox, which is public.
 - **Public and hashtag timelines.** `post_tag` is an index of the hashtags of all
   stored posts, private ones too. Never answer from it alone: `#publicPost` decides
   what is public. Write to it wherever a `Create` or `Update` is stored

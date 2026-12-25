@@ -354,6 +354,7 @@ the binding acceptance test is real clients (see Conformance).
 | `GET /api/v1/timelines/public`, `GET /api/v1/timelines/tag/:hashtag`, `GET /api/v1/timelines/link` | `__client/timeline?public=1` via the `publicTimeline` seam: the public posts that the DO holds, and not all of the network |
 | `/api/v1/lists`, `/api/v1/lists/:id`, `/api/v1/lists/:id/accounts`, `GET /api/v1/accounts/:id/lists`, `GET /api/v1/timelines/list/:id` | `__client/lists`, `__client/list_members`, and `__client/timeline?list=<id>`. `GET /api/v1/lists` was a stub. |
 | `/api/v1/conversations`, `/api/v1/conversations/:id`, `GET /api/v1/timelines/direct` | `__client/conversations`, `__client/direct`. `GET /api/v1/conversations` was a stub. |
+| `/api/v1/domain_blocks` | `__client/server_blocks` |
 | `GET /api/v1/tags/:name` (also `/follow`, `/unfollow`), `GET /api/v1/followed_tags` | `__client/hashtag`, `__client/followed_tags` |
 | `GET /api/v1/polls/:id`, `POST /api/v1/polls/:id/votes` | `entry(id)`, and `__client/vote` |
 | `POST /api/v1/reports` | `__client/report` |

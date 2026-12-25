@@ -480,6 +480,14 @@ describe("following an account from another site", () => {
     const blocked = await page.get(WEB);
     expect(blocked.html).toContain("<h1>You block this account</h1>");
     expect(blocked.html).not.toContain("<form");
+
+    await page.sql((db) => {
+      db.exec(`DELETE FROM blocked`);
+      db.exec(`INSERT INTO blocked_server (host) VALUES ('friend.example')`);
+    });
+    const server = await page.get(WEB);
+    expect(server.html).toContain("You block the server of this account</h1>");
+    expect(server.html).not.toContain("<form");
   });
 });
 
@@ -823,14 +831,23 @@ describe("a post from another site", () => {
     ]);
   });
 
-  it("does nothing when the owner blocks the author", async () => {
+  it.each([
+    [
+      "this account",
+      `INSERT INTO blocked (blocked_at, actor) VALUES (1, ?)`,
+      BOB,
+    ],
+    [
+      "the server of this account",
+      `INSERT INTO blocked_server (host) VALUES (?)`,
+      "friend.example",
+    ],
+  ])("does nothing when the owner blocks %s", async (what, block, value) => {
     const page = makePage();
     const form = await page.postForm();
-    await page.sql((db) =>
-      db.exec(`INSERT INTO blocked (actor, blocked_at) VALUES (?, 1)`, BOB),
-    );
+    await page.sql((db) => db.exec(block, value));
     const { html } = await page.get(POST_WEB);
-    expect(html).toContain("<h1>You block this account</h1>");
+    expect(html).toContain(`<h1>You block ${what}</h1>`);
     expect(html).not.toContain("<form");
     await act(page, { ...form, action: "like" });
     await act(page, { ...form, ...reply });

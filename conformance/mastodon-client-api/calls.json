@@ -42,11 +42,6 @@
     "custom_emojis": {
       "GET /api/v1/custom_emojis": "stub"
     },
-    "domain_blocks": {
-      "GET /api/v1/domain_blocks": "planned",
-      "POST /api/v1/domain_blocks": "planned",
-      "DELETE /api/v1/domain_blocks": "planned"
-    },
     "emails": {
       "POST /api/v1/emails/confirmations": "left out: a one-person server has no sign-up"
     },

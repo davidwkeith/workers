@@ -8,6 +8,7 @@ import type { BackendConversations } from "./backend-conversations.js";
 import type { BackendLists } from "./backend-lists.js";
 import type { BackendStreams } from "./streaming.js";
 import type { BackendScheduled } from "./backend-scheduled.js";
+import type { BackendServerBlocks } from "./backend-server-blocks.js";
 
 /** Why the owner reports an account; `violation` is of a rule of this site. */
 export const REPORT_CATEGORIES = [
@@ -342,6 +343,8 @@ export interface BackendRelationship {
   /** The actor's follow waits for the owner's `Accept`. */
   readonly requestedBy: boolean;
   readonly blocking: boolean;
+  /** The owner blocks the whole server of the actor. */
+  readonly blockingServer?: boolean;
   /** The owner does not see the actor's posts. The actor does not know. */
   readonly muting?: boolean;
   /** Nor the actor's notifications. */
@@ -724,6 +727,11 @@ export interface MastodonBackend {
    * and the writes answer `404`.
    */
   readonly conversations?: BackendConversations;
+  /**
+   * The servers that the owner blocked. Optional: without it
+   * `GET /api/v1/domain_blocks` answers `[]`, and the writes answer `404`.
+   */
+  readonly serverBlocks?: BackendServerBlocks;
   /** Newest-first page of notification entries. */
   notifications(
     query: BackendNotificationQuery,

@@ -6,6 +6,8 @@
  * @see spec/packages/activitypub.md § Conversations
  */
 
+import { onBlockedServer } from "./server-blocks.js";
+
 /** Most posts above a new one that are read to find its thread. */
 const MAX_ANCESTORS = 40;
 
@@ -53,18 +55,22 @@ export interface DirectQuery {
 
 const MUTED = `SELECT actor FROM muted WHERE until IS NULL OR until > ?`;
 /**
- * SQL for the posts by an account that is not blocked or muted; takes the time. As
- * in Mastodon, a post whose notification the policy took out of the list is not
- * here until the owner accepts the account.
+ * SQL for the posts by an account that is not blocked, alone or with its server, or
+ * muted; takes the time. As in Mastodon, a post whose notification the policy took
+ * out of the list is not here until the owner accepts the account.
  */
 const SHOWN = `author NOT IN (SELECT actor FROM blocked UNION ALL ${MUTED})
+  AND NOT ${onBlockedServer("author")}
   AND NOT EXISTS (SELECT 1 FROM inbox WHERE client_direct.source = 0
     AND inbox.seq = client_direct.seq AND inbox.filtered IS NOT NULL)`;
 
 export class ClientConversations {
   readonly #sql: SqlStorage;
 
-  /** The tables `inbox`, `outbox`, `blocked` and `muted` must be there. */
+  /**
+   * The tables `inbox`, `outbox`, `blocked`, `blocked_server` and `muted` must be
+   * there.
+   */
   constructor(sql: SqlStorage) {
     this.#sql = sql;
     // `thread` is the address of the first post in the thread that was known, and
@@ -224,7 +230,8 @@ export class ClientConversations {
                ${id === undefined ? "" : "AND conversation = ?"}
              GROUP BY conversation) ON conversation = id
          WHERE NOT EXISTS (SELECT 1 FROM json_each(participants)
-             WHERE value IN (SELECT actor FROM blocked))
+             WHERE value IN (SELECT actor FROM blocked)
+                OR ${onBlockedServer("value")})
            AND (participants = '[]' OR EXISTS (
              SELECT 1 FROM json_each(participants)
                WHERE value NOT IN (${MUTED})))`,

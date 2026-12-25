@@ -137,6 +137,10 @@ With `allowWrites: true` in the config, an app that the owner approved with the
   `POST /api/v1/statuses/:id/mute` and `/unmute`
 - block and mute: `POST /api/v1/accounts/:id/block` and `/mute`, and `/unblock`
   and `/unmute`
+- block a whole server: `POST /api/v1/domain_blocks`, and `DELETE` to end it. Your
+  server then takes nothing more from it, and apps hide what is there. It ends the
+  follows in both directions, and they do not come back. The other server is not
+  told that you block it
 - follow and unfollow: `POST /api/v1/accounts/:id/follow` and `/unfollow`
 - follow a hashtag: `POST /api/v1/tags/:name/follow` and `/unfollow`. The app shows
   it as followed, but it brings no more posts
