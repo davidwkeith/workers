@@ -34,6 +34,8 @@ import { hostFromUrl } from "@dwk/log";
 import {
   createPushSender,
   encodeSnowflake,
+  type BackendList,
+  type BackendListSettings,
   type PushNotification,
   type PushPolicy,
   type PushSender,
@@ -51,6 +53,12 @@ import {
   OUTCOME_HEADER,
   type PendingMetric,
 } from "./log.js";
+import {
+  ClientLists,
+  listedRows,
+  notExclusive,
+  type ListRefusal,
+} from "./client-lists.js";
 import {
   postMatches,
   queryWords,
@@ -481,6 +489,8 @@ const PUBLIC_OUTBOX = `COALESCE(o.restricted, 0) = 0
 
 export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
   readonly #sql: SqlStorage;
+  /** The lists of accounts that the owner made in an app. */
+  readonly #lists: ClientLists;
   #config: ForwardedConfig | null = null;
   /** The imported FEP-8b32 signer, keyed by the persisted actor + JWK it came from. */
   #integrityCache: { key: string; signer: IntegritySigner | null } | null =
@@ -933,6 +943,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
            MIN(fetched_at, COALESCE(${contact}, fetched_at))`,
       );
     }
+    this.#lists = new ClientLists(this.#sql);
   }
 
   /**
@@ -1229,6 +1240,18 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         return text(404, "not found");
       }
       return this.#clientFollowedTags(request);
+    }
+    if (path === `${pathOf(iris.id)}/__client/lists`) {
+      if (request.headers.get(INTERNAL_HEADERS.internal) !== "1") {
+        return text(404, "not found");
+      }
+      return this.#clientLists(request);
+    }
+    if (path === `${pathOf(iris.id)}/__client/list_members`) {
+      if (request.headers.get(INTERNAL_HEADERS.internal) !== "1") {
+        return text(404, "not found");
+      }
+      return this.#clientListMembers(request);
     }
     if (path === `${pathOf(iris.id)}/__client/handles`) {
       if (request.headers.get(INTERNAL_HEADERS.internal) !== "1") {
@@ -2768,6 +2791,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       mover,
       target,
     );
+    this.#lists.move(mover, target);
     const old = this.#sql
       .exec<{ inbox: string | null }>(
         `DELETE FROM following WHERE actor = ? RETURNING inbox`,
@@ -3976,14 +4000,27 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
    * cursors of `__client/interacted`. One that still waits for an answer is in
    * neither. A profile that is not cached is queued for the alarm.
    */
-  async #clientFollows(request: Request): Promise<Response> {
+  #clientFollows(request: Request): Promise<Response> {
     const { searchParams } = new URL(request.url);
-    const rows = this.#cursorPage<{ actor: string }>(
+    return this.#accountPage(
       searchParams.get("kind") === "following"
         ? `(SELECT rowid AS seq, actor FROM following WHERE state = 'accepted')`
         : `(SELECT rowid AS seq, actor FROM followers
               WHERE accepted_at IS NOT NULL)`,
       searchParams,
+    );
+  }
+
+  /** A `#cursorPage` of the profiles of the accounts in `source`. */
+  async #accountPage(
+    source: string,
+    searchParams: URLSearchParams,
+    ...bound: string[]
+  ): Promise<Response> {
+    const rows = this.#cursorPage<{ actor: string }>(
+      source,
+      searchParams,
+      ...bound,
     );
     let isQueued = false;
     const items = rows.map(({ actor }) => {
@@ -4074,6 +4111,112 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         .getAll("actor")
         .map((actor) => this.#cachedActorProfile(actor)),
     } as unknown as JsonValue);
+  }
+
+  /**
+   * `__client/lists` — the owner's lists: all of them, the one with `id`, or those
+   * that have the account `member`. `POST` makes one, and with `id`, `PUT` changes
+   * it and `DELETE` deletes it. Nothing is sent to anyone.
+   */
+  async #clientLists(request: Request): Promise<Response> {
+    const { searchParams } = new URL(request.url);
+    const id = searchParams.get("id") ?? "";
+    if (request.method === "GET") {
+      const member = searchParams.get("member");
+      const items = id
+        ? [this.#lists.get(id)].filter((list) => list !== null)
+        : this.#lists.all(
+            member === null ? undefined : this.#addressOf(member),
+          );
+      return json(200, { items } as unknown as JsonValue);
+    }
+    if (request.headers.get(INTERNAL_HEADERS.publish) !== "1") {
+      return text(403, "Publishing is not enabled");
+    }
+    if (request.method === "DELETE") {
+      this.#lists.delete(id);
+      return json(200, {});
+    }
+    const settings = (await request.json()) as BackendListSettings;
+    const list =
+      request.method === "POST"
+        ? this.#lists.create(settings)
+        : this.#lists.update(id, settings);
+    if (!list) return text(404, "Record not found");
+    if ("refused" in list) return text(list.refused, list.message);
+    return json(200, list as unknown as JsonValue);
+  }
+
+  /**
+   * `__client/list_members?kind=<list id>&limit=…` — the accounts in a list, the
+   * latest first, like `__client/follows`. `POST` with `id=<list id>` adds the
+   * actor IRIs in the body, and `DELETE` takes them out.
+   */
+  async #clientListMembers(request: Request): Promise<Response> {
+    const { searchParams } = new URL(request.url);
+    if (request.method === "GET") {
+      return this.#accountPage(
+        `(SELECT seq, actor FROM client_list_member WHERE list = ?4)`,
+        searchParams,
+        searchParams.get("kind") ?? "",
+      );
+    }
+    if (request.headers.get(INTERNAL_HEADERS.publish) !== "1") {
+      return text(403, "Publishing is not enabled");
+    }
+    const id = searchParams.get("id") ?? "";
+    const actors = (await request.json()) as string[];
+    const addresses = actors.map((actor) => this.#addressOf(actor));
+    if (request.method === "DELETE") {
+      this.#lists.remove(id, addresses);
+      return json(200, {});
+    }
+    const isFollowed = (actor: string): boolean => {
+      const { following, requested } = this.#relationship(actor);
+      return following || requested;
+    };
+    const refusal: ListRefusal | null =
+      this.#lists.get(id) && actors.every(isFollowed)
+        ? this.#lists.add(id, addresses)
+        : { refused: 404, message: "Record not found" };
+    return refusal ? text(refusal.refused, refusal.message) : json(200, {});
+  }
+
+  /** The address under which we follow an account that perhaps moved. */
+  #addressOf(actor: string): string {
+    return this.#followedAddress(actor) ?? actor;
+  }
+
+  /**
+   * Whether a list shows a post of one of its members: not a direct one, as in
+   * Mastodon, and a reply only when the policy of the list lets it through.
+   */
+  #isListed(
+    list: BackendList,
+    activity: ActivityObject,
+    isRelayed: boolean,
+  ): boolean {
+    const readers = [...addressees(activity as Record<string, JsonValue>)];
+    // The same test as for the visibility that the app shows.
+    if (
+      !readers.some(
+        (iri) => iri === PUBLIC_AUDIENCE || /\/followers\/?$/.test(iri),
+      )
+    ) {
+      return false;
+    }
+    const parent = objectId(
+      (activity.object as Record<string, JsonValue>).inReplyTo,
+    );
+    const author = actorIri(activity.actor);
+    // What a group relayed is a boost by the group, not a reply.
+    if (!parent || !author || isRelayed) return true;
+    const { replyTo } = this.#clientResolved(activity as unknown as JsonValue);
+    return this.#lists.showsReply(
+      list,
+      { author, parent, parentAuthor: replyTo?.authorIri },
+      this.#config!.iris.id,
+    );
   }
 
   /**
@@ -5324,6 +5467,13 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     // through, from any account, and no boosts.
     const isPublicList =
       kind === "timeline" && url.searchParams.get("public") === "1";
+    // `list=<id>` is the timeline of one of the owner's lists: what the home
+    // timeline has from its members, and their replies to the owner.
+    const listId = kind === "timeline" ? url.searchParams.get("list") : null;
+    const list = listId === null ? null : this.#lists.get(listId);
+    if (listId !== null && !list) {
+      return json(404, { error: "not found" } as JsonValue);
+    }
     // `source=0` leaves the owner's own posts out.
     const inboxOnly = url.searchParams.get("source") === "0";
 
@@ -5393,7 +5543,18 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         ? this.#shownNotifications(url.searchParams.get("types"))
         : // A blocked or muted account is out of the owner's home and
           // notifications, but its profile still shows its posts.
-          { where: notHidden(kind), params: [Date.now()] };
+          list
+          ? {
+              where: `${notHidden(kind)}
+                AND ${listedRows(INBOX_ACTOR, this.#trustedRow())}`,
+              params: [Date.now(), Number(list.id), Number(list.id)],
+            }
+          : {
+              where: isPublicList
+                ? notHidden(kind)
+                : `${notHidden(kind)} AND ${notExclusive(INBOX_ACTOR)}`,
+              params: [Date.now()],
+            };
     const where = `${boundWhere} AND ${shown.where}`;
     const params = [...boundParams, ...shown.params];
 
@@ -5474,6 +5635,10 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       for (const row of rows) {
         const activity = JSON.parse(row.json) as ActivityObject;
         const classification = this.#classifyClientEntry(activity);
+        // Whether a post that a group relayed shows as a boost by the group.
+        const isRelayed =
+          row.relayed_by !== null &&
+          (list ? this.#lists.has(list.id, row.relayed_by) : true);
         let wanted: boolean;
         if (kind === "notifications") {
           wanted = this.#isNotification(activity);
@@ -5492,6 +5657,12 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
           wanted =
             passesFilter(activity) &&
             this.#publicPost({ source: 0, seq: row.seq }, activity) !== null;
+        } else if (list) {
+          wanted =
+            (classification === "timeline" ||
+              classification === "mention" ||
+              classification === "tagged") &&
+            this.#isListed(list, activity, isRelayed);
         } else {
           wanted =
             classification === "timeline" ||
@@ -5505,7 +5676,9 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
             activity: activity as unknown as JsonValue,
             // In a public list, a relayed post is its author's own post.
             relayedBy:
-              isPublicList || (author && row.relayed_by !== author)
+              isPublicList ||
+              !isRelayed ||
+              (author && row.relayed_by !== author)
                 ? null
                 : row.relayed_by,
           });
@@ -5521,7 +5694,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     // 1 in their snowflake so they never collide with inbox rows, even when a
     // publish and a delivery share the same millisecond.
     let combinedNewestFirst = false;
-    if (kind === "timeline" && !author && !inboxOnly) {
+    if (kind === "timeline" && !author && !list && !inboxOnly) {
       const initialOutbox = boundedWhere("published_at", 1, "1 = 1");
       const outboxMatches: typeof matches = [];
       let outboxCursorReceivedAt =

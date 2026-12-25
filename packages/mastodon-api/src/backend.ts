@@ -4,6 +4,8 @@
  * protocol core stays free of Durable Object knowledge.
  */
 
+import type { BackendLists } from "./backend-lists.js";
+
 /** Live collection counts for the owner actor. */
 export interface BackendAccountCounts {
   readonly followers: number;
@@ -531,6 +533,11 @@ export interface MastodonBackend {
     kind: "blocked" | "muted",
     query: BackendPageQuery,
   ): Promise<BackendCursorPage<BackendHiddenAccount>>;
+  /**
+   * The owner's lists of accounts. Optional: without it `GET /api/v1/lists`
+   * answers `[]`, and the other routes for lists answer `404`.
+   */
+  readonly lists?: BackendLists;
   /** Newest-first page of notification entries. */
   notifications(
     query: BackendNotificationQuery,

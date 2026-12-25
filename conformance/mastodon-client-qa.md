@@ -291,6 +291,21 @@ In Ice Cubes, and then in Tusky:
       the list of followed hashtags. The home timeline does not change.
 - [ ] Open the local and the federated timeline.
 
+## Lists (not run yet)
+
+In Ice Cubes, and then in Tusky, with `allowWrites` on:
+
+- [ ] Make a list, and add two accounts that you follow. Open the list: it shows
+      only their posts, and older ones when you scroll.
+- [ ] Open the list to edit it: both accounts are there. Remove one: its posts go.
+- [ ] Set the list to show no replies: a reply to another person goes, and a reply
+      to you stays.
+- [ ] Make the list exclusive: its accounts are not in the home timeline any more.
+- [ ] Unfollow an account in the list: it is not in the list any more.
+- [ ] Boosts are not in the list. **Expected, not a bug**: they are not in the home
+      timeline either.
+- [ ] Delete the list. The accounts are in the home timeline again.
+
 ## Quirks surfaced (2026-12-24 Ice Cubes on iPhone, dwk.io)
 
 Not a full run of this procedure: the owner used the app on a live site. Sign-in

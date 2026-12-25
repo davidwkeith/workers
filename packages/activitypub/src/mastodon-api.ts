@@ -64,6 +64,7 @@ import {
 } from "./config.js";
 import { lookupHandle } from "./discovery.js";
 import { currentProfile, forwardedConfig, readProfileEdit } from "./handler.js";
+import { createLists } from "./mastodon-lists.js";
 import type { ActivityPubObject } from "./object.js";
 import { classifyActivity } from "./objects.js";
 import {
@@ -562,6 +563,36 @@ export function buildMastodonBackend(options: {
     };
   }
 
+  const lists = createLists({
+    call: (route, params, write) => {
+      const url = new URL(`${config.iris.id}/__client/${route}`);
+      for (const [name, value] of Object.entries(params)) {
+        url.searchParams.set(name, value);
+      }
+      return stub().fetch(
+        new Request(
+          url.toString(),
+          write
+            ? {
+                method: write.method,
+                headers: publishHeaders(),
+                body: JSON.stringify(write.body ?? null),
+              }
+            : { headers: internalHeaders() },
+        ),
+      );
+    },
+    members: (id, query, render) =>
+      cursorPage(
+        "list_members",
+        id,
+        // For SQLite, a negative limit is none.
+        query.limit === Infinity ? { ...query, limit: -1 } : query,
+        render,
+      ),
+    timeline: (id, query) => listEntries("timeline", query, { list: id }),
+  });
+
   /** Read a hashtag, or first follow it or end that. */
   const hashtag = async (
     name: string,
@@ -882,6 +913,7 @@ export function buildMastodonBackend(options: {
     setHashtagFollowing: (name, following) => hashtag(name, following),
     followedHashtags: (query) =>
       cursorPage("followed_tags", "", query, (item: BackendHashtag) => item),
+    lists,
     notifications: ({ types, ...query }) =>
       listEntries("notifications", query, types && { types: types.join(",") }),
     notification: (id) => readEntry("notification", id),

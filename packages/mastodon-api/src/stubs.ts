@@ -32,7 +32,6 @@ export interface StubRoute {
 export const STUB_ROUTES: readonly StubRoute[] = [
   { path: "/api/v1/filters", auth: true, scope: "read:filters", body: [] },
   { path: "/api/v2/filters", auth: true, scope: "read:filters", body: [] },
-  { path: "/api/v1/lists", auth: true, scope: "read:lists", body: [] },
   { path: "/api/v1/custom_emojis", auth: false, body: [] },
   { path: "/api/v1/announcements", auth: true, body: [] },
   {

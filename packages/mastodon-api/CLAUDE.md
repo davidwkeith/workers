@@ -76,6 +76,8 @@ removed from `conformance/mastodon-client-api/calls.json`; else CI fails. Run
   they show whom the owner reads. The backend decides what is public; never add a
   post there that it did not give. `GET /api/v1/tags/:name` is public, so it must
   say nothing about the owner without their token.
+- **Lists (`lists.ts`).** Read each parameter of a write from the body and from the
+  query: Ice Cubes sends no body. The backend decides who can be in a list.
 - **D1 for auth state** (`AUTH_DB`, shared binding name, `mastodon_`-prefixed
   tables) — never KV. Codes are single-use via conditional UPDATE.
 - **No login UI.** Owner authentication/consent is the config-injected
