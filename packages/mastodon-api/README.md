@@ -144,6 +144,14 @@ With `allowWrites: true` in the config, an app that the owner approved with the
 - follow and unfollow: `POST /api/v1/accounts/:id/follow` and `/unfollow`
 - follow a hashtag: `POST /api/v1/tags/:name/follow` and `/unfollow`. The app shows
   it as followed, but it brings no more posts
+- show accounts that the owner follows on the profile:
+  `POST /api/v1/accounts/:id/endorse` and `/unendorse`, or `/pin` and `/unpin` for
+  older apps. Anyone who asks your server can read this list. An account goes from it
+  when the owner stops following it
+- show up to 10 hashtags on the profile: `POST /api/v1/tags/:name/feature` and
+  `/unfeature`, or `/api/v1/featured_tags`. Each one has the number of your public posts
+  with it. Neither list is sent to other servers, so only apps that are signed in to
+  your site show them
 - make lists of accounts that the owner follows: `POST /api/v1/lists`, and
   `POST /api/v1/lists/:id/accounts` to add accounts. A list has a timeline of its
   own, and with `exclusive` its accounts are not in the home timeline. Nobody else

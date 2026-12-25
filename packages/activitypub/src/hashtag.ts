@@ -45,14 +45,27 @@ export function hashtagKey(name: string): string {
 
 /** The {@link hashtagKey} of each `Hashtag` in the `tag` of an AS2 object. */
 export function postHashtags(object: JsonValue | undefined): string[] {
-  if (!object || typeof object !== "object" || Array.isArray(object)) return [];
+  return [...hashtagNames(object).keys()];
+}
+
+/** The same, with the name as the post has it, without `#`. */
+export function hashtagNames(
+  object: JsonValue | undefined,
+): ReadonlyMap<string, string> {
+  if (!object || typeof object !== "object" || Array.isArray(object)) {
+    return new Map();
+  }
   const { tag } = object as Record<string, JsonValue>;
-  const keys = (Array.isArray(tag) ? tag : [tag]).flatMap((item) => {
-    if (!item || typeof item !== "object" || Array.isArray(item)) return [];
-    const { type, name } = item as Record<string, JsonValue>;
-    if (type !== "Hashtag" || typeof name !== "string") return [];
-    const key = hashtagKey(name);
-    return key !== "" && key.length <= MAX_TAG_LENGTH ? [key] : [];
-  });
-  return [...new Set(keys)].slice(0, MAX_INDEXED_TAGS);
+  const names = (Array.isArray(tag) ? tag : [tag]).flatMap(
+    (item): [string, string][] => {
+      if (!item || typeof item !== "object" || Array.isArray(item)) return [];
+      const { type, name } = item as Record<string, JsonValue>;
+      if (type !== "Hashtag" || typeof name !== "string") return [];
+      const key = hashtagKey(name);
+      return key !== "" && key.length <= MAX_TAG_LENGTH
+        ? [[key, name.trim().replace(/^#/, "")]]
+        : [];
+    },
+  );
+  return new Map([...new Map(names)].slice(0, MAX_INDEXED_TAGS));
 }
