@@ -176,6 +176,16 @@ Also contributes a read-only `@dwk/mcp` tool (`createActivitypubMcpTools` →
   server says about who follows whom, for the owner's app only. Keep it in the
   front door, on the origin of the account and within its limits. Never use such
   a list for a decision: nothing in it is proof.
+- **Collections of accounts (FEP-7aa9).** Nobody is in a collection before their own
+  server said so. `ClientCollections.agreed` is the one source for what others see;
+  never put a `pending` account in a document or in a message to someone else. All
+  messages go through `CollectionExchange`, never through the outbox. `onAnswer` must
+  run before `#onAccept`, which takes each other `Accept` for the answer to a follow.
+  Mastodon sends a `FeatureRequest` without an `actor`: use the signer. For a
+  collection of someone else, only what its server serves counts, never the text of an
+  `Add` or an `Update`.
+  The address of an agreement of the owner has a random token, never a row id: a count
+  would list the collections that have the owner.
 - **Hosting `Group` actors (#376).** `actor.type: "Group"` hosts a FEP-1b12
   community: members are `followers` (a `Follow`, or a `Join`/`Leave` targeting
   the Group actor itself rather than one of its owned events, is the same

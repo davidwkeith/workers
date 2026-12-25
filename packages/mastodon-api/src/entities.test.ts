@@ -112,6 +112,7 @@ describe("credentialAccountEntity", () => {
       hide_collections: false,
       emojis: [],
       fields: [],
+      feature_approval: { automatic: [], manual: [], current_user: "missing" },
       source: {
         privacy: "public",
         sensitive: false,

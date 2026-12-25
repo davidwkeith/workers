@@ -160,6 +160,8 @@ routes are in the next section.
 | `bookmarks` | `read:bookmarks` |
 | `filters` (v1 and v2), and each filter, keyword and post in it | `read:filters` |
 | `lists`, `lists/:id`, `lists/:id/accounts`, `accounts/:id/lists`, `timelines/list/:id` | `read:lists` |
+| `accounts/:id/in_collections` | `read:collections` |
+| `accounts/:id/collections`, `collections/:id` | no token, or a token with `read:collections` |
 | `push/subscription` (all methods) | `push` |
 | `streaming` | any valid token of the owner; [each stream](#live-updates) has its scope |
 | `apps/verify_credentials`, `accounts/:id/featured_tags`, `announcements` | any valid token |
@@ -311,6 +313,10 @@ That extension is therefore **opt-in and owner-scoped**, not on by default:
   pins and muted threads](#likes-boosts-pins-and-muted-threads).
 - **`POST /api/v1/polls/:id/votes`**, with the scope `write:statuses`
   (`MastodonBackend.vote?`): see [Polls](#polls).
+- **`POST /api/v1/collections`**, **`PATCH`**, **`PUT`** and **`DELETE
+  /api/v1/collections/:id`**, and the calls for its items, with the scope
+  `write:collections` (`MastodonBackend.collections?`): see
+  [Collections](#collections).
 - **`POST /api/v1/tags/:name/follow` and `/unfollow`**, with the scope
   `write:follows` (`MastodonBackend.setHashtagFollowing?`): see
   [Public and hashtag timelines](#public-and-hashtag-timelines).
@@ -746,6 +752,7 @@ because other servers show it.
   `avatar`/`avatar_static`/`header`/`header_static` (transparent-pixel data
   URI fallback), `followers_count`/`following_count`/`statuses_count`
   (backend counts or zeros), `last_status_at:null`, `emojis:[]`,
+  `feature_approval{automatic,manual,current_user}` (see [Collections](#collections)),
   `fields` (`[]` without a backend profile), `source{privacy,sensitive,language,
   note,fields,follow_requests_count,indexable:false}`. A backend `profile` wins over the
   configured `account` for the name, bio and fields, wherever the owner's
@@ -819,6 +826,9 @@ entry endpoints) rather than erroring.
 | `GET /api/v1/followed_tags` | account token | `MastodonBackend.followedHashtags()`, the latest first, with `Link` cursors that belong to the list; without it `[]` |
 | `GET /api/v1/lists`, `GET /api/v1/accounts/:id/lists` | account token | `MastodonBackend.lists.all()`; without it `[]` (see [Lists](#lists)) |
 | `GET /api/v1/lists/:id`, `GET /api/v1/lists/:id/accounts`, `GET /api/v1/timelines/list/:id` | account token | `MastodonBackend.lists`: `.get()`, `.members()` and `.timeline()`; `404` for a list that is not there |
+| `GET /api/v1/accounts/:id/collections` | none | `MastodonBackend.collections`: `.own()`, or `.of()` for another account with the owner's token; without it none (see [Collections](#collections)) |
+| `GET /api/v1/accounts/:id/in_collections` | account token | `MastodonBackend.collections.withOwner()`; `403` for another account |
+| `GET /api/v1/collections/:id` | none | `MastodonBackend.collections.get()`: the collection and its accounts, or `404` |
 | `GET /api/v1/conversations`, `GET /api/v1/timelines/direct` | account token | `MastodonBackend.conversations`: `.all()` and `.posts()`; without it `[]` (see [Conversations](#conversations)) |
 | `GET /api/v1/notifications` | account token | `MastodonBackend.notifications()` |
 | `GET /api/v2/notifications` | account token | `MastodonBackend.notificationGroups()`, as `GroupedNotificationsResults`; without it, `.notifications()`, each in a group of its own (see [Grouped notifications](#grouped-notifications)) |
@@ -1073,6 +1083,44 @@ and read the posts of each list alone. A list MUST NOT be sent to anyone.
   puts them in the query, with `account_ids[]` for each account.
 - `lists/:id/accounts` has 40 accounts by default and 80 at most. `limit=0` gives
   all of them with no `Link`, which Ice Cubes and Tusky ask for.
+
+### Collections
+
+[Collections](https://docs.joinmastodon.org/methods/collections/) are public lists of
+accounts that their curator recommends (Mastodon 4.6). Each account must agree first
+([how](activitypub.md#collections-of-accounts)).
+
+- **Apps do not show them yet.** They look for `api_versions.mastodon` 10 or higher.
+  This package reports a lower version until it has all that the higher one says.
+- **A guest** is a request without a token, or with an app-level one. A guest gets the
+  owner's collections without the accounts that did not agree yet, and in the list
+  only those that are `discoverable`. A guest MUST NOT make this deployment send a
+  request, so the collections of another account are an empty list, or `404`.
+- **The owner** also gets what is `pending`, the collections of other accounts from
+  their servers, and with `in_collections` those that have the owner.
+- **Ids.** A collection of the owner has decimal digits, and another one `c_` with its
+  address in base64url. The id of an item is the id of its account, which can be in a
+  collection only once.
+- **Pages** have an `offset`, as in Mastodon, with 40 collections by default and 80 at
+  most. `Link` has the next and the previous page.
+- **Settings.** `name` is necessary and has at most 40 characters, `description` 100.
+  `tag_name` is one hashtag. `language`, `sensitive` and `discoverable` can be absent;
+  the last one is then `true`. An absent parameter of a `PATCH` changes nothing. Wrong
+  settings are `422`, with an object in `error`, as in Mastodon. `PUT` does the same
+  as `PATCH`, because Mastodon's own web app sends it.
+- **Limits.** At most 10 collections, with 25 accounts each.
+- **To add an account** asks it, and it is `pending` until it answers. One whose policy
+  does not permit it is `403`. With `account_ids[]` in a new collection, all of them
+  are asked, or nothing is made.
+- **`DELETE .../items/:item_id`** takes an account out. **`POST .../revoke`** takes the
+  owner out, also of a collection of someone else; for another account it is `403`.
+- `description` is never `null`, because Ice Cubes cannot read a collection without
+  it. The text of another server is sanitized like a post.
+- `feature_approval` in each `Account` says who can put it in a collection. Phanpy
+  offers only accounts with `current_user` `automatic` or `manual`.
+- **Not there:** the limits in `Instance.configuration` and in the role, the
+  notifications `added_to_collection` and `collection_update`, collections in a post
+  or in a search, and `collection_ids` in a report.
 
 ### Conversations
 
@@ -1377,7 +1425,8 @@ for the full cursor contract (`max_received_at`/`since_received_at`/
   `group` and `fields` (`PropertyValue` attachments, sanitized,
   `verified_at: null`), and the counts are the `totalItems` of the actor's
   `followers`, `following` and `outbox` collections. A count that is not known
-  yet is `0`. Without a `published`, `created_at` is when the backend first saw
+  yet is `0`. `feature_approval` is empty, with `current_user` `missing`, when the
+  document says nothing about it. Without a `published`, `created_at` is when the backend first saw
   the account (`firstSeenAt`), as in Mastodon: `@dwk/activitypub` gives the
   earliest follow, received activity or read of the actor document. For an
   account that the backend never saw, it is the current time.

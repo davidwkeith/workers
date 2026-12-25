@@ -42,6 +42,8 @@ export type {
   BackendProfileField,
   BackendProfileUpdate,
   BackendCursorPage,
+  BackendFeatureApproval,
+  BackendFeatureGroup,
   BackendGroupQuery,
   BackendHashtag,
   BackendHeldPost,
@@ -76,6 +78,16 @@ export type {
   Visibility,
 } from "./backend.js";
 export { MAX_PINNED_STATUSES, repeatSeconds } from "./backend.js";
+export {
+  COLLECTION_LIMITS,
+  type BackendCollection,
+  type BackendCollectionItem,
+  type BackendCollectionItemState,
+  type BackendCollectionPage,
+  type BackendCollections,
+  type BackendCollectionSettings,
+  type BackendOffsetQuery,
+} from "./backend-collections.js";
 export type {
   BackendConversation,
   BackendConversations,

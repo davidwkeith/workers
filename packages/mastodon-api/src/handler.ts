@@ -26,6 +26,7 @@ import {
   handleUserinfo,
 } from "./accounts-more.js";
 import { handleCreateApp, handleVerifyAppCredentials } from "./apps.js";
+import { COLLECTION_ID_ROUTES, COLLECTION_ROUTES } from "./collections.js";
 import type { MastodonApiConfig, MastodonHandlerEnv } from "./config.js";
 import {
   handleConversations,
@@ -202,6 +203,7 @@ const ROUTES: ReadonlyMap<string, RouteHandler> = new Map<string, RouteHandler>(
     ["GET /api/v1/timelines/direct", handleDirectTimeline],
     ["GET /api/v1/conversations", handleConversations],
     ["GET /api/v1/followed_tags", handleFollowedTags],
+    ...COLLECTION_ROUTES,
     ["GET /api/v1/endorsements", handleEndorsements],
     ["GET /api/v1/featured_tags", handleOwnFeaturedTags],
     ["POST /api/v1/featured_tags", handleCreateFeaturedTag],
@@ -443,6 +445,7 @@ const DYNAMIC_ROUTES: readonly [string, RegExp, DynamicRouteHandler][] = [
     /^\/api\/v1\/follow_requests\/([^/]+)\/reject$/,
     (ctx, id) => handleFollowRequestRespond(ctx, id, "reject"),
   ],
+  ...COLLECTION_ID_ROUTES,
   ...FILTER_V1_ID_ROUTES,
   ...FILTER_ID_ROUTES,
 ];

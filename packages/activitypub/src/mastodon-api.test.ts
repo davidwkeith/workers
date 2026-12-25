@@ -327,7 +327,15 @@ describe("buildMastodonBackend", () => {
           actor: testEnv.ACTOR,
         }).account()
       ).settings;
-    expect(await settings()).toEqual({ locked: false, discoverable: true });
+    expect(await settings()).toEqual({
+      locked: false,
+      discoverable: true,
+      featureApproval: {
+        automatic: ["public"],
+        manual: [],
+        currentUser: "automatic",
+      },
+    });
     expect(
       await settings({
         manuallyApprovesFollowers: true,
@@ -339,6 +347,7 @@ describe("buildMastodonBackend", () => {
     ).toEqual({
       locked: true,
       discoverable: false,
+      featureApproval: { automatic: [], manual: [], currentUser: "denied" },
       showFeatured: true,
       showMedia: false,
       showMediaReplies: false,

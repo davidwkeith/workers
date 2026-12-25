@@ -93,6 +93,9 @@ removed from `conformance/mastodon-client-api/calls.json`; else CI fails. Run
   only the backend knows that it is one.
 - **Lists (`lists.ts`).** Read each parameter of a write from the body and from the
   query: Ice Cubes sends no body. The backend decides who can be in a list.
+- **Collections (`collections.ts`) are public, and a guest starts no request.** Only
+  `reader()` decides who is the owner there. Give `own()` and `get()` what it says, and
+  call `of()` for the owner alone. Never confuse them with `lists.ts`, which is private.
 - **Featured accounts and hashtags (`featured.ts`) are public.** Never answer there with
   something that the owner did not choose to show, and never let a read of them make the
   backend ask another server.
