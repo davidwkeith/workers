@@ -258,7 +258,8 @@ real logic with colocated tests — there are no remaining `501 Not Implemented`
 stubs. The first group of 20 packages is stable at `1.0.0`; the others are on
 `1.0.0-beta.N`. Per-standard conformance (micropub.rocks, webmention.rocks, Solid)
 is tracked in [`conformance/status.json`](conformance/status.json) and gates each
-stable (`>=1.0.0`) release. [`RELEASING.md`](RELEASING.md) has the groups.
+stable (`>=1.0.0`) release. [`scripts/release-group.mjs`](scripts/release-group.mjs)
+lists the groups, and [`RELEASING.md`](RELEASING.md) describes the process.
 
 ## Documentation
 

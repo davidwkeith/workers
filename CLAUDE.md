@@ -33,10 +33,10 @@ Per-package conformance and integration status lives in
 `conformance/webdav-qa.md`). Plain-data libs that declare no bindings carry
 `integration: not-applicable` — they have no deployed lifecycle to run.
 
-`@dwk/webdav` and `@dwk/mastodon-api` are the packages still landing in
-increments; each package's own `CLAUDE.md` and `spec/packages/<name>.md` state
-where it stands. When changing behaviour, the authoritative requirements are the
-per-package specs under `spec/packages/`, not guesswork.
+`@dwk/mastodon-api` is the package still landing in increments. Each package's
+own `CLAUDE.md` and `spec/packages/<name>.md` state where it stands. When changing
+behaviour, the authoritative requirements are the per-package specs under
+`spec/packages/`, not guesswork.
 
 ## Commands
 
