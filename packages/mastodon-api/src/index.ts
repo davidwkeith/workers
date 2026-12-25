@@ -53,6 +53,7 @@ export type {
   BackendNotificationRequest,
   BackendPageQuery,
   BackendPolicyState,
+  BackendPollInput,
   BackendPublicFilter,
   BackendEntry,
   BackendActorProfile,
@@ -106,6 +107,13 @@ export {
   type StreamSocket,
 } from "./streaming.js";
 export type { PushPolicy } from "./store.js";
+export {
+  isPollEnded,
+  isSamePoll,
+  readPoll,
+  type Poll,
+  type PollOption,
+} from "./poll.js";
 export { mastodonError, RetryLaterError } from "./errors.js";
 export {
   encodeSnowflake,

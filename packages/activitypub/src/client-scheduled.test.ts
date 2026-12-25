@@ -130,9 +130,16 @@ describe("a scheduled post", () => {
     expect(await page.text()).not.toContain("psst");
   });
 
-  it("goes out from an alarm on a cold isolate", async () => {
+  it("goes out from an alarm on a cold isolate, with its poll", async () => {
     const owner = await makeWriter();
-    await owner.schedule();
+    await owner.schedule({
+      poll: {
+        options: ["a", "b"],
+        expiresIn: 300,
+        multiple: false,
+        hideTotals: false,
+      },
+    });
     await owner.arrive();
     vi.stubGlobal("fetch", async () => new Response(null, { status: 202 }));
     try {
@@ -146,7 +153,17 @@ describe("a scheduled post", () => {
     } finally {
       vi.unstubAllGlobals();
     }
-    expect(texts(await owner.outbox())).toEqual(["<p>later</p>"]);
+    const [activity] = await owner.outbox();
+    expect(texts([activity!])).toEqual(["<p>later</p>"]);
+    // The time to vote starts when the post goes out.
+    const endTime = Date.parse(activity!.published as string) + 300_000;
+    expect(activity!.object).toMatchObject({
+      type: "Question",
+      endTime: new Date(endTime).toISOString(),
+    });
+    expect(await owner.sql(`SELECT next_at FROM poll_update`)).toEqual([
+      { next_at: endTime },
+    ]);
   });
 
   it("arms the alarm for the first of them", async () => {

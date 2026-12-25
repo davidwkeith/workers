@@ -23,6 +23,7 @@ import {
   type ActorIris,
   type JsonValue,
 } from "./as2.js";
+import { pollFields } from "./client-polls.js";
 
 /** Attachment media kinds a post may carry (AS2 `Document` subtypes). */
 export const ATTACHMENT_TYPES = [
@@ -78,6 +79,17 @@ export interface PostAttachment {
   readonly focalPoint?: readonly [x: number, y: number];
 }
 
+/** The poll of a post. */
+export interface PostPoll {
+  readonly options: readonly string[];
+  /** Whether one person can choose more than one option. */
+  readonly multiple: boolean;
+  /** Nobody sees the votes for each option before the end. */
+  readonly hideTotals: boolean;
+  /** How long it is open, in seconds. */
+  readonly expiresIn: number;
+}
+
 /**
  * The canonical publish shape accepted by `POST <actor>/publish` (and, later,
  * the micropub adapter and the `activitypub_publish` MCP tool). One input, one
@@ -131,6 +143,11 @@ export interface PostInput {
    */
   readonly bto?: readonly string[];
   /**
+   * A poll (AS2 `Question`). Only a Mastodon app can send one:
+   * {@link parseAppPost} reads it, and {@link parsePostInput} does not.
+   */
+  readonly poll?: PostPoll;
+  /**
    * ISO-8601 publish timestamp override. Defaults to `now`; used to backdate
    * backfilled historical content so it doesn't sort as newly posted (#451).
    */
@@ -148,6 +165,7 @@ export const POST_CONTEXT: readonly JsonValue[] = [
     toot: "http://joinmastodon.org/ns#",
     sensitive: "as:sensitive",
     blurhash: "toot:blurhash",
+    votersCount: "toot:votersCount",
     focalPoint: { "@container": "@list", "@id": "toot:focalPoint" },
   },
 ];
@@ -260,6 +278,17 @@ function parseAttachment(
     attachment.focalPoint = focus as unknown as readonly [number, number];
   }
   return attachment;
+}
+
+/**
+ * The same for a post from a Mastodon app, which can have a poll. The adapter made
+ * this body, so the poll is good.
+ */
+export function parseAppPost(value: unknown): ParsedPostInput {
+  const parsed = parsePostInput(value);
+  if (!parsed.ok) return parsed;
+  const { poll } = value as { poll?: PostPoll };
+  return poll ? { ok: true, input: { ...parsed.input, poll } } : parsed;
 }
 
 /**
@@ -573,6 +602,12 @@ export function buildPostObject(
       }
       return entry;
     });
+  }
+  if (input.poll !== undefined) {
+    const { poll } = input;
+    const endsAt = Date.parse(ids.published) + poll.expiresIn * 1000;
+    object.type = "Question";
+    Object.assign(object, pollFields(poll, new Date(endsAt).toISOString()));
   }
   if (input.tags !== undefined || input.mentions !== undefined) {
     object.tag = [

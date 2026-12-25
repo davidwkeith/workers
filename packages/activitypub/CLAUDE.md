@@ -143,6 +143,12 @@ Also contributes a read-only `@dwk/mcp` tool (`createActivitypubMcpTools` →
   row with a post is deleted.
 - **Pinned posts.** `<actor>/collections/featured` is public. `#pinnedPosts` checks
   at each read that anyone can read the post; never serve the `Pin` rows without it.
+- **Polls.** The results are in the stored `Question` itself: change them only with
+  `ClientPolls.store`, never in a second place. A vote is a secret: `#receiveVote` and
+  `#receivePollResults` run before `#storeInbox`, `#maybeForward` and the `Group`
+  announce, so keep them first. Never write a vote or an `Update` with results to the
+  outbox. The alarm sends results with no `#config`, so use `#iris()` there. A post
+  from an app is read with `parseAppPost`: `parsePostInput` drops the poll.
 - **Reports by the owner.** `#clientReport` sends the `Flag` straight to the
   account's own inbox. Never write one to the outbox, or send it with
   `#deliverAddressed`: followers would get it. `GET <actor>/reports` has only what
