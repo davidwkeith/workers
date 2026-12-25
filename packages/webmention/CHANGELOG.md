@@ -1,5 +1,22 @@
 # @dwk/webmention
 
+## 1.0.1
+
+### Patch Changes
+
+- 65a4e40: The inbox has limits, so that other sites cannot fill the database.
+
+  - `source`, `target` and the links of an author can have 2048 characters, and the name of an author 200. An author link that is not `http(s)` is left out.
+  - `createD1Inbox` takes 1000 mentions in 24 hours, and `list()` gives the newest 1000. Change this with `dailyLimit` and `listLimit`.
+
+- 6d6d6db: A stored mention stays when its source has a problem. The queue consumer removes it only when the source has no link any more, or answers `404` or `410`. When the source does not answer, or answers `408`, `429` or `5xx`, the check runs again later.
+- Updated dependencies [78a5c2b]
+- Updated dependencies [2fb1404]
+- Updated dependencies [88810b3]
+- Updated dependencies [dce8ea5]
+  - @dwk/safe-fetch@1.0.1
+  - @dwk/mf2@1.0.1
+
 ## 1.0.0
 
 ### Minor Changes

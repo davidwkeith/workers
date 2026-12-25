@@ -51,8 +51,9 @@ jobs:
         with:
           # Node 24 so the @dwk/server SQLite shims (built-in `node:sqlite`) run
           # flag-free; matches ci.yml.
+          # No `cache:`: a release installs from the registry, not from what another
+          # workflow stored.
           node-version: 24
-          cache: pnpm
           registry-url: "https://registry.npmjs.org"
 
       # Trusted Publishing (OIDC) needs npm >= 11.5.1; don't rely on whatever

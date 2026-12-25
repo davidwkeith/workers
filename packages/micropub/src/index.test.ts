@@ -3140,6 +3140,159 @@ describe("@dwk/micropub fediverse syndication", () => {
       },
     ]);
   });
+
+  describe("a post that is not open to the public", () => {
+    const OBJECT = "https://social.example/users/alice/outbox/3/object";
+    const setup = (answer: () => Response | Promise<Response>) => {
+      const calls: Record<string, unknown>[] = [];
+      const waited: Promise<unknown>[] = [];
+      const fediverseHandler = createMicropub({
+        baseUrl: BASE,
+        me: ME,
+        fediverse: {
+          publishUrl: "https://social.example/users/alice/publish",
+          publishToken: "s3cret",
+          fetch: async (_input, init) => {
+            calls.push(
+              JSON.parse(String(init?.body)) as Record<string, unknown>,
+            );
+            return answer();
+          },
+        },
+      });
+      const send = async (scope: string, body: unknown) => {
+        const auth = await authHeaders(
+          await mintToken(scope),
+          "POST",
+          MICROPUB,
+        );
+        return fediverseHandler(
+          new Request(MICROPUB, {
+            method: "POST",
+            headers: { "content-type": "application/json", ...auth },
+            body: JSON.stringify(body),
+          }),
+          harness,
+          {
+            waitUntil: (p: Promise<unknown>) => {
+              waited.push(p);
+            },
+          } as unknown as ExecutionContext,
+        );
+      };
+      const create = async (properties: Record<string, unknown[]>) => {
+        const res = await send("create", {
+          type: ["h-entry"],
+          properties: {
+            content: ["For a few"],
+            "mp-syndicate-to": [FEDIVERSE_TARGET_UID],
+            ...properties,
+          },
+        });
+        expect(res.status).toBe(201);
+        return res.headers.get("location")!;
+      };
+      const syndicationOf = async (url: string) =>
+        (await createMicropubStore(harness).getPost(url))?.properties
+          .syndication;
+      return { calls, waited, send, create, syndicationOf };
+    };
+    const created = () =>
+      Response.json({ object: { id: OBJECT } }, { status: 201 });
+
+    it("gets no copy on create", async () => {
+      const { calls, waited, create } = setup(created);
+      await create({ "post-status": ["draft"] });
+      await create({ visibility: ["private"] });
+      await create({ visibility: ["contacts"] });
+      await Promise.all(waited);
+      expect(calls).toEqual([]);
+      await create({ visibility: ["unlisted"] });
+      await Promise.all(waited);
+      expect(calls).toMatchObject([{ kind: "note", visibility: "unlisted" }]);
+    });
+
+    it.each([
+      { visibility: ["private"] },
+      { visibility: ["contacts"] },
+      { "post-status": ["draft"] },
+      { visibility: ["private"], syndication: [] },
+    ])("loses its copy on an update to %j", async (replace) => {
+      const { calls, waited, send, create, syndicationOf } = setup(created);
+      const url = await create({});
+      await Promise.all(waited);
+      expect(await syndicationOf(url)).toEqual([OBJECT]);
+      calls.length = 0;
+
+      // An edit that leaves it open keeps the copy.
+      await send("update", {
+        action: "update",
+        url,
+        replace: { content: ["Edited"] },
+      });
+      await Promise.all(waited);
+      expect(calls).toEqual([]);
+
+      const res = await send("update", { action: "update", url, replace });
+      expect(res.status).toBe(204);
+      await Promise.all(waited);
+      expect(calls).toMatchObject([{ type: "Delete", object: OBJECT }]);
+      expect((await syndicationOf(url)) ?? []).toEqual([]);
+    });
+
+    it("tries again at the next update when the outbox gave an error", async () => {
+      let answer = created;
+      const { calls, waited, send, create, syndicationOf } = setup(() =>
+        answer(),
+      );
+      const url = await create({});
+      await Promise.all(waited);
+      answer = () => new Response("no", { status: 503 });
+      const update = async (replace: Record<string, unknown[]>) => {
+        calls.length = 0;
+        await send("update", { action: "update", url, replace });
+        await Promise.all(waited);
+      };
+      await update({ visibility: ["private"] });
+      expect(await syndicationOf(url)).toEqual([OBJECT]);
+      answer = created;
+      await update({ content: ["Edited"] });
+      expect(calls).toMatchObject([{ type: "Delete", object: OBJECT }]);
+      expect(await syndicationOf(url)).toBeUndefined();
+    });
+
+    it.each(["update", "delete"])(
+      "loses a copy that was still on its way at the time of the %s",
+      async (action) => {
+        let publish = (): void => {};
+        const published = new Promise<void>((resolve) => {
+          publish = resolve;
+        });
+        const { calls, waited, send, create, syndicationOf } = setup(
+          async () => {
+            await published;
+            return created();
+          },
+        );
+        const url = await create({});
+        const res = await send(action, {
+          action,
+          url,
+          ...(action === "update"
+            ? { replace: { visibility: ["private"] } }
+            : {}),
+        });
+        expect(res.status).toBe(204);
+        publish();
+        await Promise.all(waited);
+        expect(calls).toMatchObject([
+          { kind: "note" },
+          { type: "Delete", object: OBJECT },
+        ]);
+        expect(await syndicationOf(url)).toBeUndefined();
+      },
+    );
+  });
 });
 
 describe("@dwk/micropub opt-in Bearer tokens", () => {

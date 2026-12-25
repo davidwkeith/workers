@@ -29,7 +29,7 @@ import {
 import { createDidWebResolver } from "./did-web.js";
 import { checkValidityPeriod, validateCredential } from "./credential.js";
 import { VcLogEvent } from "./log.js";
-import { safeFetchJson, SsrfError } from "@dwk/safe-fetch";
+import { readBodyCapped, safeFetchJson, SsrfError } from "@dwk/safe-fetch";
 import {
   buildEncodedList,
   buildStatusEntry,
@@ -130,9 +130,16 @@ function statusListUrl(
   return `${config.statusListEndpoint}/${purpose}`;
 }
 
+/** The largest request body to read. */
+const MAX_BODY_BYTES = 256 * 1024;
+
 async function isObjectBody(request: Request): Promise<JsonObject | null> {
   try {
-    const body = (await request.json()) as unknown;
+    const text = await readBodyCapped(
+      new Response(request.body),
+      MAX_BODY_BYTES,
+    );
+    const body = JSON.parse(text ?? "") as unknown;
     if (body !== null && typeof body === "object" && !Array.isArray(body)) {
       return body as JsonObject;
     }
@@ -304,7 +311,10 @@ async function handleVerify(
   const validity = checkValidityPeriod(doc);
   if (validity !== null) errors.push(`credential is ${validity}`);
 
-  const status = await checkStatus(doc, env, config);
+  // Only when the issuer signed it: the address of the list is in the credential.
+  const status = proofResult.verified
+    ? await checkStatus(doc, env, config)
+    : { checked: false, revoked: false };
   if (status.error !== undefined) warnings.push(status.error);
   if (status.checked && status.revoked) {
     errors.push(

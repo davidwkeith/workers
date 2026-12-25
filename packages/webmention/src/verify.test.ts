@@ -293,7 +293,7 @@ describe("verifySource fetchAllowedHosts (local-dev opt-in, issue #257)", () => 
         fetch: fetchImpl,
         fetchAllowedHosts: ["localhost:4321"],
       }),
-    ).toEqual({ links: false, status: 0 });
+    ).toEqual({ links: false, unread: true, status: 0 });
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 });

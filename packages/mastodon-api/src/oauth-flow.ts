@@ -42,20 +42,6 @@ function registeredClientName(record: ClientRecord): string {
   return typeof value === "string" ? value : "";
 }
 
-/** Redirect back to the client with OAuth error parameters (RFC 6749 §4.1.2.1). */
-function errorRedirect(
-  redirectUri: string,
-  error: string,
-  description: string,
-  state: string | null,
-): Response {
-  const location = new URL(redirectUri);
-  location.searchParams.set("error", error);
-  location.searchParams.set("error_description", description);
-  if (state !== null) location.searchParams.set("state", state);
-  return Response.redirect(location.toString(), 302);
-}
-
 function escapeHtml(text: string): string {
   return text
     .replaceAll("&", "&amp;")
@@ -96,25 +82,18 @@ export async function handleAuthorize(ctx: RouteContext): Promise<Response> {
     return mastodonError(400, "Redirect URI is not registered for this client");
   }
 
+  // The other faults of a request do not redirect either. Anyone can register
+  // an app, so before the owner decides, the address can be any site
+  // (RFC 9700 § 4.11.2).
   if (params.get("response_type") !== "code") {
-    return errorRedirect(
-      redirectUri,
-      "unsupported_response_type",
-      "only `code` is supported",
-      state,
-    );
+    return mastodonError(400, "Only the response type `code` is supported");
   }
 
   // PKCE is supported, not required (Mastodon ≥4.3): S256 only.
   const codeChallenge = params.get("code_challenge");
   const challengeMethod = params.get("code_challenge_method");
   if (codeChallenge && challengeMethod !== "S256") {
-    return errorRedirect(
-      redirectUri,
-      "invalid_request",
-      "code_challenge_method must be S256",
-      state,
-    );
+    return mastodonError(400, "code_challenge_method must be S256");
   }
 
   const scope = params.get("scope") || registeredScope(client);

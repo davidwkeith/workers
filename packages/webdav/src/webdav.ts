@@ -698,6 +698,11 @@ async function copyMove(
   if (isCollectionPath(ctx.path) && destination.startsWith(ctx.path)) {
     return problem(409, "Cannot copy or move a collection into itself");
   }
+  // Nor can a resource replace a collection that it is in: to overwrite is to
+  // delete the destination first (§9.8.4 / §9.9.3), and the source with it.
+  if (isCollectionPath(destination) && ctx.path.startsWith(destination)) {
+    return problem(409, "Cannot replace a collection with its own member");
+  }
 
   const depth =
     method === "COPY" ? depthOf(ctx.request, "infinity") : "infinity";

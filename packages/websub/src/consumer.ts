@@ -9,8 +9,8 @@
  *   confirmed unsubscribe, remove it. A subscription row is created only after
  *   verification succeeds, so an unverified callback never lands in the store.
  * - **distribute** — the fan-out *planner*: prune expired leases, fetch the
- *   topic's current content **once**, then enqueue one **deliver** job per active
- *   subscriber (inlining the snapshot, or staging it in R2 when it is too large
+ *   topic's current content **once**, then, when it is not what went out last,
+ *   enqueue one **deliver** job per active subscriber (inlining the snapshot, or staging it in R2 when it is too large
  *   to inline).
  * - **deliver** — POST the snapshot to one subscriber's callback (signed when a
  *   secret is set). A failed POST retries on this subscriber's own queue
@@ -199,6 +199,16 @@ function requireQueue(env: WebSubEnv): Queue<WebSubJob> {
   return env.WEBSUB_QUEUE;
 }
 
+/** A digest of what a delivery sends: the type and the body. */
+async function contentDigest(content: TopicContent): Promise<string> {
+  const type = new TextEncoder().encode(`${content.contentType}\n`);
+  const bytes = new Uint8Array(type.length + content.body.length);
+  bytes.set(type);
+  bytes.set(content.body, type.length);
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  return btoa(String.fromCharCode(...new Uint8Array(digest)));
+}
+
 /**
  * Plan a distribution: choose an inline vs. R2-staged payload for the snapshot,
  * then enqueue one deliver job per subscriber. Throws (so the distribute job
@@ -324,13 +334,24 @@ export function createWebSubQueueConsumer(
           });
           if (result.confirmed) {
             if (job.mode === "subscribe") {
-              await store.upsert({
+              const stored = await store.upsert({
                 callback: job.callback,
                 topic: job.topic,
                 secret: job.secret,
                 leaseSeconds: job.leaseSeconds,
                 now: clock(),
               });
+              if (stored === false) {
+                await notifyDenial(job.callback, job.topic, {
+                  reason: "too_many_subscriptions",
+                  fetch: resolved.fetch,
+                  logger: resolved.logger,
+                  metrics: resolved.metrics,
+                  fetchAllowedHosts: resolved.fetchAllowedHosts,
+                });
+                message.ack();
+                continue;
+              }
               emit(resolved, "info", WebSubLogEvent.SubscriptionActivated, {
                 callbackHost: hostFromUrl(job.callback),
                 topicHost: hostFromUrl(job.topic),
@@ -401,6 +422,15 @@ export function createWebSubQueueConsumer(
           message.ack();
           continue;
         }
+        // Anyone can ping the hub, so the same content goes out one time only.
+        const digest = await contentDigest(fetched.content);
+        if ((await store.getDigest?.(job.topic)) === digest) {
+          emit(resolved, "info", WebSubLogEvent.DeliverySkipped, {
+            topicHost: hostFromUrl(job.topic),
+          });
+          message.ack();
+          continue;
+        }
         // Enqueue one deliver job per subscriber. Each retries on its own queue
         // checkpoint, so a callback down for a while no longer misses the update
         // and a large subscriber set no longer blows one invocation's subrequest
@@ -412,6 +442,7 @@ export function createWebSubQueueConsumer(
           fetched.content,
           subscribers,
         );
+        await store.setDigest?.(job.topic, digest);
         message.ack();
       } catch (err) {
         // A store/queue failure must not retry silently — name the kind and

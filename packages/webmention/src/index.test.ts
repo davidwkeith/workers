@@ -1,5 +1,7 @@
+import { env as testEnv } from "cloudflare:test";
 import { describe, it, expect, vi } from "vitest";
 import {
+  createD1Inbox,
   createWebmention,
   createWebmentionQueueConsumer,
   type InboxStore,
@@ -298,11 +300,59 @@ describe("createWebmentionQueueConsumer", () => {
     expect(acks).toEqual([0]);
   });
 
+  it("removes a mention only when its source is gone or has no link", async () => {
+    const mention = {
+      source: "https://other.example/p",
+      target: "https://example.com/article",
+    };
+    const check = async (fetchImpl: FetchLike) => {
+      const inbox = new MemoryInbox();
+      await inbox.store({ ...mention, verifiedAt: 1 });
+      const consumer = createWebmentionQueueConsumer({
+        ...config,
+        inbox,
+        fetch: fetchImpl,
+      });
+      const { batch, acks } = batchOf([mention]);
+      await consumer(batch, {} as WebmentionEnv, ctx);
+      return [(await inbox.list()).length, acks.length];
+    };
+    const answer = (status: number) => async () => new Response("", { status });
+    for (const status of [404, 410]) {
+      expect([status, await check(answer(status))]).toEqual([status, [0, 1]]);
+    }
+    for (const status of [401, 403, 451]) {
+      expect([status, await check(answer(status))]).toEqual([status, [1, 1]]);
+    }
+    for (const status of [429, 500, 503]) {
+      expect([status, await check(answer(status))]).toEqual([status, [1, 0]]);
+    }
+    expect(
+      await check(async () => {
+        throw new Error("network");
+      }),
+    ).toEqual([1, 0]);
+    expect(
+      await check(async () => new Response("x".repeat(3 * 1024 * 1024))),
+    ).toEqual([1, 1]);
+    // Refused each time: a private address, and redirects without end.
+    for (const location of [
+      "http://127.0.0.1/",
+      "https://other.example/again",
+    ]) {
+      expect(
+        await check(
+          async () =>
+            new Response(null, { status: 302, headers: { location } }),
+        ),
+      ).toEqual([1, 1]);
+    }
+  });
+
   it("retries a job when verification throws", async () => {
     const fetchImpl: FetchLike = vi.fn(async () => {
       throw new Error("boom");
     });
-    // Force the catch path: even the fallback inbox.remove rejects.
     const throwingInbox: InboxStore = {
       store: () => Promise.reject(new Error("db down")),
       remove: () => Promise.reject(new Error("db down")),
@@ -345,6 +395,33 @@ describe("createWebmentionQueueConsumer", () => {
     const { batch, retryDelays } = batchOf([job, job, job, job], [1, 2, 3, 20]);
     await consumer(batch, {} as WebmentionEnv, ctx);
     expect(retryDelays).toEqual([30, 60, 120, 3600]);
+  });
+
+  it("waits for hours when the inbox takes no new mentions today", async () => {
+    const consumer = createWebmentionQueueConsumer({
+      ...config,
+      inbox: createD1Inbox(
+        (testEnv as unknown as WebmentionEnv).WEBMENTION_INBOX!,
+        {
+          table: "wm_daily",
+          dailyLimit: 1,
+        },
+      ),
+      fetch: async () =>
+        new Response('<a href="https://example.com/article">x</a>', {
+          headers: { "content-type": "text/html" },
+        }),
+    });
+    const { batch, acks, retryDelays } = batchOf(
+      ["a", "b"].map((name) => ({
+        source: `https://other.example/${name}`,
+        target: "https://example.com/article",
+      })),
+    );
+    await consumer(batch, {} as WebmentionEnv, ctx);
+    expect(acks).toEqual([0]);
+    // Longer than a day with the three tries of a queue.
+    expect(retryDelays).toEqual([9 * 3600]);
   });
 
   it("fails loudly when no inbox is configured", async () => {

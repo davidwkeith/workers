@@ -83,6 +83,30 @@ describe("entryToFediversePost", () => {
     expect(mapped.audience).toBe(GROUP);
   });
 
+  it("maps only an entry that is published, and public or unlisted", () => {
+    const visibilityOf = (properties: Record<string, unknown[]>) => {
+      const mapped = entryToFediversePost(
+        entry({ content: ["x"], ...properties }),
+      );
+      return typeof mapped === "string" ? "none" : mapped.visibility;
+    };
+    expect(visibilityOf({ "post-status": ["published"] })).toBeUndefined();
+    expect(visibilityOf({ visibility: ["public"] })).toBeUndefined();
+    expect(visibilityOf({ visibility: ["unlisted"] })).toBe("unlisted");
+    const closedOnes: Record<string, unknown[]>[] = [
+      { "post-status": ["draft"] },
+      { "post-status": ["Draft"] },
+      { "post-status": ["draft"], visibility: ["public"] },
+      { visibility: ["private"] },
+      { visibility: ["contacts"] },
+      { visibility: ["public", "private"] },
+      { visibility: [{ value: "public" }] },
+    ];
+    for (const closed of closedOnes) {
+      expect(visibilityOf(closed)).toBe("none");
+    }
+  });
+
   it("rejects unmappable entries with a reason", () => {
     expect(entryToFediversePost({ type: ["h-event"], properties: {} })).toMatch(
       /h-entry/,

@@ -448,6 +448,66 @@ describe("@dwk/solid-pod WebDAV door", () => {
     });
   });
 
+  it("DELETEs and MOVEs only the collection with the same letter case", async () => {
+    await withPod(RW, async ({ call, baseUrl }) => {
+      const text = async (path: string) => {
+        const response = await call("GET", path);
+        return response.status === 200 ? await response.text() : null;
+      };
+      for (const dir of ["/Work", "/work", "/Photos"]) {
+        await call("MKCOL", dir);
+        await call("PUT", `${dir}/a.txt`, { body: dir });
+      }
+      expect((await call("DELETE", "/Work/")).status).toBe(204);
+      expect(await text("/Work/a.txt")).toBeNull();
+      expect(await text("/work/a.txt")).toBe("/work");
+
+      const rename = await call("MOVE", "/Photos/", {
+        headers: { destination: `${baseUrl}/photos/` },
+      });
+      expect(rename.status).toBe(201);
+      expect(await text("/photos/a.txt")).toBe("/Photos");
+      expect(await text("/Photos/a.txt")).toBeNull();
+    });
+  });
+
+  it("DELETEs a collection with a long path, and its members", async () => {
+    await withPod(RW, async ({ call }) => {
+      const dir = `/${"long-name-".repeat(8)}`;
+      await call("MKCOL", dir);
+      await call("PUT", `${dir}/a.txt`, { body: "a" });
+      expect((await call("DELETE", `${dir}/`)).status).toBe(204);
+      expect((await call("GET", `${dir}/a.txt`)).status).toBe(404);
+    });
+  });
+
+  it("409s a COPY/MOVE that would replace a collection with its own member", async () => {
+    await withPod(RW, async ({ call, baseUrl }) => {
+      await call("MKCOL", "/a");
+      await call("MKCOL", "/a/a");
+      await call("PUT", "/a/f.txt", { body: "f" });
+      await call("PUT", "/a/a/g.txt", { body: "g" });
+      for (const [method, from, to] of [
+        ["COPY", "/a/f.txt", "/"],
+        ["COPY", "/a/f.txt", "/a/"],
+        ["MOVE", "/a/a/", "/a/"],
+        ["MOVE", "/a/a/", "/"],
+      ] as const) {
+        const response = await call(method, from, {
+          headers: { destination: `${baseUrl}${to}` },
+        });
+        expect([method, from, to, response.status]).toEqual([
+          method,
+          from,
+          to,
+          409,
+        ]);
+      }
+      expect(await (await call("GET", "/a/f.txt")).text()).toBe("f");
+      expect(await (await call("GET", "/a/a/g.txt")).text()).toBe("g");
+    });
+  });
+
   it("refuses to overwrite without Overwrite, and refuses MOVE of the root", async () => {
     await withPod(RW, async ({ call, baseUrl }) => {
       await call("PUT", "/one.txt", { body: "1" });

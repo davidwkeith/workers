@@ -1,5 +1,6 @@
 import { describe, it, expect, afterEach } from "vitest";
 import { createServer, type Server } from "node:http";
+import { connect, type Socket } from "node:net";
 import { WebSocket as WsClient } from "ws";
 import { noopLogger } from "@dwk/log";
 
@@ -16,6 +17,8 @@ interface Harness {
 }
 
 const open: Server[] = [];
+/** The server's ends of the connections. */
+const sockets: Socket[] = [];
 
 afterEach(() => {
   for (const s of open.splice(0)) s.close();
@@ -24,6 +27,7 @@ afterEach(() => {
 function start(mounts: Mount[]): Promise<Harness> {
   const server = createServer((_req, res) => res.end());
   open.push(server);
+  server.on("connection", (socket) => sockets.push(socket));
   const detach = attachWebSocketUpgrade(server, {
     mounts,
     env: {},
@@ -44,6 +48,32 @@ function start(mounts: Mount[]): Promise<Harness> {
           }),
       });
     });
+  });
+}
+
+/** The bytes of an upgrade request for `target`, sent as it stands. */
+function upgradeHead(target: string): string {
+  return [
+    `GET ${target} HTTP/1.1`,
+    "Host: host",
+    "Connection: Upgrade",
+    "Upgrade: websocket",
+    "Sec-WebSocket-Version: 13",
+    "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==",
+    "",
+    "",
+  ].join("\r\n");
+}
+
+/** The raw answer to an upgrade request for `target`. */
+function rawUpgrade(origin: string, target: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const socket = connect(Number(new URL(origin).port), "127.0.0.1");
+    let answer = "";
+    socket.on("data", (chunk) => (answer += chunk.toString()));
+    socket.on("close", () => resolve(answer));
+    socket.on("error", reject);
+    socket.write(upgradeHead(target));
   });
 }
 
@@ -101,6 +131,45 @@ describe("attachWebSocketUpgrade rejections", () => {
       },
     ]);
     try {
+      expect((await failedUpgrade(`${h.origin}/elsewhere`)).status).toBe(404);
+    } finally {
+      await h.close();
+    }
+  });
+
+  it("returns 400 for a request target that is not a URL", async () => {
+    const h = await start([]);
+    try {
+      expect(await rawUpgrade(h.origin, "//")).toMatch(/^HTTP\/1\.1 400 /);
+      expect((await failedUpgrade(`${h.origin}/elsewhere`)).status).toBe(404);
+    } finally {
+      await h.close();
+    }
+  });
+
+  it("continues when a client disconnects while the handler works", async () => {
+    let started!: () => void;
+    const working = new Promise<void>((resolve) => (started = resolve));
+    let finish!: (response: Response) => void;
+    const h = await start([
+      {
+        name: "slow",
+        reservedPaths: ["/sub"],
+        handler: () => {
+          started();
+          return new Promise<Response>((resolve) => (finish = resolve));
+        },
+      },
+    ]);
+    try {
+      const client = connect(Number(new URL(h.origin).port), "127.0.0.1");
+      client.write(upgradeHead("/sub"));
+      await working;
+      const upgraded = sockets.at(-1)!;
+      const closed = new Promise((resolve) => upgraded.once("close", resolve));
+      client.resetAndDestroy();
+      await closed;
+      finish(new Response("late", { status: 401 }));
       expect((await failedUpgrade(`${h.origin}/elsewhere`)).status).toBe(404);
     } finally {
       await h.close();

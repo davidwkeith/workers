@@ -242,7 +242,10 @@ describe("conversations", () => {
     }
     await send(ALICE, "not me", { to: [BOB], tag: [] }, { to: [BOB] });
     await send(ALICE, "an event", { type: "Event" });
-    await send(ALICE, "not hers", { id: `${BOB}/1` });
+    // Refused: the address is on the server of someone else.
+    await expect(
+      send(ALICE, "not hers", { id: "https://other.example/1" }),
+    ).rejects.toThrow("403");
     await write([PUBLIC, ALICE], "public");
     await write([`${me}/followers`, ALICE], "followers");
     for (const field of ["audience", "bto", "bcc"]) {

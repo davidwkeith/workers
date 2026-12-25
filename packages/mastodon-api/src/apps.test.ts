@@ -47,6 +47,27 @@ describe("POST /api/v1/apps", () => {
     ]);
   });
 
+  it("rejects a redirect URI that a browser runs or reads itself", async () => {
+    for (const uri of [
+      "javascript:alert(1)",
+      "JavaScript://x.example/%0aalert(1)",
+      "data:text/html,x",
+      "file:///etc/hosts",
+    ]) {
+      const res = await api()(
+        new Request("https://owner.example/api/v1/apps", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            client_name: "x",
+            redirect_uris: ["app://cb", uri],
+          }),
+        }),
+      );
+      expect([uri, res.status]).toEqual([uri, 422]);
+    }
+  });
+
   it("rejects a missing client_name with the Mastodon error shape", async () => {
     const res = await api()(
       new Request("https://owner.example/api/v1/apps", {
@@ -58,6 +79,19 @@ describe("POST /api/v1/apps", () => {
     expect(res.status).toBe(422);
     const body = (await res.json()) as { error: string };
     expect(body.error).toMatch(/client_name/);
+  });
+
+  it("refuses a body that is too large on each route without a token", async () => {
+    for (const path of ["/api/v1/apps", "/oauth/token", "/oauth/revoke"]) {
+      const res = await api()(
+        new Request(`https://owner.example${path}`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ client_name: "x".repeat(8 * 1024) }),
+        }),
+      );
+      expect([path, res.status]).toEqual([path, 413]);
+    }
   });
 
   it("rejects missing redirect_uris", async () => {

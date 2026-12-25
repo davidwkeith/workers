@@ -255,9 +255,11 @@ describe("a poll of someone else", () => {
     const owner = await makeVoter();
     const { id, iri } = await owner.poll();
     const forged = { oneOf: options({ Yes: 99, No: 99 }) };
-    await owner.arrive("Update", BOB, {
-      object: owner.question(iri, { ...forged, attributedTo: BOB }),
-    });
+    await expect(
+      owner.arrive("Update", BOB, {
+        object: owner.question(iri, { ...forged, attributedTo: BOB }),
+      }),
+    ).rejects.toThrow("not on the server");
     await owner.arrive("Update", ALICE, {
       object: owner.question(`${ALICE}/unknown`, forged),
     });

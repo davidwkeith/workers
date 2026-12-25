@@ -82,7 +82,10 @@ export interface InboxStore {
   store(mention: VerifiedMention): Promise<void>;
   /** Remove a mention (e.g. the source dropped the link); no-op when absent. */
   remove(source: string, target: string): Promise<void>;
-  /** List mentions, newest first; scoped to `target` when given. */
+  /**
+   * List mentions, newest first; scoped to `target` when given. A store can give
+   * only the newest ones ({@link D1InboxOptions.listLimit}).
+   */
   list(target?: string): Promise<VerifiedMention[]>;
 }
 
@@ -90,6 +93,29 @@ export interface InboxStore {
 export interface D1InboxOptions {
   /** Table name to use; created if absent. Defaults to `webmentions`. */
   readonly table?: string;
+  /**
+   * How many mentions `list()` gives, the newest first. Defaults to
+   * {@link DEFAULT_LIST_LIMIT}.
+   */
+  readonly listLimit?: number;
+  /**
+   * How many mentions can be verified in 24 hours before the inbox takes no new
+   * one, so that strangers cannot fill the database. `store()` then throws, and
+   * the queue tries again after 9 hours, as many times as its `max_retries`. After
+   * that the mention is lost, or in the dead letter queue. A mention that is there can always be updated.
+   * Defaults to {@link DEFAULT_DAILY_LIMIT}.
+   */
+  readonly dailyLimit?: number;
+}
+
+/** See {@link D1InboxOptions.listLimit}. */
+export const DEFAULT_LIST_LIMIT = 1000;
+/** See {@link D1InboxOptions.dailyLimit}. */
+export const DEFAULT_DAILY_LIMIT = 1000;
+
+/** The inbox takes no new mention now: {@link D1InboxOptions.dailyLimit}. */
+export class InboxLimitError extends Error {
+  override readonly name = "InboxLimitError";
 }
 
 interface MentionRow {
@@ -135,6 +161,8 @@ export function createD1Inbox(
   options?: D1InboxOptions,
 ): InboxStore {
   const table = options?.table ?? "webmentions";
+  const listLimit = options?.listLimit ?? DEFAULT_LIST_LIMIT;
+  const dailyLimit = options?.dailyLimit ?? DEFAULT_DAILY_LIMIT;
   // Guard the identifier: it is interpolated into DDL, so only allow a safe
   // set of characters rather than trusting the caller blindly.
   if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(table)) {
@@ -169,6 +197,12 @@ export function createD1Inbox(
               .run();
           }
         }
+        await db
+          .prepare(
+            `CREATE INDEX IF NOT EXISTS ${table}_verified_at ` +
+              `ON ${table} (verified_at)`,
+          )
+          .run();
       });
     return ready;
   };
@@ -176,12 +210,16 @@ export function createD1Inbox(
   return {
     async store(mention) {
       await ensureSchema();
-      await db
+      const { meta } = await db
         .prepare(
           `INSERT INTO ${table} (source, target, verified_at, rsvp, id, ` +
             `interaction_type, author_name, author_url, author_photo, ` +
             `content, published_at, vouch_url, vouch_verified) ` +
-            `VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13) ` +
+            `SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13 ` +
+            `WHERE EXISTS (SELECT 1 FROM ${table} ` +
+            `WHERE source = ?1 AND target = ?2) ` +
+            `OR (SELECT COUNT(*) FROM (SELECT 1 FROM ${table} ` +
+            `WHERE verified_at > ?3 - 86400000 LIMIT ?14)) < ?14 ` +
             `ON CONFLICT (source, target) ` +
             `DO UPDATE SET verified_at = excluded.verified_at, ` +
             `rsvp = excluded.rsvp, ` +
@@ -209,8 +247,12 @@ export function createD1Inbox(
           mention.publishedAt ?? mention.verifiedAt,
           mention.vouch?.url ?? null,
           mention.vouch !== undefined ? (mention.vouch.verified ? 1 : 0) : null,
+          dailyLimit,
         )
         .run();
+      if (meta.changes === 0) {
+        throw new InboxLimitError("@dwk/webmention: too many new mentions.");
+      }
     },
 
     async remove(source, target) {
@@ -229,15 +271,18 @@ export function createD1Inbox(
         `vouch_url, vouch_verified`;
       const statement =
         target === undefined
-          ? db.prepare(
-              `SELECT ${columns} FROM ${table} ORDER BY verified_at DESC`,
-            )
+          ? db
+              .prepare(
+                `SELECT ${columns} FROM ${table} ` +
+                  `ORDER BY verified_at DESC LIMIT ?1`,
+              )
+              .bind(listLimit)
           : db
               .prepare(
                 `SELECT ${columns} FROM ${table} ` +
-                  `WHERE target = ?1 ORDER BY verified_at DESC`,
+                  `WHERE target = ?1 ORDER BY verified_at DESC LIMIT ?2`,
               )
-              .bind(target);
+              .bind(target, listLimit);
       const { results } = await statement.all<MentionRow>();
       return results.map((row) => {
         const author: MentionAuthor | undefined =

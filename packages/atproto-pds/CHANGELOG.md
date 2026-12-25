@@ -1,5 +1,11 @@
 # @dwk/atproto-pds
 
+## 1.0.0-beta.5
+
+### Patch Changes
+
+- 7a5e02a: Use the new versions of `@dwk/safe-fetch` and `@dwk/store`.
+
 ## 1.0.0-beta.4
 
 ### Patch Changes
