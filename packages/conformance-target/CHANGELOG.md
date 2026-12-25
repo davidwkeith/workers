@@ -1,5 +1,12 @@
 # @dwk/conformance-target
 
+## 1.0.0-beta.19
+
+### Patch Changes
+
+- Updated dependencies [5693103]
+  - @dwk/atproto-oauth@1.0.0-beta.0
+
 ## 1.0.0-beta.18
 
 ### Patch Changes
