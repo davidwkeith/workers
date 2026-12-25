@@ -74,6 +74,10 @@ removed from `conformance/mastodon-client-api/calls.json`; else CI fails. Run
   Cubes, which decodes all or nothing: see `pushMessage` before you change it.
   Tests use the fake push service in `test/push-app.ts` at the root, never a real
   one, and make a new key for each run: no key goes into the repository.
+- **Live updates (`streaming.ts`).** This package never holds a socket: the backend
+  does, through `streams`. A connection record holds the hash of the token, never the
+  token. `sendStreamEvent` must read each token again before it sends. Do not take a
+  token from the query: an address goes into logs.
 - **Scheduled posts (`scheduled-statuses.ts`).** A new one comes from
   `handleCreateStatus`, so that all checks of a post apply. A field that a post gets
   must also come back in `params`, or it is lost when the owner changes the post in

@@ -138,6 +138,11 @@ export const ActivityPubLogEvent = {
    */
   RemoteInteraction: "activitypub.remote_interaction",
   /**
+   * A live update did not go out to the open apps. Fields: `type` (the event)
+   * and `errorName`.
+   */
+  StreamFailed: "activitypub.stream.failed",
+  /**
    * A scheduled post of the owner could not be stored when its time came. It
    * still waits, and is tried again after some minutes. Field: `errorName`.
    */
