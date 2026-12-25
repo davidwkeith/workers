@@ -3615,6 +3615,8 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
    */
   async #receiveVote(activity: ActivityObject): Promise<boolean> {
     const vote = readVote(activity);
+    // It was on its way when the owner deleted the poll.
+    if (vote && this.#ownPostDeleted(vote.poll)) return true;
     const post = vote ? this.#ownPost(vote.poll) : undefined;
     const poll = readPoll(post);
     if (!vote || !post || !poll) return false;
@@ -3826,10 +3828,6 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
               ? "You can choose only one option"
               : null;
     const isNew = this.#polls.choices(iri, iris.id).length === 0;
-    if (refused || !this.#polls.cast(iri, poll, iris.id, titles)) {
-      const reason = refused ?? "You have already voted on this poll";
-      return json(422, { error: `Validation failed: ${reason}` } as JsonValue);
-    }
     // Until the author sends the new results, as in Mastodon.
     const results = withResults(
       post as Record<string, JsonValue>,
@@ -3837,6 +3835,10 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         votes === null ? null : votes + (titles.includes(option) ? 1 : 0),
       poll.voters === null ? null : poll.voters + (isNew ? 1 : 0),
     );
+    if (refused || !this.#polls.cast(iri, poll, iris.id, titles)) {
+      const reason = refused ?? "You have already voted on this poll";
+      return json(422, { error: `Validation failed: ${reason}` } as JsonValue);
+    }
     this.#polls.store("inbox", iri, author, { ...results, type: "Question" });
     for (const title of titles) {
       const id = `${iris.id}#votes/${crypto.randomUUID()}`;

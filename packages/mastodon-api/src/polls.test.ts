@@ -336,6 +336,15 @@ describe("a new status with a poll", () => {
     ]);
   });
 
+  it("takes a form with numbers in its lists", async () => {
+    await send(
+      "POST",
+      "statuses",
+      "status=hi&poll[options][0]=a&poll[options][1]=b&poll[expires_in]=300",
+    );
+    expect(site.published).toEqual([{ status: "hi", poll: plain }]);
+  });
+
   it("is a status without one when the poll is empty", async () => {
     for (const empty of [null, {}]) {
       await send("POST", "statuses", { status: "hi", poll: empty });

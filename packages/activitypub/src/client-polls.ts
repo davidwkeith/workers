@@ -73,6 +73,8 @@ export function withResults(
   return {
     ...pick(post),
     [list]: ([post[list]] as JsonValue[]).flat().map((option) => {
+      // `readPoll` leaves the same ones out: another server can send anything.
+      if (!option || typeof option !== "object") return option;
       const item = option as Json;
       const title = String(item.name || item.content);
       return {

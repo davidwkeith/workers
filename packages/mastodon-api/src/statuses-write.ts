@@ -86,11 +86,18 @@ function statusLength(text: string): number {
   ].length;
 }
 
+/** An object for names from a request: `__proto__` is a name like any other. */
+const noFields = (): Record<string, unknown> =>
+  Object.create(null) as Record<string, unknown>;
+
+const listOf = (value: unknown): unknown[] =>
+  Array.isArray(value) ? value : [];
+
 /** The fields of a JSON or form body; none when it is empty or malformed. */
 export async function readFields(
   request: Request,
 ): Promise<Record<string, unknown>> {
-  let raw: Record<string, unknown> = {};
+  let raw = noFields();
   const contentType = request.headers.get("content-type") ?? "";
   if (contentType.includes("application/json")) {
     try {
@@ -106,21 +113,18 @@ export async function readFields(
       const form = await request.formData();
       for (const [key, value] of form) {
         if (typeof value !== "string") continue;
-        // `media_ids[]` is a list.
+        // `media_ids[]` is a list, and so is `media_ids[0]`.
         const [name = key] = key.split("[");
         const before = raw[name];
         // `poll[expires_in]` and `poll[options][]` are fields of one object.
-        const [, part, isList] = /^\w+\[(\w+)\](\[\])?$/.exec(key) ?? [];
+        const [, part, isList] =
+          /^\w+\[(?!\d+\])(\w+)\](\[\d*\])?$/.exec(key) ?? [];
         if (part) {
-          const fields = (
+          const fields =
             before && !Array.isArray(before) && typeof before === "object"
-              ? before
-              : {}
-          ) as Record<string, unknown>;
-          const values = fields[part];
-          fields[part] = isList
-            ? [...(Array.isArray(values) ? (values as unknown[]) : []), value]
-            : value;
+              ? (before as Record<string, unknown>)
+              : noFields();
+          fields[part] = isList ? [...listOf(fields[part]), value] : value;
           raw[name] = fields;
           continue;
         }
@@ -128,20 +132,14 @@ export async function readFields(
         // that the last object has already begins the next one.
         const [, field] = /^\w+\[\]\[(\w+)\]$/.exec(key) ?? [];
         if (field) {
-          const items = (Array.isArray(before) ? before : []) as Record<
-            string,
-            unknown
-          >[];
+          const items = listOf(before) as Record<string, unknown>[];
           const last = items.at(-1);
           if (last && !(field in last)) last[field] = value;
           else items.push({ [field]: value });
           raw[name] = items;
           continue;
         }
-        raw[name] =
-          name === key
-            ? value
-            : [...(Array.isArray(before) ? (before as unknown[]) : []), value];
+        raw[name] = name === key ? value : [...listOf(before), value];
       }
     } catch {
       // Malformed body → empty fields, as above.

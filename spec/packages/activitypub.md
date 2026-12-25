@@ -987,7 +987,8 @@ collection all have the same numbers.
   an option, the poll in `inReplyTo`, and no `content`. It MUST NOT be stored in the
   inbox, forwarded or announced: it is no reply and no notification. It counts one time
   for each voter, or in `anyOf` for each voter and option, before the end, and only
-  from someone who can read the post. Any other vote is ignored with a `202`.
+  from someone who can read the post. Any other vote is ignored with a `202`, also
+  one for a post that the owner deleted: it can arrive after the `Delete`.
 - **The readers get the results** from the alarm: 3 minutes after a vote, as in
   Mastodon, and at the end, then with `closed`. `poll_update` has the time of the
   next ones. The `Update` goes to everyone who got the post, and to each voter. It is

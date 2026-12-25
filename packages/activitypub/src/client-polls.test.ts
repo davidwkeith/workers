@@ -102,6 +102,19 @@ describe("a poll of someone else", () => {
     });
   });
 
+  it("takes a vote when some options make no sense", async () => {
+    const owner = await makeVoter();
+    const { id } = await owner.poll({
+      oneOf: [null, "Maybe", ...options({ Yes: 3, No: 1 })],
+    });
+    posted(await owner.backend.vote!(id, [0]));
+    expect(await owner.read(id)).toMatchObject({
+      options: [{ votes: 4 }, { votes: 1 }],
+      chosen: ["Yes"],
+    });
+    expect(await owner.deliver()).toHaveLength(1);
+  });
+
   it("sends a vote to the author alone, and counts it", async () => {
     const owner = await makeVoter();
     await owner.sql(
@@ -571,9 +584,12 @@ describe("a poll of the owner", () => {
       [`${ALICE}/in`, "Delete"],
       [`${CAROL}/in`, "Delete"],
     ]);
+    // This one was on its way. It must not look like a reply.
     await owner.vote(BOB, "Soup");
-    for (const table of ["poll_vote", "poll_update"]) {
+    for (const table of ["poll_vote", "poll_update", "inbox"]) {
       expect(await owner.sql(`SELECT * FROM ${table}`)).toEqual([]);
     }
+    const { entries } = await owner.backend.notifications({ limit: 5 });
+    expect(entries).toEqual([]);
   });
 });
