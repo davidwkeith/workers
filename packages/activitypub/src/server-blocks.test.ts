@@ -115,7 +115,8 @@ describe("a blocked server", () => {
   it("is out of the lists of the owner until the block ends", async () => {
     const owner = await makeReader();
     const withPort = `https://${ALICES_SERVER}:8443/users/dan`;
-    for (const actor of [ALICE, CAROL, withPort, BOB]) {
+    const withDot = `https://A.${ALICES_SERVER.slice(2)}./users/dan`;
+    for (const actor of [ALICE, CAROL, withPort, withDot, BOB]) {
       await owner.hold(actor);
       await owner.like(actor);
     }
@@ -125,7 +126,7 @@ describe("a blocked server", () => {
       `https://${ALICES_SERVER}/c/group`,
       relayed.iri,
     );
-    expect(await owner.unread()).toBe(4);
+    expect(await owner.unread()).toBe(5);
     await owner.block();
     expect(await owner.home()).toEqual([BOB]);
     expect(await owner.notices()).toEqual([BOB]);
@@ -137,51 +138,67 @@ describe("a blocked server", () => {
     expect(posts.entries).toHaveLength(1);
 
     await owner.unblock();
-    expect(await owner.home()).toHaveLength(5);
-    expect(await owner.notices()).toHaveLength(4);
+    expect(await owner.home()).toHaveLength(6);
+    expect(await owner.notices()).toHaveLength(5);
   });
 
-  it("is hidden when another server passes its post on", async () => {
-    const owner = await makeReader();
-    const post = await owner.hold(ALICE, { content: "<p>pancakes</p>" });
-    const quoting = await owner.hold(BOB, { quoteUrl: post.iri });
-    const reply = await owner.hold(ALICE, { inReplyTo: quoting.iri });
-    await owner.sql(
-      `UPDATE inbox SET target = ? WHERE json_extract(json, '$.object.id') = ?`,
-      quoting.iri,
-      reply.iri,
-    );
-    await owner.receive({
-      id: `${BOB}/boost`,
-      type: "Announce",
-      actor: BOB,
-      to: ["https://www.w3.org/ns/activitystreams#Public"],
-      object: post.iri,
-    });
-    const quote = async () =>
-      (await owner.backend.entry(quoting.status))!.quote !== undefined;
-    const thread = async () =>
-      (await owner.backend.context!(quoting.status))!.descendants.length;
-    const profile = async () =>
-      (await owner.backend.accountStatuses!(BOB, { limit: 20 })).entries.length;
-    const find = async (query: string) =>
-      (
-        await owner.backend.search!({
-          q: query,
-          statuses: { limit: 5, offset: 0 },
-        })
-      ).statuses.length;
+  it.each(["server", "account"])(
+    "is hidden when another server passes its post on (%s)",
+    async (what) => {
+      const owner = await makeReader();
+      const group = "https://groups.example/c/g";
+      const relayed = await owner.hold(ALICE);
+      await owner.sql(
+        `UPDATE inbox SET relayed_by = ?, verify_state = 'verified'
+         WHERE json_extract(json, '$.object.id') = ?`,
+        group,
+        relayed.iri,
+      );
+      const post = await owner.hold(ALICE, { content: "<p>pancakes</p>" });
+      const quoting = await owner.hold(BOB, { quoteUrl: post.iri });
+      const reply = await owner.hold(ALICE, { inReplyTo: quoting.iri });
+      await owner.sql(
+        `UPDATE inbox SET target = ? WHERE json_extract(json, '$.object.id') = ?`,
+        quoting.iri,
+        reply.iri,
+      );
+      await owner.receive({
+        id: `${BOB}/boost`,
+        type: "Announce",
+        actor: BOB,
+        to: ["https://www.w3.org/ns/activitystreams#Public"],
+        object: post.iri,
+      });
+      const quote = async () =>
+        (await owner.backend.entry(quoting.status))!.quote !== undefined;
+      const thread = async () =>
+        (await owner.backend.context!(quoting.status))!.descendants.length;
+      const profile = async (actor = BOB) =>
+        (await owner.backend.accountStatuses!(actor, { limit: 20 })).entries
+          .length;
+      const find = async (query: string) =>
+        (
+          await owner.backend.search!({
+            q: query,
+            statuses: { limit: 5, offset: 0 },
+          })
+        ).statuses.length;
 
-    expect(await profile()).toBe(2);
-    expect([await quote(), await thread()]).toEqual([true, 1]);
-    expect([await find("pancakes"), await find(post.iri)]).toEqual([1, 1]);
+      expect([await profile(), await profile(group)]).toEqual([2, 1]);
+      const own = await profile(ALICE);
+      expect([await quote(), await thread()]).toEqual([true, 1]);
+      expect([await find("pancakes"), await find(post.iri)]).toEqual([1, 1]);
 
-    await owner.block();
-    // Bob's own post stays, without what it quotes.
-    expect(await profile()).toBe(1);
-    expect([await quote(), await thread()]).toEqual([false, 0]);
-    expect([await find("pancakes"), await find(post.iri)]).toEqual([0, 1]);
-  });
+      await (what === "server"
+        ? owner.block()
+        : owner.backend.setBlocking!(ALICE, true));
+      // Bob's own post stays, without what it quotes.
+      expect([await profile(), await profile(group)]).toEqual([1, 0]);
+      expect(await profile(ALICE)).toBe(own);
+      expect([await quote(), await thread()]).toEqual([false, 0]);
+      expect([await find("pancakes"), await find(post.iri)]).toEqual([0, 1]);
+    },
+  );
 
   it("ends the follows in both directions, and says nothing of a block", async () => {
     const owner = await makeReader();

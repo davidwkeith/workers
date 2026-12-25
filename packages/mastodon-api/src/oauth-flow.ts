@@ -285,7 +285,12 @@ export async function handleRevoke(ctx: RouteContext): Promise<Response> {
   const store = createMastodonStore(ctx.env);
   const revoke = createRevocationHandler({
     revokeToken: async (token) => {
-      await store.revokeToken(await sha256Hex(token));
+      const tokenHash = await sha256Hex(token);
+      await store.revokeToken(tokenHash);
+      // The token is revoked also when this fails: it then gets no more events.
+      await ctx.config.backend?.streams
+        ?.close(tokenHash)
+        .catch(() => undefined);
     },
     authenticate: async (request) => {
       // The handler clones the request before consuming the body, so the

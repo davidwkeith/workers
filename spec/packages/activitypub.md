@@ -787,8 +787,11 @@ the composer, so a composer that only reads the catalog cannot mount it.
 
 - **Durable Object namespace** for the per-actor class (exported by this package).
 - **R2 bucket** for media bodies.
-- **D1 database `AUTH_DB`**, only with `webPush`: the push subscriptions of
-  [`@dwk/mastodon-api`](mastodon-api.md). The handler fails loudly without it.
+- **D1 database `AUTH_DB`**, only with `webPush` or with
+  `createActivitypubMastodonApi`: the push subscriptions and the access tokens of
+  [`@dwk/mastodon-api`](mastodon-api.md). The Worker that has the Durable Object
+  needs the binding, because the object sends the pushes and the
+  [live updates](#live-updates). Each handler fails loudly without it.
 - A **queue** (optional) for outbound delivery fan-out.
 
 ## Config
@@ -928,6 +931,35 @@ sent, and when.
   can start with no request. It is deleted, and the queue emptied, when the config
   has no `webPush` any more.
 
+## Live updates
+
+The actor's Durable Object holds the WebSockets of the owner's Mastodon apps and
+sends them what is new. [`@dwk/mastodon-api`](mastodon-api.md#live-updates) has the
+protocol, the streams and the scopes. This package decides what is new.
+
+- The object MUST use the
+  [WebSocket Hibernation API](https://developers.cloudflare.com/durable-objects/best-practices/websockets/),
+  so that an open app does not keep it in memory. All that it knows about a
+  connection is in the attachment of the socket.
+- An event goes out only for what the lists show: a post when the home timeline has
+  it, and a notification when the list of notifications has it. The same SQL
+  decides both. So a blocked or muted account and a muted thread send nothing.
+- What the owner writes, edits or deletes sends an event too, for the other apps. A
+  post that is stored with `skipDelivery` sends none, because it is old.
+- An `Update` from a peer sends `status.update` with the id of the post. One that a
+  group relayed and that its origin did not confirm yet sends nothing: the lists do
+  not use its text either.
+- `delete` goes out when an author deletes a post, a moderator removes one from a
+  group of the owner, or the origin of a relayed post does not have it.
+- When the author is new here, the event waits for the first try to read their
+  profile, about one second. An app keeps the name that the event has.
+- Without the binding `AUTH_DB` in the Worker of the object, a connection MUST NOT
+  open: no event could go out, and an app with an open connection may stop asking.
+- Nothing waits for an event: not the answer to the peer, nor a delivery. One that
+  fails is logged (`activitypub.stream.failed`) and lost.
+- The address and the account of the client API are in its own config, so each new
+  connection stores them in the object.
+
 ## Pinned posts
 
 The owner pins a post from a Mastodon app
@@ -1012,12 +1044,16 @@ in `blocked_server`, one for each name.
   conversations, public timelines, notifications, push messages and threads leave the
   server out.
 - What another server passes on stays hidden too: a boost on someone's profile, the
-  quoted post in a quote, and a post that a group relayed. A search by words does
-  not find the posts. The address of a post still does, and the profile of an
+  quoted post in a quote, and a post that a group relayed, also on the profile of the
+  group. A search by words does not find the posts. All of this is the same for a
+  block of one account. The address of a post still does, and the profile of an
   account still shows its posts.
 - **No new follow:** the DO refuses the owner's `Follow`, and a `Move` to a blocked
   account or server is not followed (`target_blocked`).
 - The rows in `inbox` stay, and show again when the block ends.
+- SQL cannot write a name in its `xn--` form. When an address was stored with other
+  letters than ASCII in its host, the lists do not hide that row. Servers send the
+  `xn--` form, and new activities from the server are refused in each form.
 - The actor's own server is refused with `422`.
 
 ## Lists of accounts

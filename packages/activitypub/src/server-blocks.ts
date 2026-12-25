@@ -22,14 +22,18 @@ export function serverOf(iri: string): string | null {
 /**
  * SQL that is true when one of `iris` (SQL for an address, which can be NULL) is
  * on a blocked server. Only the whole name counts: a block of `b.example` is not
- * one of `a.b.example` or `b.example.org`. The `:` before a port ends the name
- * too, so each `:` becomes a `/` first.
+ * one of `a.b.example` or `b.example.org`. A final dot and the `:` before a port
+ * end the name too, so each of them becomes a `/` first.
+ *
+ * SQL cannot write a name in its `xn--` form. So a stored address that has other
+ * letters than ASCII in its host is not found here, although
+ * {@link ServerBlocks.has} finds it. Servers put the `xn--` form in an address.
  */
 export const onBlockedServer = (...iris: readonly string[]): string =>
   `EXISTS (SELECT 1 FROM blocked_server WHERE ${iris
     .map(
       (iri) =>
-        `instr(replace(lower(${iri}), ':', '/') || '/', 'https///' || blocked_server.host || '/') = 1`,
+        `instr(replace(replace(lower(${iri}), ':', '/') || '/', './', '//'), 'https///' || blocked_server.host || '/') = 1`,
     )
     .join(" OR ")})`;
 

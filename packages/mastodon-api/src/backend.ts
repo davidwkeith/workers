@@ -6,6 +6,7 @@
 
 import type { BackendConversations } from "./backend-conversations.js";
 import type { BackendLists } from "./backend-lists.js";
+import type { BackendStreams } from "./streaming.js";
 import type { BackendScheduled } from "./backend-scheduled.js";
 import type { BackendServerBlocks } from "./backend-server-blocks.js";
 
@@ -562,6 +563,12 @@ export interface MastodonBackend {
    * answers `[]`, and the other routes for lists answer `404`.
    */
   readonly lists?: BackendLists;
+  /**
+   * The connections for live updates. Optional: without it the routes answer
+   * `404` and the instance documents give no address, so apps ask again at
+   * intervals.
+   */
+  readonly streams?: BackendStreams;
   /**
    * The owner's direct posts and their conversations. Optional: without it
    * `GET /api/v1/conversations` and `GET /api/v1/timelines/direct` answer `[]`,
