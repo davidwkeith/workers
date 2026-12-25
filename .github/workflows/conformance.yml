@@ -372,10 +372,10 @@ jobs:
           # script sends it to conformance.dwk.io and to no other place.
           CONFORMANCE_ADMIN_TOKEN: ${{ matrix.standard == 'remotestorage' && secrets.CONFORMANCE_ADMIN_TOKEN || '' }}
           # Basic credentials for the WebDAV mount: the app password minted
-          # for this run above, else the stored secrets; unset for the other
-          # suites.
-          WEBDAV_USERNAME: ${{ steps.davcred.outputs.username || secrets.WEBDAV_USERNAME }}
-          WEBDAV_PASSWORD: ${{ steps.davcred.outputs.password || secrets.WEBDAV_PASSWORD }}
+          # for this run above, else the stored secrets. Each secret here goes
+          # only to its own suite, because `ldn` runs third-party packages.
+          WEBDAV_USERNAME: ${{ matrix.standard == 'webdav' && (steps.davcred.outputs.username || secrets.WEBDAV_USERNAME) || '' }}
+          WEBDAV_PASSWORD: ${{ matrix.standard == 'webdav' && (steps.davcred.outputs.password || secrets.WEBDAV_PASSWORD) || '' }}
           # Publicly reachable callback URL for the ephemeral Fedify peer
           # (issue #246): the operator's peer_url override when given, else
           # the Quick Tunnel provisioned above (empty when neither — the
@@ -388,7 +388,7 @@ jobs:
           # Resolved by the step above (empty for every other suite, and when
           # the token is unset) ⇒ those cases report `skipped`.
           FEDIFY_PUBLISH_URL: ${{ steps.publish.outputs.url }}
-          FEDIFY_PUBLISH_TOKEN: ${{ secrets.FEDIFY_PUBLISH_TOKEN }}
+          FEDIFY_PUBLISH_TOKEN: ${{ matrix.standard == 'activitypub' && secrets.FEDIFY_PUBLISH_TOKEN || '' }}
           # The event for the rsvp case: a constant of the deployed target
           # (packages/conformance-target/src/event.ts). Set for each run
           # against conformance.dwk.io, so the case always has an event

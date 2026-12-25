@@ -108,8 +108,15 @@ export function failures(accepted, rejected) {
   return failed;
 }
 
+/** The suite and its packages need nothing else from the environment. */
+const CLEAN_ENV = { PATH: env.PATH, HOME: env.HOME };
+
 function npm(cwd, args) {
-  const { status, error } = spawnSync("npm", args, { cwd, stdio: "inherit" });
+  const { status, error } = spawnSync("npm", args, {
+    cwd,
+    env: CLEAN_ENV,
+    stdio: "inherit",
+  });
   if (status !== 0) throw error ?? new Error(`npm ${args[0]} failed`);
 }
 
@@ -174,10 +181,9 @@ function print(title, results) {
 /** Run the receiver tests. Gives true when they passed. */
 export async function runLdnSuite(directory, inbox) {
   install(directory);
-  // The suite needs nothing from the environment, so it gets no secrets.
   const child = spawn("node", ["index.js"], {
     cwd: directory,
-    env: { PATH: env.PATH, HOME: env.HOME },
+    env: CLEAN_ENV,
     stdio: ["ignore", "pipe", "pipe"],
   });
   let log = "";

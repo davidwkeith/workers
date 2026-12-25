@@ -334,6 +334,10 @@ when they fail in exactly this way, and names them in its output:
   suite wants two answers with the same headers. Cloudflare adds a `CF-Ray` and a
   `Report-To` that are never the same. All other headers must be equal.
 
+A test stops at the check that fails, so the script itself does the checks that
+come after it: the body of the JSON object, and that the two answers have the
+same body.
+
 ## Running the LDN receiver tests
 
 The `Conformance` workflow runs the receiver tests of the

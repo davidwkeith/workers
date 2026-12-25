@@ -49,7 +49,8 @@ const withoutCloudflare = (headers) =>
 
 /**
  * The checks that cannot pass on Cloudflare, each with the only way it may
- * fail. packages/conformance-target/README.md gives the reasons.
+ * fail. packages/conformance-target/README.md gives the reasons. A test stops at
+ * the check that fails, so `checkBodies` does the ones that come after it.
  */
 const KNOWN_DIFFERENCES = [
   {
@@ -131,12 +132,58 @@ export async function emptyFolder(folder, token) {
       continue;
     }
     const response = await fetch(url, { method: "DELETE", headers });
-    if (!response.ok && response.status !== 404) {
+    // Not even a 404: the listing says that the document is there.
+    if (!response.ok) {
       throw new Error(`DELETE ${url} gave ${response.status}`);
     }
     deleted++;
   }
   return deleted;
+}
+
+/**
+ * Check the bodies that the suite does not get to: of a JSON object, with and
+ * without compressed content, and of the answers for a public folder with and
+ * without documents. Gives the names of the checks that failed.
+ */
+export async function checkBodies({ storage_base_url, category, token }) {
+  const authorization = `Bearer ${token}`;
+  const failed = [];
+  const name = `${category}/body-check.json`;
+  const body = JSON.stringify({ text: "long enough to compress ".repeat(20) });
+
+  for (const path of [name, `public/${name}`]) {
+    const response = await fetch(`${storage_base_url}/${path}`, {
+      method: "PUT",
+      headers: { authorization, "content-type": "application/json" },
+      body,
+    });
+    if (!response.ok) failed.push(`PUT ${path} gave ${response.status}`);
+  }
+  for (const encoding of ["identity", "gzip, deflate, br"]) {
+    const response = await fetch(`${storage_base_url}/${name}`, {
+      headers: { authorization, "accept-encoding": encoding },
+    });
+    if ((await response.text()) !== body) {
+      failed.push(`the body of a JSON object (Accept-Encoding: ${encoding})`);
+    }
+  }
+  const [full, empty] = await Promise.all(
+    [`public/${category}/`, `public/${category}/none/`].map(async (path) =>
+      (await fetch(`${storage_base_url}/${path}`)).text(),
+    ),
+  );
+  if (full !== empty) {
+    failed.push("the body for a public folder says if it has documents");
+  }
+  for (const path of [name, `public/${name}`]) {
+    const response = await fetch(`${storage_base_url}/${path}`, {
+      method: "DELETE",
+      headers: { authorization },
+    });
+    if (!response.ok) failed.push(`DELETE ${path} gave ${response.status}`);
+  }
+  return failed;
 }
 
 /** Run the suite. Gives true when it passed. */
@@ -170,12 +217,13 @@ export async function runRemoteStorageSuite(directory, adminToken) {
     if (error) throw error;
     console.log(stdout);
     const { known, failed } = readFailures(stdout);
+    failed.push(...(await checkBodies(config)));
     for (const name of known) console.log(`known difference: ${name}`);
     for (const name of failed) console.log(`failing: ${name}`);
     console.log(
       failed.length === 0
         ? "\nremotestorage: passed, apart from the known differences above."
-        : `\nremotestorage: ${failed.length} failing test(s).`,
+        : `\nremotestorage: ${failed.length} failing check(s).`,
     );
     return failed.length === 0;
   } finally {
