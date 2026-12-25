@@ -80,7 +80,8 @@ keys into for the GC cron.
 - `DELETE` a document → `200` with the deleted document's `ETag`; emptied parent
   folders simply vanish (they are virtual). A missing document → **404**, or
   **412** with `If-Match`.
-- Every percent-encoded spelling of a name is the same document.
+- Every percent-encoded spelling of a name is the same document. An encoded
+  slash or a malformed encoding is not a name → **400**.
 - A name that is already a folder (or whose ancestor is already a document) is a
   collision → **409**. A `PUT`/`DELETE` on a folder path (trailing slash) → **400**.
 

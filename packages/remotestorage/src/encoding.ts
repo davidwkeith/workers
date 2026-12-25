@@ -22,31 +22,45 @@ export function base64urlToText(segment: string): string {
   return new TextDecoder().decode(base64urlToBytes(segment));
 }
 
-/** The name that a path segment stands for, or the segment when it is not valid. */
-export function decodeName(segment: string): string {
+/**
+ * The name that a path segment stands for, or `null` when it stands for none:
+ * its percent-encoding is malformed, or it encodes a slash, which a name cannot
+ * hold (draft §4).
+ */
+export function decodeName(segment: string): string | null {
   try {
     const name = decodeURIComponent(segment);
-    // A name cannot hold a slash (draft §4), so an encoded one stays encoded.
-    return name.includes("/") ? segment : name;
+    return name.includes("/") ? null : name;
   } catch {
-    return segment;
+    return null;
   }
+}
+
+/** The one form of a name in a path, which is also what remotestorage.js sends. */
+function encodeName(name: string): string {
+  return encodeURIComponent(name).replaceAll("'", "%27");
 }
 
 /**
  * Give a storage path its one percent-encoded form, so that two spellings of a
- * name (`d'eau` and `d%27eau`) are the same document. The form is the one that
- * remotestorage.js sends: `encodeURIComponent`, and `%27` for an apostrophe.
+ * name (`d'eau` and `d%27eau`) are the same document. `null` when a segment
+ * stands for no name.
  */
-export function canonicalPath(path: string): string {
-  return path
+export function canonicalPath(path: string): string | null {
+  const names = path.split("/").map(decodeName);
+  return names.includes(null)
+    ? null
+    : names.map((name) => encodeName(name ?? "")).join("/");
+}
+
+/**
+ * The canonical path for a key that an earlier version stored. That version took
+ * a path as it came, so a segment that stands for no name was listed as it is,
+ * and that text is now its name.
+ */
+export function canonicalKey(key: string): string {
+  return key
     .split("/")
-    .map((segment) => {
-      const name = decodeName(segment);
-      // Not decoded: an encoded slash or malformed. Encoding it again would
-      // make another name of it.
-      if (name === segment && segment.includes("%")) return segment;
-      return encodeURIComponent(name).replaceAll("'", "%27");
-    })
+    .map((segment) => encodeName(decodeName(segment) ?? segment))
     .join("/");
 }

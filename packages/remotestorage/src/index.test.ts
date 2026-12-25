@@ -1,7 +1,7 @@
 import { env, runInDurableObject } from "cloudflare:test";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DurableObjectNamespace } from "@cloudflare/workers-types";
-import { ensureGcSchema } from "@dwk/store";
+import { createStore, ensureGcSchema } from "@dwk/store";
 
 import {
   bearerToken,
@@ -214,6 +214,66 @@ describe("documents", () => {
     expect(items).toEqual({
       "d'écran.txt": expect.objectContaining({ "Content-Length": 1 }),
     });
+  });
+
+  it("refuses a path with an encoded slash or a malformed name", async () => {
+    for (const path of ["/documents/a%2Fb", "/documents/%zz"]) {
+      const put = await call(path, {
+        method: "PUT",
+        scope: "documents:rw",
+        body: "x",
+      });
+      expect(put.status).toBe(400);
+    }
+    const literal = await call("/documents/a%252Fb", {
+      method: "PUT",
+      scope: "documents:rw",
+      body: "x",
+    });
+    expect(literal.status).toBe(201);
+  });
+
+  it("renames the keys of an earlier version once, and the last write wins", async () => {
+    const ns = (testEnv as unknown as { STORAGE: DurableObjectNamespace })
+      .STORAGE;
+    await runInDurableObject(
+      ns.get(ns.idFromName(account)),
+      async (_instance: unknown, state: DurableObjectState) => {
+        const store = createStore(state, testEnv as never);
+        const put = (key: string, body: string) =>
+          store.putBlob(key, new TextEncoder().encode(body), {
+            contentType: "text/plain",
+          });
+        await put("/documents/a+b", "plus");
+        await put("/documents/a%2Fb", "slash");
+        await put("/documents/d%27eau", "old");
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        await put("/documents/d'eau", "new");
+        await put("/documents/plain", "plain");
+      },
+    );
+
+    const read = async (path: string) =>
+      (await call(path, { scope: "documents:r" })).text();
+    expect(await read("/documents/a+b")).toBe("plus");
+    expect(await read("/documents/a%2Bb")).toBe("plus");
+    expect(await read("/documents/a%252Fb")).toBe("slash");
+    expect(await read("/documents/d'eau")).toBe("new");
+
+    const names = async () => {
+      const listing = await call("/documents/", { scope: "documents:r" });
+      const { items } = (await listing.json()) as {
+        items: Record<string, unknown>;
+      };
+      return Object.keys(items).sort();
+    };
+    expect(await names()).toEqual(["a%2Fb", "a+b", "d'eau", "plain"]);
+    const removed = await call("/documents/a+b", {
+      method: "DELETE",
+      scope: "documents:rw",
+    });
+    expect(removed.status).toBe(200);
+    expect(await names()).toEqual(["a%2Fb", "d'eau", "plain"]);
   });
 
   it("rejects a PUT or DELETE on a folder path with 400", async () => {

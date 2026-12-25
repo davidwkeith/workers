@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { canonicalPath, decodeName } from "./encoding.js";
+import { canonicalKey, canonicalPath, decodeName } from "./encoding.js";
 
 describe("canonicalPath", () => {
   it.each([
@@ -15,23 +15,29 @@ describe("canonicalPath", () => {
   ])("gives %s as %s", (path, canonical) => {
     expect(canonicalPath(path)).toBe(canonical);
     expect(canonicalPath(canonical)).toBe(canonical);
+    expect(canonicalKey(path)).toBe(canonical);
   });
 
-  it("never makes a separator of an encoded slash", () => {
-    expect(canonicalPath("/public%2Fnotes/x")).toBe("/public%2Fnotes/x");
-  });
+  it.each(["/public%2Fnotes/x", "/a/b%2fc", "/%E0%A4%A/x", "/%zz"])(
+    "refuses %s, which holds something that is not a name",
+    (path) => {
+      expect(canonicalPath(path)).toBeNull();
+    },
+  );
+});
 
-  it("leaves a malformed segment as it is", () => {
-    expect(canonicalPath("/%E0%A4%A/x")).toBe("/%E0%A4%A/x");
+describe("canonicalKey", () => {
+  it("takes the text of a segment that is not a name as its name", () => {
+    expect(canonicalKey("/a%2Fb/%zz")).toBe("/a%252Fb/%25zz");
   });
 });
 
 describe("decodeName", () => {
-  it("decodes a name, but not an encoded slash or a malformed one", () => {
+  it("decodes a name, and gives null for an encoded slash or a malformed one", () => {
     expect(decodeName("Capture%20d%27%C3%A9cran.jpg")).toBe(
       "Capture d'écran.jpg",
     );
-    expect(decodeName("a%2Fb")).toBe("a%2Fb");
-    expect(decodeName("%zz")).toBe("%zz");
+    expect(decodeName("a%2Fb")).toBeNull();
+    expect(decodeName("%zz")).toBeNull();
   });
 });

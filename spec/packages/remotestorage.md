@@ -82,7 +82,9 @@ in one DO offered as an opt-in for users who want a single unified vault.
   request `Content-Type` with its parameters, returns the new ETag; honor
   `If-Match` / `If-None-Match` (a conditional `DELETE` of a missing document is
   `412`). A `PUT` with `Content-Range` is `400`. Every percent-encoded spelling
-  of a name is one document.
+  of a name is one document, stored as remotestorage.js sends it; an encoded
+  slash or a malformed encoding is `400`. The Durable Object renames the keys of
+  an earlier version once.
 - **Strong ETags:** successful reads carry `Cache-Control: no-cache,
   no-transform`. The draft requires `no-cache`; `no-transform` keeps Cloudflare
   from compressing the body, which would make the ETag weak.

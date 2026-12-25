@@ -26,6 +26,7 @@ import {
 } from "@dwk/store";
 
 import { INTERNAL_HEADERS, type RemoteStorageEnv } from "./config.js";
+import { canonicalKey } from "./encoding.js";
 import {
   buildFolderModel,
   FOLDER_DESCRIPTION_TYPE,
@@ -64,8 +65,12 @@ class ConflictError extends Error {
   }
 }
 
+/** Set in the Durable Object once every stored key is canonical. */
+const CANONICAL_KEYS_FLAG = "canonical-keys";
+
 export class RemoteStorageObject extends DurableObject<RemoteStorageEnv> {
   #store: Store | null = null;
+  #canonicalKeys: Promise<void> | null = null;
 
   /**
    * Lazily build the store with the front-door's offload threshold. Built
@@ -87,6 +92,32 @@ export class RemoteStorageObject extends DurableObject<RemoteStorageEnv> {
     return this.#store;
   }
 
+  /**
+   * Rename the keys of an earlier version, which stored a path as it came. Runs
+   * once for each account, before it serves a request. When two keys were
+   * spellings of one name, the document that was written last stays.
+   *
+   * It is safe to stop and run again: the old key goes only after the copy.
+   */
+  async #canonicalizeKeys(store: Store): Promise<void> {
+    if ((await this.ctx.storage.get(CANONICAL_KEYS_FLAG)) === true) return;
+    for (const { key, modifiedAt } of store.list("/")) {
+      const canonical = canonicalKey(key);
+      if (canonical === key) continue;
+      const current = store.head(canonical);
+      if (current === null || current.modifiedAt < modifiedAt) {
+        const blob = await store.readBlob(key);
+        if (!blob) continue;
+        await store.putBlob(canonical, blob.stream, {
+          contentType: blob.contentType,
+        });
+      }
+      store.delete(key);
+    }
+    await this.#drainOrphans(store);
+    await this.ctx.storage.put(CANONICAL_KEYS_FLAG, true);
+  }
+
   override async fetch(request: Request): Promise<Response> {
     const config: ForwardedConfig = (() => {
       const raw = request.headers.get(INTERNAL_HEADERS.config);
@@ -99,6 +130,13 @@ export class RemoteStorageObject extends DurableObject<RemoteStorageEnv> {
     })();
 
     const store = this.#getStore(config);
+    // Every request waits for the same run. A run that failed starts again with
+    // the next request.
+    this.#canonicalKeys ??= this.#canonicalizeKeys(store).catch((error) => {
+      this.#canonicalKeys = null;
+      throw error;
+    });
+    await this.#canonicalKeys;
     const url = new URL(request.url);
     // Keep the path percent-encoded: decoding `%2F` would conflate it with a
     // real separator and corrupt store keys.

@@ -110,6 +110,14 @@ function unauthorized(reason: string): Response {
   });
 }
 
+/** A `400` that says what is wrong. */
+function badRequest(message: string): Response {
+  return new Response(message, {
+    status: 400,
+    headers: { "content-type": "text/plain; charset=utf-8" },
+  });
+}
+
 /** A `403` for an authenticated request whose scopes do not cover the target. */
 function forbidden(): Response {
   return new Response("Forbidden", {
@@ -198,6 +206,8 @@ export function createRemoteStorage(
         }),
       );
     }
+    const path = canonicalPath(parsed.path);
+    if (path === null) return respond(badRequest("Invalid name in the path"));
 
     const result = await authenticate(request, resolved);
     if (result.kind === "rejected") {
@@ -214,7 +224,6 @@ export function createRemoteStorage(
       });
     }
 
-    const path = canonicalPath(parsed.path);
     const needWrite = method === "PUT" || method === "DELETE";
     const denied = authorize(resolved, result, path, needWrite, method);
     if (denied) return respond(denied);
@@ -222,12 +231,7 @@ export function createRemoteStorage(
     // A partial PUT would replace the whole document with the part (RFC 9110
     // §14.5), so refuse it.
     if (method === "PUT" && request.headers.has("content-range")) {
-      return respond(
-        new Response("Content-Range is not supported", {
-          status: 400,
-          headers: { "content-type": "text/plain; charset=utf-8" },
-        }),
-      );
+      return respond(badRequest("Content-Range is not supported"));
     }
 
     const forwarded = internalRequest(request, path, resolved);
