@@ -1,5 +1,4 @@
 ---
-"@dwk/webdav": minor
 "@dwk/solid-pod": patch
 ---
 

@@ -1,8 +1,5 @@
 ---
-"@dwk/safe-fetch": minor
-"@dwk/webmention": minor
 "@dwk/websub": minor
-"@dwk/microsub": minor
 "@dwk/vc": minor
 "@dwk/atproto-pds": minor
 ---

@@ -1,5 +1,4 @@
 ---
-"@dwk/wac": patch
 "@dwk/solid-pod": patch
 ---
 

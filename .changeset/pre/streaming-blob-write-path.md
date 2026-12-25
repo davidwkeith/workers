@@ -1,5 +1,4 @@
 ---
-"@dwk/store": patch
 "@dwk/solid-pod": patch
 "@dwk/micropub": patch
 ---

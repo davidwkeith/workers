@@ -1,6 +1,5 @@
 ---
 "@dwk/activitypub": minor
-"@dwk/webfinger": minor
 ---
 
 FEP-1b12 group participation (fediverse interop phase 2, #275) and the

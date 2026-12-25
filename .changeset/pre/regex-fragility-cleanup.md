@@ -1,5 +1,4 @@
 ---
-"@dwk/webmention": patch
 "@dwk/solid-pod": patch
 ---
 

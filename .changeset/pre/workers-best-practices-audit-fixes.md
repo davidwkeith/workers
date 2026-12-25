@@ -1,7 +1,6 @@
 ---
 "@dwk/solid-pod": patch
 "@dwk/activitypub": patch
-"@dwk/webfinger": patch
 ---
 
 Close three gaps found in a Cloudflare Workers best-practices audit:

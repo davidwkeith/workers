@@ -1,6 +1,5 @@
 ---
 "@dwk/solid-pod": patch
-"@dwk/store": patch
 ---
 
 Close three DPoP `jti` replay-enforcement gaps in `@dwk/solid-pod` writes

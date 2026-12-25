@@ -1,7 +1,5 @@
 ---
 "@dwk/activitypub": patch
-"@dwk/safe-fetch": patch
-"@dwk/webfinger": patch
 ---
 
 Cap the number of batches scanned per client-list page — both the outbox

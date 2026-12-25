@@ -1,7 +1,5 @@
 ---
-"@dwk/webmention": patch
 "@dwk/websub": patch
-"@dwk/microsub": patch
 ---
 
 Queue consumers now back off exponentially (30s base, doubling per attempt,
