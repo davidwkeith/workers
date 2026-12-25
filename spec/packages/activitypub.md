@@ -931,6 +931,36 @@ notifications of the client API in groups. What the app gets is in
 - One page reads 10,000 notifications at most. The cursor is the last row that was
   read, so the next page goes on from there.
 
+## Notification policy
+
+Which notifications the owner's Mastodon apps show (`notification-policy.ts`). What the
+app gets is in [its spec](mastodon-api.md#notification-policy).
+
+- The policy is one `kv` entry, `notificationPolicy`. Without it, or when each part of
+  it is `accept`, nothing is examined.
+- **It is decided once, in `#storeInbox`**, for a row that is a notification. The
+  activity MUST be stored in each case: threads, counts and the backfeed read it.
+  `inbox.filtered` is `NULL` for one that shows, and 1 for one that waits in the request
+  of its account. A dropped one has 1 too, and `dismissed_at`, as when the owner
+  dismisses it.
+- A direct post with `filtered` is not in the [conversations](#conversations), as in
+  Mastodon, until the owner accepts its account.
+- The age of an account is `published` in its actor document. For a server that sends
+  none, it is the time of the first contact.
+- **An account that is not known yet:** when only its age can decide, `filtered` is 2.
+  Such a row shows nowhere, and its push waits. The alarm reads the profile about a
+  second later and decides. After three failed tries the time of the first contact
+  counts, so the account is new.
+- **A direct post** names neither the Public collection nor an address that ends in
+  `/followers`. It is an answer when a post above it in the thread is a direct post of
+  the owner to that account. Only 40 posts are examined.
+- `__client/notification_requests` groups the rows with `filtered = 1` by actor.
+  `notification_request` keeps the id of the request of each account, until the owner
+  answers it, so the id stays when the first notification is undone. Blocked accounts,
+  and muted ones, have no request.
+- `notification_permission` has the accounts that the owner accepted. The policy does
+  not apply to them.
+
 ## Web Push
 
 With `webPush` in the config, a new notification reaches the owner's Mastodon apps
@@ -972,7 +1002,9 @@ protocol, the streams and the scopes. This package decides what is new.
   connection is in the attachment of the socket.
 - An event goes out only for what the lists show: a post when the home timeline has
   it, and a notification when the list of notifications has it. The same SQL
-  decides both. So a blocked or muted account and a muted thread send nothing.
+  decides both. So a blocked or muted account and a muted thread send nothing. One that
+  the [notification policy](#notification-policy) filters sends nothing, and one that
+  waits for the age of its account goes out when that is known.
 - What the owner writes, edits or deletes sends an event too, for the other apps. A
   post that is stored with `skipDelivery` sends none, because it is old.
 - An `Update` from a peer sends `status.update` with the id of the post. One that a
@@ -1045,6 +1077,10 @@ the owner follows. All of it is SQL in the DO, with no fetch.
   the confirmed version shows until then. When `verifyRelayedObjects` is `off`,
   nothing confirms it, so it shows at once. An edit by the owner
   that leaves out the readers has those of the version before it.
+- `link` selects by an address in the `href` of a link in `content`, or of an attached
+  `Link`. There is no index of the links: SQL looks for the host in the stored JSON, and
+  `hasLink` compares the addresses. One page examines a limited number of posts, so
+  an old post of a host with very many links can be missing.
 - `tag`, `all` and `none` select by hashtag. `source=1` gives only the owner's posts,
   and `source=0` only those of others. Blocked and muted accounts are left out.
 - **`followed_tag`** has the hashtags that the owner follows. `__client/hashtag`

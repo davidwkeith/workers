@@ -170,8 +170,35 @@ describe("GET /api/v1/timelines/public", () => {
   });
 });
 
-describe("the public and hashtag timelines", () => {
-  const paths = ["/api/v1/timelines/public", "/api/v1/timelines/tag/web"];
+describe("GET /api/v1/timelines/link", () => {
+  it("asks for the public posts with that link, and keeps it in the pages", async () => {
+    const { backend, asked } = makeBackend();
+    const link = "https://news.example/a?id=1&page=2";
+    const path = `/api/v1/timelines/link?url=${encodeURIComponent(link)}`;
+    const res = await send(`${path}&limit=5`, { backend });
+    expect(await res.json()).toHaveLength(1);
+    expect(asked).toMatchObject([{ query: { limit: 5 }, filter: { link } }]);
+    const next = /<([^>]+)>; rel="next"/.exec(res.headers.get("link") ?? "");
+    expect(new URL(next![1]!).searchParams.get("url")).toBe(link);
+  });
+
+  it.each(["", "?url=", "?url=news", "?url=javascript:alert(1)"])(
+    "finds nothing for %j",
+    async (query) => {
+      const { backend, asked } = makeBackend();
+      const res = await send(`/api/v1/timelines/link${query}`, { backend });
+      expect(res.status).toBe(404);
+      expect(asked).toEqual([]);
+    },
+  );
+});
+
+describe("the public, hashtag and link timelines", () => {
+  const paths = [
+    "/api/v1/timelines/public",
+    "/api/v1/timelines/tag/web",
+    "/api/v1/timelines/link?url=https://news.example/a",
+  ];
 
   it.each(paths)("GET %s is for the owner alone", async (path) => {
     const { backend, asked } = makeBackend();

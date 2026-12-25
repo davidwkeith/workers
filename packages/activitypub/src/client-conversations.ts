@@ -52,8 +52,14 @@ export interface DirectQuery {
 }
 
 const MUTED = `SELECT actor FROM muted WHERE until IS NULL OR until > ?`;
-/** SQL for the posts by an account that is not blocked or muted; takes the time. */
-const SHOWN = `author NOT IN (SELECT actor FROM blocked UNION ALL ${MUTED})`;
+/**
+ * SQL for the posts by an account that is not blocked or muted; takes the time. As
+ * in Mastodon, a post whose notification the policy took out of the list is not
+ * here until the owner accepts the account.
+ */
+const SHOWN = `author NOT IN (SELECT actor FROM blocked UNION ALL ${MUTED})
+  AND NOT EXISTS (SELECT 1 FROM inbox WHERE client_direct.source = 0
+    AND inbox.seq = client_direct.seq AND inbox.filtered IS NOT NULL)`;
 
 export class ClientConversations {
   readonly #sql: SqlStorage;

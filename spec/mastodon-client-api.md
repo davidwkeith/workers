@@ -348,13 +348,15 @@ the binding acceptance test is real clients (see Conformance).
 | `GET /api/v1/accounts/relationships` | `__client/relationships` (the `following`, `followers` and `blocked` rows). A stub until the 2026-12-23 client-QA run — Ice Cubes never ends its spinner on an empty answer. |
 | `GET /api/v1/accounts/:id/followers`, `/following` | `__client/follows` (the owner's own lists); for a remote account, the public collection on its own server, read in the front door for the owner's token only. Stubs until the 2026-12-24 client-QA run: the app showed 24 followers and an empty list. |
 | `GET /api/v1/timelines/home` | `__client/timeline` |
-| `GET /api/v1/timelines/public`, `GET /api/v1/timelines/tag/:hashtag` | `__client/timeline?public=1` via the `publicTimeline` seam: the public posts that the DO holds, and not all of the network |
+| `GET /api/v1/timelines/public`, `GET /api/v1/timelines/tag/:hashtag`, `GET /api/v1/timelines/link` | `__client/timeline?public=1` via the `publicTimeline` seam: the public posts that the DO holds, and not all of the network |
 | `/api/v1/lists`, `/api/v1/lists/:id`, `/api/v1/lists/:id/accounts`, `GET /api/v1/accounts/:id/lists`, `GET /api/v1/timelines/list/:id` | `__client/lists`, `__client/list_members`, and `__client/timeline?list=<id>`. `GET /api/v1/lists` was a stub. |
 | `/api/v1/conversations`, `/api/v1/conversations/:id`, `GET /api/v1/timelines/direct` | `__client/conversations`, `__client/direct`. `GET /api/v1/conversations` was a stub. |
 | `GET /api/v1/tags/:name` (also `/follow`, `/unfollow`), `GET /api/v1/followed_tags` | `__client/hashtag`, `__client/followed_tags` |
 | `POST /api/v1/reports` | `__client/report` |
 | `GET`/`POST /api/v1/markers` | D1 `mastodon_markers` (two rows: `home` + `notifications` read positions) |
 | `GET /api/v1/notifications` | `__client/notifications` |
+| `GET`/`PATCH /api/v2/notifications/policy` | `__client/notification_policy` |
+| `GET /api/v1/notifications/requests` (also `/:id`, `/merged`, and `POST` to accept or dismiss) | `__client/notification_requests` |
 | `GET /api/v2/notifications` (also `/:group_key`, `/:group_key/accounts`, `/unread_count`) | `__client/notification_groups`. The list was added for the 2026-12-24 client-QA run, each notification as a group of one — the Metrics view of Ice Cubes reads only this one, and shows zeros without it. Now the likes and boosts of one post, and the new followers, are in groups. |
 | `GET /api/v1/streaming` (WebSocket) | the `streams` seam: the actor's Durable Object holds the connection (`__client/streams`) |
 | `GET /api/v1/streaming/health` | static answer |

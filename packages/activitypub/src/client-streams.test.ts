@@ -497,6 +497,62 @@ describe("live updates", () => {
     }
   });
 
+  it("sends no notification that the policy filters", async () => {
+    const { site, token, app } = await start();
+    await site.cache(BOB);
+    await site.api("PATCH", "/api/v2/notifications/policy", token, {
+      for_not_following: "filter",
+    });
+    await site.receive({ type: "Follow", actor: BOB, object: site.iri });
+    await site.receive({ type: "Follow", object: site.iri });
+    expect(await app.nextIs("notification")).toEqual(
+      (await site.list(NOTIFICATIONS, token))[0],
+    );
+    expect(await site.list(NOTIFICATIONS, token)).toHaveLength(1);
+  });
+
+  it("sends a notification that waits for the age of its account once, when it is known", async () => {
+    const { site, token, app } = await start();
+    await site.api("PATCH", "/api/v2/notifications/policy", token, {
+      for_new_accounts: "filter",
+    });
+    const readProfiles = async () => {
+      await site.sql(`UPDATE actor_profile_queue SET next_at = 1`);
+      await runDurableObjectAlarm(site.stub);
+    };
+    const fetches = vi.spyOn(globalThis, "fetch");
+    const answer = (actor: string) =>
+      fetches.mockImplementation(async () =>
+        Response.json({
+          id: actor,
+          name: "Old",
+          published: "2020-01-01T00:00:00Z",
+        }),
+      );
+    try {
+      answer(BOB);
+      await site.receive({ type: "Follow", actor: BOB, object: site.iri });
+      await readProfiles();
+      const isOld = { type: "follow", account: { display_name: "Old" } };
+      expect(await app.nextIs("notification")).toMatchObject(isOld);
+
+      fetches.mockImplementation(
+        async () => new Response(null, { status: 503 }),
+      );
+      await site.receive({ type: "Follow", actor: GROUP, object: site.iri });
+      await readProfiles();
+      expect(await site.list(NOTIFICATIONS, token)).toHaveLength(1);
+      answer(GROUP);
+      await readProfiles();
+      expect(await app.nextIs("notification")).toMatchObject(isOld);
+    } finally {
+      fetches.mockRestore();
+    }
+    // Nothing came two times.
+    await site.receive({ type: "Create", object: note() });
+    await app.nextIs("update");
+  });
+
   it("takes back a post of a group that its origin does not have", async () => {
     const { site, app } = await start();
     await site.follow(GROUP);
