@@ -328,7 +328,8 @@ same.
   Mastodon 4.4 added it, this package reports 4.2.0, and Ice Cubes drops a whole
   page of posts for an action that it does not know.
 - **Limits:** a title has 256 characters at most and a keyword 512, as in
-  Mastodon. Only a post that the backend holds can be added to a filter.
+  Mastodon. Extra spaces go: a phone adds one after a word that it suggests, and
+  the text of a post has none. Only a post that the backend holds can be added to a filter.
 - Parameters come from the query, a form or JSON. Ice Cubes puts a new keyword in
   the query of its `POST`.
 

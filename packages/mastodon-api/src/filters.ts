@@ -85,10 +85,14 @@ export const invalid = (message: string): never => {
   throw new InvalidFilter(`Validation failed: ${message}`);
 };
 
-/** A text that must be there and not be blank. */
+/**
+ * A text that must be there and not be blank. The text of a post has no double
+ * spaces, and a phone adds a space after a word that it suggests. A keyword with
+ * such spaces would match nothing.
+ */
 function requiredText(value: unknown, name: string, max: number): string {
-  const text = asText(value) ?? "";
-  if (text.trim() === "") return invalid(`${name} can't be blank`);
+  const text = (asText(value) ?? "").trim().replace(/\s+/g, " ");
+  if (text === "") return invalid(`${name} can't be blank`);
   if ([...text].length > max) {
     return invalid(`${name} is too long (maximum is ${max} characters)`);
   }
