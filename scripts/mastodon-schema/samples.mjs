@@ -291,6 +291,11 @@ const backend = {
     { profile: actorProfiles[REMOTE], until: AT },
     { profile: { actor: "https://remote.example/users/bob" } },
   ]),
+  serverBlocks: {
+    list: page(["spam.example", "ads.example"]),
+    block: async () => null,
+    unblock: async () => {},
+  },
 };
 
 const base = {
@@ -634,6 +639,12 @@ export const SAMPLES = [
   })),
   get("GET /api/v1/blocks"),
   get("GET /api/v1/mutes"),
+  get("GET /api/v1/domain_blocks"),
+  ...["POST", "DELETE"].map((method) => ({
+    call: `${method} /api/v1/domain_blocks`,
+    path: "/api/v1/domain_blocks",
+    init: { ...json({ domain: "spam.example" }), method },
+  })),
   get("GET /api/v1/follow_requests"),
   {
     call: "POST /api/v1/follow_requests/{account_id}/authorize",
@@ -743,6 +754,8 @@ export const ANSWER_SCHEMAS = {
   // The schema gives no shape. Mastodon answers an empty object.
   "DELETE /api/v1/media/{id}": { type: "object" },
   "DELETE /api/v1/lists/{id}": { type: "object", maxProperties: 0 },
+  "POST /api/v1/domain_blocks": { type: "object", maxProperties: 0 },
+  "DELETE /api/v1/domain_blocks": { type: "object", maxProperties: 0 },
   "POST /api/v1/lists/{id}/accounts": { type: "object", maxProperties: 0 },
   "DELETE /api/v1/lists/{id}/accounts": { type: "object", maxProperties: 0 },
   // The schema also permits a ScheduledStatus, which no sample asks for.

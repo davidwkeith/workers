@@ -70,6 +70,7 @@ export type {
   BackendLists,
   BackendListSettings,
 } from "./backend-lists.js";
+export type { BackendServerBlocks } from "./backend-server-blocks.js";
 export { htmlToMarkdown, markdownToHtml } from "./markdown.js";
 export { assertWebPushConfig, type WebPushConfig } from "./web-push.js";
 export {

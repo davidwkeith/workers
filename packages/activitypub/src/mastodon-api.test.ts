@@ -847,6 +847,7 @@ describe("buildMastodonBackend", () => {
         followedBy: false,
         requestedBy: false,
         blocking: false,
+        blockingServer: false,
         muting: false,
         mutingNotifications: false,
         note: "",

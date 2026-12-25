@@ -68,6 +68,7 @@ import {
 import { lookupHandle } from "./discovery.js";
 import { currentProfile, forwardedConfig, readProfileEdit } from "./handler.js";
 import { createLists } from "./mastodon-lists.js";
+import { createServerBlocks } from "./mastodon-server-blocks.js";
 import type { ActivityPubObject } from "./object.js";
 import { classifyActivity } from "./objects.js";
 import {
@@ -965,6 +966,17 @@ export function buildMastodonBackend(options: {
     followedHashtags: (query) =>
       cursorPage("followed_tags", "", query, (item: BackendHashtag) => item),
     lists,
+    serverBlocks: createServerBlocks({
+      list: (query) =>
+        cursorPage("server_blocks", "", query, (host: string) => host),
+      write: (host, method) => {
+        const url = new URL(`${config.iris.id}/__client/server_blocks`);
+        url.searchParams.set("host", host);
+        return stub().fetch(
+          new Request(url.toString(), { method, headers: publishHeaders() }),
+        );
+      },
+    }),
     notifications: ({ types, ...query }) =>
       listEntries("notifications", query, types && { types: types.join(",") }),
     notification: (id) => readEntry("notification", id),

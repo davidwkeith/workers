@@ -99,6 +99,7 @@ import {
   type ProfileEditRequest,
   type ProfileReport,
 } from "./profile.js";
+import { onBlockedServer, ServerBlocks, serverOf } from "./server-blocks.js";
 import { signGetRequest } from "./signature.js";
 import {
   importIntegritySigner,
@@ -259,7 +260,10 @@ const CLEARED_SEQ = "notificationsClearedSeq";
  */
 const NOT_DISMISSED = `inbox.dismissed_at IS NULL AND inbox.seq > COALESCE(
   (SELECT CAST(v AS INTEGER) FROM kv WHERE k = '${CLEARED_SEQ}'), 0)`;
-/** SQL without the accounts that the owner blocked or muted; `now` is a parameter. */
+/**
+ * SQL without the accounts that the owner blocked, alone or with their server, or
+ * muted; `now` is a parameter.
+ */
 const notHidden = (
   kind: "timeline" | "notifications",
   now: "?" | `?${number}` = "?",
@@ -270,7 +274,8 @@ const notHidden = (
        UNION ALL
        SELECT actor FROM muted WHERE (until IS NULL OR until > ${now})
          ${kind === "notifications" ? "AND notifications = 1" : ""}
-     ) hidden WHERE hidden.actor IN (${INBOX_ACTOR}, relayed_by))`;
+     ) hidden WHERE hidden.actor IN (${INBOX_ACTOR}, relayed_by))
+   AND NOT ${onBlockedServer(INBOX_ACTOR, "relayed_by")}`;
 /** The activity types behind each Mastodon notification type. */
 const NOTIFICATION_ACTIVITIES: Readonly<
   Record<ListedNotification, readonly string[]>
@@ -508,6 +513,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
   readonly #sql: SqlStorage;
   /** The lists of accounts that the owner made in an app. */
   readonly #lists: ClientLists;
+  readonly #serverBlocks: ServerBlocks;
   #config: ForwardedConfig | null = null;
   /** The imported FEP-8b32 signer, keyed by the persisted actor + JWK it came from. */
   #integrityCache: { key: string; signer: IntegritySigner | null } | null =
@@ -983,6 +989,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       );
     }
     this.#lists = new ClientLists(this.#sql);
+    this.#serverBlocks = new ServerBlocks(this.#sql);
   }
 
   /**
@@ -1254,6 +1261,12 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       }
       return this.#clientHidden(request);
     }
+    if (path === `${pathOf(iris.id)}/__client/server_blocks`) {
+      if (request.headers.get(INTERNAL_HEADERS.internal) !== "1") {
+        return text(404, "not found");
+      }
+      return this.#clientServerBlocks(request);
+    }
     if (path === `${pathOf(iris.id)}/__client/interacted_by`) {
       if (request.headers.get(INTERNAL_HEADERS.internal) !== "1") {
         return text(404, "not found");
@@ -1462,8 +1475,10 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     // Owner block (#447): everything a blocked actor sends is refused, not just
     // a re-`Follow` — a block that still accepted their replies, likes and
     // mentions into the owner's inbox would only be half a block. Checked
-    // before dedup so a blocked actor never consumes a `seen` row either.
-    if (author && this.#isBlocked(author)) {
+    // before dedup so a blocked actor never consumes a `seen` row either. The
+    // signer counts when the activity names no actor.
+    const sender = author ?? signer;
+    if (sender && this.#isBlocked(sender)) {
       return text(403, "Actor is blocked");
     }
     // A host that just sent us a validly-signed activity is up: close its
@@ -1979,8 +1994,16 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     );
   }
 
-  /** Whether the owner has blocked an actor (#447). */
+  /**
+   * Whether the owner has blocked an actor, alone or with its whole server. Use
+   * this one to refuse or hide something, and {@link onBlockedServer} in SQL.
+   */
   #isBlocked(actor: string): boolean {
+    return this.#isAccountBlocked(actor) || this.#serverBlocks.has(actor);
+  }
+
+  /** Whether the owner has blocked this one account (#447). */
+  #isAccountBlocked(actor: string): boolean {
     return (
       this.#sql
         .exec<{
@@ -2566,7 +2589,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       return target &&
         target !== iris.id &&
         isSafeTarget(target) &&
-        !this.#isBlocked(target)
+        !this.#isAccountBlocked(target)
         ? input
         : null;
     }
@@ -2574,7 +2597,9 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       const target = objectId(input.object as JsonValue);
       if (!target || target === iris.id || !isSafeTarget(target)) return null;
       const now = this.#relationship(target);
-      return now.following || now.requested || now.blocking ? null : input;
+      return now.following || now.requested || this.#isBlocked(target)
+        ? null
+        : input;
     }
     if (input.type === "Reject") {
       const target = this.#singleFollowTarget(
@@ -2585,7 +2610,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     const object = input.object as JsonValue;
     if (input.type === "Undo" && objectType(object) === "Block") {
       const target = objectId((object as Record<string, JsonValue>).object);
-      return target && this.#isBlocked(target) ? input : null;
+      return target && this.#isAccountBlocked(target) ? input : null;
     }
     if (input.type !== "Undo" || objectType(object) !== "Follow") return input;
     const target = objectId((object as Record<string, JsonValue>).object);
@@ -3054,22 +3079,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       // When the account moved, we follow its new address, which does not get
       // the block: tell it.
       const moved = this.#followedAddress(target);
-      if (moved && moved !== target) {
-        const undo = {
-          "@context": AS2_NS,
-          id: `${iris.id}#undos/${crypto.randomUUID()}`,
-          actor: iris.id,
-          ...this.#neededChange(
-            { type: "Undo", object: { type: "Follow", object: moved } },
-            iris,
-          ),
-        };
-        if (deliver) {
-          this.#routeRelationshipActivity(undo, JSON.stringify(undo));
-        } else {
-          this.#sql.exec(`DELETE FROM following WHERE actor = ?`, moved);
-        }
-      }
+      if (moved && moved !== target) this.#endFollow(moved, deliver);
       this.#sql.exec(`DELETE FROM following WHERE actor = ?`, target);
       this.#forgetRejectedFollow(target);
       this.#sql.exec(
@@ -3117,6 +3127,29 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     if (!deliver || !isSafeTarget(target)) return false;
     this.#enqueuePendingDelivery(target, JSON.stringify(activity));
     return true;
+  }
+
+  /**
+   * End the owner's follow of `actor` because of a block, and unless `deliver` is
+   * false, tell it. The `Undo` is not in the public outbox, or it would show the
+   * block.
+   */
+  #endFollow(actor: string, deliver: boolean): void {
+    const { iris } = this.#config!;
+    if (!deliver) {
+      this.#sql.exec(`DELETE FROM following WHERE actor = ?`, actor);
+      return;
+    }
+    const undo = {
+      "@context": AS2_NS,
+      id: `${iris.id}#undos/${crypto.randomUUID()}`,
+      actor: iris.id,
+      ...this.#neededChange(
+        { type: "Undo", object: { type: "Follow", object: actor } },
+        iris,
+      ),
+    };
+    this.#routeRelationshipActivity(undo, JSON.stringify(undo));
   }
 
   /**
@@ -4556,6 +4589,69 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       first: rows[0]?.seq ?? null,
       last: rows.at(-1)?.seq ?? null,
     } as unknown as JsonValue);
+  }
+
+  /**
+   * `__client/server_blocks?limit=…` — the servers that the owner blocked, the
+   * latest first, with the cursors of `__client/interacted`. With `host`, `POST`
+   * blocks one and `DELETE` ends that.
+   */
+  async #clientServerBlocks(request: Request): Promise<Response> {
+    const { searchParams } = new URL(request.url);
+    if (request.method === "GET") {
+      const rows = this.#cursorPage<{ host: string }>(
+        "blocked_server",
+        searchParams,
+      );
+      return json(200, {
+        items: rows.map(({ host }) => host),
+        first: rows[0]?.seq ?? null,
+        last: rows.at(-1)?.seq ?? null,
+      });
+    }
+    if (request.headers.get(INTERNAL_HEADERS.publish) !== "1") {
+      return text(403, "Publishing is not enabled");
+    }
+    const host = searchParams.get("host") ?? "";
+    if (request.method === "DELETE") {
+      this.#serverBlocks.delete(host);
+      return json(200, {});
+    }
+    if (host === serverOf(this.#config!.iris.id)) {
+      return text(422, "Validation failed: Domain is your own server");
+    }
+    if (this.#serverBlocks.add(host)) {
+      this.#endFollowsWith(host);
+      await this.#armAlarm();
+    }
+    return json(200, {});
+  }
+
+  /**
+   * End the follows with each account of a server in both directions, and the
+   * requests. As in Mastodon, each account gets the `Reject` or the `Undo` of its
+   * own follow, and nothing says that its server is blocked. None of it is in the
+   * public outbox, like a `Block`.
+   */
+  #endFollowsWith(host: string): void {
+    const { iris } = this.#config!;
+    const onServer = (table: "followers" | "following"): string[] =>
+      this.#sql
+        .exec<{ actor: string }>(`SELECT actor FROM ${table}`)
+        .toArray()
+        .flatMap(({ actor }) => (serverOf(actor) === host ? [actor] : []));
+    for (const actor of onServer("followers")) {
+      this.#routeFollowerControl(
+        {
+          "@context": AS2_NS,
+          type: "Reject",
+          actor: iris.id,
+          object: { type: "Follow", actor },
+        },
+        true,
+      );
+    }
+    for (const object of onServer("following")) this.#endFollow(object, true);
   }
 
   /**
@@ -6262,15 +6358,20 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
           wanted = this.#isNotification(activity);
         } else if (author) {
           // On a profile, a reply to the owner and a boost are posts too.
-          // A boost of a post that is not held has nothing to show.
+          // A boost of a post that is not held has nothing to show, and one from
+          // a blocked server stays hidden.
+          const showsBoost = (): boolean => {
+            const { boost } = this.#clientResolved(
+              activity as unknown as JsonValue,
+            );
+            return !!boost && !this.#serverBlocks.has(boost.authorIri ?? "");
+          };
           wanted =
             passesFilter(activity, row.relayed_by === author) &&
             (classification === "timeline" ||
               classification === "mention" ||
               classification === "tagged" ||
-              (activity.type === "Announce" &&
-                !!this.#clientResolved(activity as unknown as JsonValue)
-                  .boost));
+              (activity.type === "Announce" && showsBoost()));
         } else if (isPublicList) {
           wanted =
             passesFilter(activity) &&
@@ -6502,7 +6603,8 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       const quoted = quotedObjectIri(object);
       if (quoted) {
         const target = this.#resolveLocalObject(quoted);
-        if (target && target.object !== null) {
+        const isHidden = this.#serverBlocks.has(target?.authorIri ?? "");
+        if (target && target.object !== null && !isHidden) {
           resolved.quote = {
             receivedAt: target.receivedAt,
             seq: target.seq,
@@ -7171,6 +7273,8 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         return false;
       }
       if (row.source === 1) return this.#isOwnLastVersion(id, row.seq);
+      // The owner who gives the address of one post wants to see it.
+      if (!isAddress && this.#serverBlocks.has(id)) return false;
       // A peer can write any `url`. It counts only on the origin of the id,
       // or a post could answer for the address of someone else's.
       if (isAddress && q !== id && !sameOrigin(q, id)) return false;
@@ -7312,7 +7416,8 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         (row.delivery !== "undelivered" || queuedFollows().has(followed)),
       followedBy: row.follower > 0 && row.accepted_at !== null,
       requestedBy: row.follower > 0 && row.accepted_at === null,
-      blocking: this.#isBlocked(actor),
+      blocking: this.#isAccountBlocked(actor),
+      blockingServer: this.#serverBlocks.has(actor),
       muting: !!mute,
       mutingNotifications: mute?.notifications === 1,
       note: row.note ?? "",
@@ -8525,14 +8630,16 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       }
       if (row.kind === "move") {
         // Mastodon's own check: the target must list the mover as an alias,
-        // or anyone could "move" an account onto an arbitrary actor.
-        if (row.event && resolved.alsoKnownAs.includes(row.event)) {
+        // or anyone could "move" an account onto an arbitrary actor. And the
+        // follow must not go to an account that the owner blocks.
+        const isAlias = resolved.alsoKnownAs.includes(row.event ?? "");
+        if (row.event && isAlias && !this.#isBlocked(row.actor)) {
           this.#onMoveVerified(row.event, row.actor, resolved, row.json);
         } else {
           this.#logDelivery(ActivityPubLogEvent.MoveRejected, {
             fromHost: hostFromUrl(row.event ?? "") ?? "unknown",
             toHost: hostFromUrl(row.actor) ?? "unknown",
-            reason: "alias_missing",
+            reason: isAlias ? "target_blocked" : "alias_missing",
           });
         }
         this.#sql.exec(`DELETE FROM pending_accept WHERE seq = ?`, row.seq);

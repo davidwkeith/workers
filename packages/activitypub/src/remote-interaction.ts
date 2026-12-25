@@ -274,10 +274,12 @@ ${signed}
         ? ""
         : `\n<blockquote>${text.map((line) => escapeHtml(plain(line, Infinity))).join("<br>")}</blockquote>`
     }`;
-    if (state.blocking) {
+    if (state.blocking || state.blockingServer) {
       return page(
         200,
-        "You block this account",
+        state.blocking
+          ? "You block this account"
+          : "You block the server of this account",
         `${about}\n<p>Unblock it first if you want to reply to its posts, or like or boost them.</p>`,
       );
     }
@@ -390,7 +392,15 @@ ${signed}
         ? `\n<p>${escapeHtml(movedFrom.handle)} moved to this account.</p>`
         : ""
     }${state.followedBy ? "\n<p>This account follows you.</p>" : ""}`;
-    // A block of the old account still says that the owner wants no contact.
+    if (state.blockingServer && !state.blocking) {
+      return page(
+        200,
+        "You block the server of this account",
+        `${about}\n<p>Unblock it first if you want to follow this account.</p>`,
+      );
+    }
+    // A block of the old account still says that the owner wants no contact. One
+    // of its old server does not.
     if (states.some(({ blocking }) => blocking)) {
       return page(
         200,
@@ -512,7 +522,7 @@ ${signed}
     const state = (await relationships([facts.author]))?.[0];
     if (!state) return failed();
     // Blocked after the page was shown: the page says so.
-    if (state.blocking) return backTo(url);
+    if (state.blocking || state.blockingServer) return backTo(url);
     try {
       if (action === "reply") return await sendReply(form, facts);
       const change = POST_ACTIONS[action];

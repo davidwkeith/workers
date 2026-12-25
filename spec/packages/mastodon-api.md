@@ -116,7 +116,7 @@ routes are in the next section.
 | `notifications` (v1 and v2), `notifications/:id`, `notifications/unread_count` | `read:notifications` |
 | `search` (v2) | `read:search` |
 | `accounts/relationships`, `accounts/familiar_followers`, `follow_requests`, `followed_tags` | `read:follows` or `follow` |
-| `blocks` | `read:blocks` or `follow` |
+| `blocks`, `domain_blocks` | `read:blocks` or `follow` |
 | `mutes` | `read:mutes` or `follow` |
 | `favourites` | `read:favourites` |
 | `bookmarks` | `read:bookmarks` |
@@ -244,6 +244,9 @@ That extension is therefore **opt-in and owner-scoped**, not on by default:
     when it is absent.
   - The home timeline, notifications and threads leave out both. The profile of
     the account still shows its posts.
+- **`POST`** and **`DELETE /api/v1/domain_blocks`**, with the scope `write:blocks`
+  or `follow` (`MastodonBackend.serverBlocks?`): see
+  [Blocked servers](#blocked-servers).
 - **`POST /api/v1/notifications/:id/dismiss`** and
   **`POST /api/v1/notifications/clear`**, with the scope `write:notifications`
   (`MastodonBackend.dismissNotification?` and `.clearNotifications?`). Both
@@ -279,7 +282,8 @@ That extension is therefore **opt-in and owner-scoped**, not on by default:
   - Both answer the new `Relationship`. A follow that waits for an `Accept`
     reads `requested`, but, as in Mastodon, `following` in this one answer when
     the account is known to approve everyone.
-  - Following a blocked account or the owner is `403`; an id that does not name
+  - Following a blocked account, an account on a blocked server or the owner is
+    `403`; an id that does not name
     an account that can be followed is `404`.
   - `reblogs`, `notify` and `languages` are ignored: `showing_reblogs` is always
     `true` and `notifying` always `false`.
@@ -585,6 +589,7 @@ entry endpoints) rather than erroring.
 | `GET /api/v1/accounts/:id/statuses` | account token | owner id → `MastodonBackend.ownStatuses()` (own outbox posts); remote ids → `MastodonBackend.accountStatuses()` (only the posts already held; nothing is fetched); undecodable ids → `404` |
 | `GET /api/v1/favourites`, `GET /api/v1/bookmarks` | account token | `MastodonBackend.interactedWith()`: the held posts that the owner liked or bookmarked, the latest first. The `Link` cursors belong to the list, not to the statuses; without a backend member it answers `[]` |
 | `GET /api/v1/blocks`, `GET /api/v1/mutes` | account token | `MastodonBackend.hiddenAccounts()`: the accounts that the owner blocked or muted, the latest first, paged like the row above; a mute has `mute_expires_at` |
+| `GET /api/v1/domain_blocks` | account token | `MastodonBackend.serverBlocks.list()`: the names of the blocked servers, the latest first; without it `[]` (see [Blocked servers](#blocked-servers)) |
 | `GET /api/v1/accounts/:id/followers`, `/following` | bearer | `MastodonBackend.accountFollows()` for the owner's token; `[]` for an app-level one (see [Followers and following](#followers-and-following)) |
 | `GET /api/v1/accounts/:id/featured_tags` | bearer | valid-but-empty `[]` |
 | `GET /api/v1/accounts` | none | the accounts with the given `id[]` (at most 40, else `422`), like `accounts/:id`; without the owner's token, only the owner's account |
@@ -708,6 +713,29 @@ and read the posts of each list alone. A list MUST NOT be sent to anyone.
   puts them in the query, with `account_ids[]` for each account.
 - `lists/:id/accounts` has 40 accounts by default and 80 at most. `limit=0` gives
   all of them with no `Link`, which Ice Cubes and Tusky ask for.
+
+### Blocked servers
+
+[`/api/v1/domain_blocks`](https://docs.joinmastodon.org/methods/domain_blocks/)
+hides everything from one server (`MastodonBackend.serverBlocks?`;
+[how](activitypub.md#blocked-servers)).
+
+- `GET` gives the names as texts, 100 by default and 200 at most. The `Link` cursors
+  belong to the list. `POST` and `DELETE` take `domain` from a form, JSON or the
+  query, and answer `{}`, also when there is nothing to change.
+- `domain` is the name after the last `@` in a handle. It is read as in Mastodon:
+  without case, in the `xn--` form, and without a `/` at the end. A blank one, or
+  one that is not a name (an address, a handle, a port), is `422`. Only the server
+  with that whole name is blocked.
+- A block ends the follows in both directions, and a follow after it is `403`. The
+  documentation of Mastodon says that the owner's follows stay, but
+  [Mastodon ends them](https://github.com/mastodon/mastodon/blob/v4.2.0/app/services/after_block_domain_from_account_service.rb).
+- `domain_blocking` is `true` in the `Relationship` of each account of the server.
+  `blocking` is only for a block of the account itself. The two are apart: the end of
+  one leaves the other.
+- The owner's own server is `422`. In Mastodon that block has no effect.
+- Notifications from the server are hidden and not deleted, so they show again after
+  the block. Mastodon deletes them.
 
 ### Followers and following
 

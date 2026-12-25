@@ -381,8 +381,8 @@ export function remoteAccountEntity(
  * A Mastodon `Relationship` entity, returned by `accounts/relationships` and
  * by the `follow_requests` authorize/reject write routes (#473). A field that
  * `opts` leaves out is `false`, or an empty `note`. This deployment tracks no
- * endorsement or domain-block state per remote actor, and a stale `true` would
- * mislead a client more than an honest `false`.
+ * endorsement per remote actor, and a stale `true` would mislead a client more
+ * than an honest `false`.
  */
 export function relationshipEntity(
   actorIri: string,
@@ -400,7 +400,7 @@ export function relationshipEntity(
     muting_notifications: opts.mutingNotifications ?? false,
     requested: opts.requested ?? false,
     requested_by: opts.requestedBy ?? false,
-    domain_blocking: false,
+    domain_blocking: opts.blockingServer ?? false,
     endorsed: false,
     note: opts.note ?? "",
   };

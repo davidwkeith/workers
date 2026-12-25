@@ -36,6 +36,7 @@ const SCOPED: readonly (readonly [string, string])[] = [
   ["/api/v1/bookmarks", "read:bookmarks"],
   ["/api/v1/blocks", "read:blocks"],
   ["/api/v1/mutes", "read:mutes"],
+  ["/api/v1/domain_blocks", "read:blocks"],
   ["/api/v1/filters", "read:filters"],
   ["/api/v2/filters", "read:filters"],
   ["/api/v1/lists", "read:lists"],
@@ -140,6 +141,7 @@ describe("the scope of a read route", () => {
     "/api/v1/follow_requests",
     "/api/v1/blocks",
     "/api/v1/mutes",
+    "/api/v1/domain_blocks",
   ])("GET %s accepts Mastodon's older follow scope", async (path) => {
     expect((await send(path, await ownerToken("follow"))).status).toBe(200);
   });
