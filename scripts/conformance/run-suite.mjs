@@ -16,17 +16,25 @@
  *
  * Usage:
  *   node scripts/conformance/run-suite.mjs <standard> [--target <url>]
- *   <standard> ∈ micropub | webmention | solid | webdav | activitypub
+ *   <standard> ∈ micropub | webmention | solid | webdav | activitypub |
+ *                remotestorage | ldn
  *
  * `webdav` and `activitypub` are special: litmus and the Fedify interop peer
  * are real tooling this dispatcher can actually drive, so when a `--target`
  * (and, for `activitypub`, a `--peer-url`) is supplied it runs them and exits
- * with their status, rather than only printing the procedure.
+ * with their status, rather than only printing the procedure. So are
+ * `remotestorage` and `ldn`, with a checkout of the suite in `--suite-dir`.
  */
 
 import { spawnSync } from "node:child_process";
 import { argv, env, exit, stdout, stderr } from "node:process";
 import { runInterop, ALL_CASES as FEDIFY_CASES } from "./fedify-peer.mjs";
+import { LDN_SUITE_COMMIT, runLdnSuite } from "./ldn-suite.mjs";
+import {
+  REMOTESTORAGE_SUITE_COMMIT,
+  REMOTESTORAGE_TARGET,
+  runRemoteStorageSuite,
+} from "./remotestorage-suite.mjs";
 
 /** @type {Record<string, { package: string, suites: string[], docs: string, howto: string[], defaultTargetId?: string }>} */
 const SUITES = {
@@ -112,6 +120,33 @@ const SUITES = {
       "   skipped (not silently omitted) without --publish-trigger/--event.",
       '4. Record "activitypub-federation" -> targets -> "fedify" as "passing"',
       "   in conformance/status.json once every non-skipped case passes.",
+    ],
+  },
+  remotestorage: {
+    package: "@dwk/remotestorage",
+    suites: ["remotestorage-api-test-suite"],
+    docs: "https://github.com/remotestorage/api-test-suite",
+    howto: [
+      `1. Check out the suite at ${REMOTESTORAGE_SUITE_COMMIT}.`,
+      "2. With Docker and CONFORMANCE_ADMIN_TOKEN, run this script with",
+      `   --target ${REMOTESTORAGE_TARGET} --suite-dir <checkout>.`,
+      "   It gets the access tokens, empties the test storage and runs the",
+      "   suite. For another server, follow the suite's own README.",
+      '3. Record "remotestorage-api-test-suite" as "passing" in',
+      "   conformance/status.json with the run date and URL.",
+    ],
+  },
+  ldn: {
+    package: "@dwk/ldn",
+    suites: ["ldn-test-suite"],
+    docs: "https://github.com/csarven/ldn-tests",
+    howto: [
+      `1. Check out the suite at ${LDN_SUITE_COMMIT}.`,
+      "2. Run this script with --target <inbox URL> --suite-dir <checkout>.",
+      "   Everybody must be able to add to that inbox and read it, because the",
+      "   suite cannot sign in.",
+      '3. Record "ldn-test-suite" as "passing" in conformance/status.json with',
+      "   the run date and URL.",
     ],
   },
 };
@@ -231,6 +266,16 @@ async function runFedify(target, rest) {
   exit(failed ? 1 : 0);
 }
 
+/** The checkout of a suite that has no package of its own. */
+function suiteDirectory(rest) {
+  const directory = flagOrEnv(rest, "--suite-dir", "SUITE_DIR");
+  if (!directory) {
+    stderr.write("Pass --suite-dir, a checkout of the suite.\n");
+    exit(2);
+  }
+  return directory;
+}
+
 async function main() {
   const [standard, ...rest] = argv.slice(2);
   if (!standard || !SUITES[standard]) {
@@ -278,8 +323,8 @@ async function main() {
 
   stdout.write(`Target: ${target}\n`);
 
-  // litmus and the Fedify peer are real tooling we can drive directly; the
-  // other suites are hosted web services this dispatcher only documents.
+  // litmus, the Fedify peer and the two suites with a checkout are real tooling
+  // we can drive directly; the other suites are hosted web services this dispatcher only documents.
   if (standard === "webdav") {
     runLitmus(target, rest);
     return;
@@ -287,6 +332,25 @@ async function main() {
   if (standard === "activitypub") {
     await runFedify(target, rest);
     return;
+  }
+  if (standard === "remotestorage") {
+    // The script sends the admin token there, so no other target is possible.
+    if (new URL(target).origin !== REMOTESTORAGE_TARGET) {
+      stderr.write(`This suite runs only against ${REMOTESTORAGE_TARGET}.\n`);
+      exit(2);
+    }
+    if (!env.CONFORMANCE_ADMIN_TOKEN) {
+      stderr.write("Set CONFORMANCE_ADMIN_TOKEN.\n");
+      exit(2);
+    }
+    const passed = await runRemoteStorageSuite(
+      suiteDirectory(rest),
+      env.CONFORMANCE_ADMIN_TOKEN,
+    );
+    exit(passed ? 0 : 1);
+  }
+  if (standard === "ldn") {
+    exit((await runLdnSuite(suiteDirectory(rest), target)) ? 0 : 1);
   }
 
   stdout.write(

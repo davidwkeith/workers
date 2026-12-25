@@ -17,7 +17,7 @@
     "test:coverage": "vitest run --coverage",
     "test:integration": "vitest run --project @dwk/solid-pod",
     "test:gate": "node --test scripts/release-gate.test.mjs scripts/release-group.test.mjs scripts/changeset-changelog.test.mjs",
-    "test:rdf-suite": "node --test scripts/conformance/rdf-suite.test.mjs",
+    "test:rdf-suite": "node --test scripts/conformance/rdf-suite.test.mjs scripts/conformance/ldn-suite.test.mjs scripts/conformance/remotestorage-suite.test.mjs",
     "test:catalog": "node --test scripts/catalog-gate.test.mjs",
     "test:mastodon-schema": "node --test scripts/mastodon-schema/lib.test.mjs",
     "test:triage": "node --test scripts/anglesite-triage.test.mjs",

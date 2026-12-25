@@ -489,9 +489,9 @@
       "standard": "Linked Data Notifications",
       "suites": {
         "ldn-test-suite": {
-          "status": "pending",
-          "report": null,
-          "lastRun": null,
+          "status": "passing",
+          "report": "https://github.com/davidwkeith/workers/actions/runs/51730178999",
+          "lastRun": "2026-12-25T05:13:00Z",
           "targets": {
             "node": {
               "status": "pending",
