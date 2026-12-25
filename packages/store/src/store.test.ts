@@ -598,6 +598,63 @@ describe("@dwk/store resurrection cancels a forwarded GC row", () => {
   });
 });
 
+describe("@dwk/store streamed bodies and an object that already exists", () => {
+  const stream = (text: string): ReadableStream =>
+    new Blob([text]).stream() as ReadableStream;
+
+  it("uploads again when no resource points at the object", async () => {
+    // The local record of a forwarded orphan goes after an hour. From then on,
+    // the garbage collector can only see from the upload date that the object
+    // is in use again.
+    await withStore(async ({ store, env }) => {
+      await store.putBlob("/a", stream("the same bytes"));
+      store.delete("/a");
+      const key = store.collectOrphans()[0]!.blobKey;
+      const before = await env.BLOBS.head(key);
+      await forwardOrphans(store, d1OrphanSink(env.GC_DB));
+      store.pruneForwardedOrphans(Date.now() + 1);
+
+      await store.putBlob("/a", stream("the same bytes"));
+
+      expect(store.collectCancels()).toHaveLength(0);
+      const after = await env.BLOBS.head(key);
+      expect(after?.version).not.toBe(before?.version);
+    });
+  });
+
+  it("does not upload again while a resource points at the object", async () => {
+    await withStore(async ({ store, env }) => {
+      await store.putBlob("/a", stream("the same bytes"));
+      await store.putBlob("/b", stream("the same bytes"));
+      store.delete("/b");
+      expect(store.collectOrphans()).toHaveLength(0);
+      store.delete("/a");
+      const key = store.collectOrphans()[0]!.blobKey;
+
+      await store.putBlob("/a", stream("the same bytes"));
+      const before = await env.BLOBS.head(key);
+      await store.putBlob("/b", stream("the same bytes"));
+      const after = await env.BLOBS.head(key);
+      expect(after?.version).toBe(before?.version);
+    });
+  });
+});
+
+describe("@dwk/store orphan sink on a new install", () => {
+  it("makes the table when the first orphan comes before the first cron", async () => {
+    await harness.GC_DB.prepare("DROP TABLE orphan_blobs").run();
+    await d1OrphanSink(harness.GC_DB).enqueue([
+      { blobKey: "pod/blobs/first", enqueuedAt: 1 },
+    ]);
+    const row = await harness.GC_DB.prepare(
+      "SELECT enqueued_at FROM orphan_blobs WHERE blob_key = ?",
+    )
+      .bind("pod/blobs/first")
+      .first<{ enqueued_at: number }>();
+    expect(row?.enqueued_at).toBe(1);
+  });
+});
+
 describe("@dwk/store size-threshold routing", () => {
   it("routes small RDF to SQLite quads and oversized bodies to R2 blobs", async () => {
     const body = new TextEncoder().encode(BODY_TEXT);

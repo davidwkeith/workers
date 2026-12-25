@@ -67,7 +67,10 @@ export async function ensureGcSchema(db: D1Database): Promise<void> {
   await db.exec(GC_SCHEMA.replace(/\s+/g, " ").trim());
 }
 
-/** An {@link OrphanSink} backed by the shared D1 `orphan_blobs` table. */
+/**
+ * An {@link OrphanSink} backed by the shared D1 `orphan_blobs` table. It makes
+ * the table when it is missing.
+ */
 export function d1OrphanSink(db: D1Database): OrphanSink {
   return {
     async enqueue(keys) {
@@ -77,7 +80,17 @@ export function d1OrphanSink(db: D1Database): OrphanSink {
          ON CONFLICT(blob_key) DO UPDATE SET
            enqueued_at = MAX(orphan_blobs.enqueued_at, excluded.enqueued_at)`,
       );
-      await db.batch(keys.map((k) => insert.bind(k.blobKey, k.enqueuedAt)));
+      const send = () =>
+        db.batch(keys.map((k) => insert.bind(k.blobKey, k.enqueuedAt)));
+      try {
+        await send();
+      } catch (error) {
+        // On a new install, the first orphan can come before the first cron
+        // run, which is the usual place where the table is made.
+        if (!/no such table/i.test(String(error))) throw error;
+        await ensureGcSchema(db);
+        await send();
+      }
     },
     async cancel(blobKeys) {
       if (blobKeys.length === 0) return;

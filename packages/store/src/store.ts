@@ -383,7 +383,7 @@ export function createStore(
    *   2. read the staged object back through a `DigestStream` (a WritableStream
    *      that retains no data) to compute its content hash;
    *   3. promote the staged object to its content-addressed key — skipped when
-   *      an identical body already exists, so writes still dedupe.
+   *      a live resource already has an identical body, so writes still dedupe.
    *
    * R2 has no server-side copy, so the promotion re-streams through the Worker;
    * that is still bounded and never fully buffered. The content-addressed
@@ -428,9 +428,12 @@ export function createStore(
       const digest = new crypto.DigestStream("SHA-256");
       await staged.body.pipeTo(digest);
       const hash = toHex(await digest.digest);
-      // 3. Promote to the content-addressed key, deduping on an existing body.
+      // 3. Promote to the content-addressed key. Reuse an existing object only
+      //    while a resource still points at it. An object that no resource
+      //    points at is waiting for the garbage collector, which deletes it by
+      //    its upload date, so it gets a new upload (and a new date) here.
       const blobKey = `${blobPrefix}/sha256-${hash}`;
-      if ((await env.BLOBS.head(blobKey)) === null) {
+      if (!isReferenced(blobKey) || (await env.BLOBS.head(blobKey)) === null) {
         const toCopy = await env.BLOBS.get(stagingKey);
         if (!toCopy) {
           throw new Error(
@@ -464,14 +467,20 @@ export function createStore(
     return { hash, size: bytes.byteLength };
   }
 
+  /** Whether a resource points at this blob key. */
+  function isReferenced(blobKey: string): boolean {
+    return (
+      sql
+        .exec<{
+          n: number;
+        }>("SELECT COUNT(*) AS n FROM resources WHERE blob_key = ?", blobKey)
+        .one().n > 0
+    );
+  }
+
   /** Outbox a blob key iff no surviving resource still points at it. */
   function outboxIfUnreferenced(blobKey: string) {
-    const { n } = sql
-      .exec<{
-        n: number;
-      }>("SELECT COUNT(*) AS n FROM resources WHERE blob_key = ?", blobKey)
-      .one();
-    if (n === 0) {
+    if (!isReferenced(blobKey)) {
       sql.exec(
         "INSERT INTO orphan_outbox (blob_key, enqueued_at) VALUES (?, ?)",
         blobKey,

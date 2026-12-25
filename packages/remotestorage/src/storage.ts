@@ -387,7 +387,18 @@ export class RemoteStorageObject extends DurableObject<RemoteStorageEnv> {
    */
   async #drainOrphans(store: Store): Promise<void> {
     if (!this.env.GC_DB) return;
-    await forwardOrphans(store, d1OrphanSink(this.env.GC_DB));
+    try {
+      await forwardOrphans(store, d1OrphanSink(this.env.GC_DB));
+    } catch (error) {
+      // A cancel that did not arrive could let the cron delete a live blob, so
+      // that failure must reach the client, whose next try sends it again.
+      if (store.collectCancels(1).length > 0) throw error;
+      // The write is committed. Its orphans stay in the outbox, and the next
+      // write forwards them, so the answer is still success.
+      console.warn(
+        `@dwk/remotestorage: orphans not forwarded yet: ${String(error)}`,
+      );
+    }
   }
 
   /**

@@ -148,6 +148,53 @@ describe("@dwk/solid-pod DO orphan outbox → GC drain", () => {
   });
 });
 
+describe("@dwk/solid-pod DO orphans that GC_DB does not take", () => {
+  /** Make each write to the tracking table fail: a view takes none. */
+  async function breakGcTable(): Promise<void> {
+    const db = harness.GC_DB!;
+    await db.prepare("DROP TABLE orphan_blobs").run();
+    await db.prepare("CREATE VIEW orphan_blobs AS SELECT 1 AS blob_key").run();
+  }
+
+  async function repairGcTable(): Promise<void> {
+    await harness.GC_DB!.prepare("DROP VIEW orphan_blobs").run();
+    await ensureGcSchema(harness.GC_DB!);
+  }
+
+  it("answers success for a committed write, and forwards at the next one", async () => {
+    const stub = freshStub();
+    expect((await putBlob(stub, "/a.bin", "one")).status).toBe(201);
+
+    await breakGcTable();
+    try {
+      expect((await putBlob(stub, "/a.bin", "two")).status).toBe(204);
+    } finally {
+      await repairGcTable();
+    }
+    expect(await orphanCount()).toBe(0);
+
+    expect((await putBlob(stub, "/b.bin", "three")).status).toBe(201);
+    expect(await orphanCount()).toBe(1);
+  });
+
+  it("fails the write when a cancel does not arrive, so the client tries again", async () => {
+    const stub = freshStub();
+    await putBlob(stub, "/a.bin", "one");
+    const before = await orphanCount();
+    await putBlob(stub, "/a.bin", "two");
+    expect(await orphanCount()).toBe(before + 1);
+
+    await breakGcTable();
+    try {
+      // "one" is in use again, and the tracking table still says that it is not.
+      await expect(putBlob(stub, "/a.bin", "one")).rejects.toThrow();
+    } finally {
+      await repairGcTable();
+    }
+    expect((await putBlob(stub, "/a.bin", "one")).status).toBe(204);
+  });
+});
+
 describe("@dwk/solid-pod DO If-Match conflict loser", () => {
   it("rejects the losing writer once the winner has advanced the ETag (412)", async () => {
     const stub = freshStub();
