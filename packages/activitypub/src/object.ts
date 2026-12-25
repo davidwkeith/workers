@@ -248,13 +248,16 @@ const CLEARED_SEQ = "notificationsClearedSeq";
  */
 const NOT_DISMISSED = `inbox.dismissed_at IS NULL AND inbox.seq > COALESCE(
   (SELECT CAST(v AS INTEGER) FROM kv WHERE k = '${CLEARED_SEQ}'), 0)`;
-/** SQL without the accounts that the owner blocked or muted; takes the time now. */
-const notHidden = (kind: "timeline" | "notifications"): string =>
+/** SQL without the accounts that the owner blocked or muted; `now` is a parameter. */
+const notHidden = (
+  kind: "timeline" | "notifications",
+  now: "?" | `?${number}` = "?",
+): string =>
   `NOT EXISTS (
      SELECT 1 FROM (
        SELECT actor FROM blocked
        UNION ALL
-       SELECT actor FROM muted WHERE (until IS NULL OR until > ?)
+       SELECT actor FROM muted WHERE (until IS NULL OR until > ${now})
          ${kind === "notifications" ? "AND notifications = 1" : ""}
      ) hidden WHERE hidden.actor IN (${INBOX_ACTOR}, relayed_by))`;
 /** The activity types behind each Mastodon notification type. */
@@ -3882,16 +3885,19 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
 
   /**
    * `__client/interacted?kind=Like&limit=…` — the held posts that the owner
-   * liked, the latest like first (`#cursorPage`).
+   * liked, the latest like first (`#cursorPage`). Of the pinned posts, those
+   * that the `featured` collection has.
    */
   #clientInteracted(request: Request): Response {
     const { searchParams } = new URL(request.url);
+    const kind = searchParams.get("kind") ?? "";
     const rows = this.#cursorPage<{ object: string }>(
       `(SELECT seq, object FROM client_interaction WHERE kind = ?4)`,
       searchParams,
-      searchParams.get("kind") ?? "",
+      kind,
     );
     const items = rows.flatMap(({ object }) => {
+      if (kind === "Pin" && !this.#isOpenPost(object)) return [];
       const held = this.#resolveLocalObject(object);
       const row = held && this.#clientRowBySeq(held.source, held.seq);
       return row ? [this.#renderClientRow(row)] : [];
@@ -3907,7 +3913,8 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
   /**
    * `__client/interacted_by?received_at=…&seq_low=…&source=…&kind=…` — the
    * accounts whose `Like` or `Announce` of a held post we hold, the latest first,
-   * with the cursors of `__client/interacted`. The owner is the last of them.
+   * with the cursors of `__client/interacted`. The owner is the last of them, and
+   * the accounts that the owner blocked or muted are not there, as in Mastodon.
    */
   async #clientInteractedBy(request: Request): Promise<Response> {
     const url = new URL(request.url);
@@ -3922,6 +3929,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
             SELECT seq, ${INBOX_ACTOR} AS actor FROM inbox
               WHERE target IN (?4, ?5) AND ${READABLE_ROW}
                 AND ${INBOX_TYPE} IN (${types.map((type) => `'${type}'`).join(", ")})
+                AND ${notHidden("timeline", "?8")}
             UNION ALL
             SELECT 0, ?6 FROM client_interaction WHERE object = ?4 AND kind = ?7)
           WHERE actor IS NOT NULL GROUP BY actor)`,
@@ -3930,6 +3938,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         id ?? post.iri,
         this.#config!.iris.id,
         kind,
+        Date.now(),
       ),
     );
   }
@@ -3956,7 +3965,10 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     // No `await` from here to the write, so that two presses act once.
     const undo = url.searchParams.get("undo") === "1";
     const { pinned } = this.#clientViewer({ object: iri });
-    if (pinned !== undo) return json(200, this.#renderClientRow(row));
+    // A pin of a post that is no longer public is refused below, as a new one is.
+    if (pinned !== undo && (undo || this.#isOpenPost(iri))) {
+      return json(200, this.#renderClientRow(row));
+    }
     if (undo) {
       this.#sql.exec(
         `DELETE FROM client_interaction WHERE kind = 'Pin' AND object = ?`,
@@ -4094,12 +4106,24 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
   #threadPath(iri: string): string[] {
     // Peers choose every `inReplyTo`, so a thread can be a loop.
     const path = new Set<string>();
-    let next: string | null = iri;
+    let next: string | null = this.#ownActivityPost(iri);
     while (next && !path.has(next) && path.size < MAX_THREAD_DEPTH) {
       path.add(next);
-      next = parentIri(this.#resolveLocalObject(next)?.object);
+      const parent = parentIri(this.#resolveLocalObject(next)?.object);
+      next = parent && this.#ownActivityPost(parent);
     }
     return [...path];
+  }
+
+  /**
+   * The post of the owner's activity with this id, or the address as it is. Peers
+   * can name the `Create` of a post in place of the post.
+   */
+  #ownActivityPost(iri: string): string {
+    const row = this.#outboxRow(iri);
+    return (
+      (row && objectId((JSON.parse(row.json) as ActivityObject).object)) || iri
+    );
   }
 
   /** Whether the owner muted the thread that this post is in. */
@@ -4359,7 +4383,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
   #cursorPage<T extends Record<string, SqlStorageValue>>(
     source: string,
     params: URLSearchParams,
-    ...bound: string[]
+    ...bound: (string | number)[]
   ): (T & { seq: number })[] {
     const number = (key: string): number | null =>
       params.has(key) ? Number(params.get(key)) || 0 : null;

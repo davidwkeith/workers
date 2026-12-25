@@ -119,6 +119,22 @@ describe("who liked or boosted a post", () => {
     expect((await likes()).entries).toEqual([]);
   });
 
+  it("has no account that the owner blocked or muted", async () => {
+    const owner = await makeAuthor();
+    const { status, iri } = owner.mine;
+    for (const actor of [ALICE, BOB, CAROL]) {
+      await owner.receive("Like", actor, { object: iri });
+    }
+    await owner.backend.setBlocking!(ALICE, true);
+    await owner.backend.setMuting!(CAROL, true);
+    const likes = () =>
+      owner.backend.interactedBy!(status, "favourite", { limit: 1 });
+    const page = await likes();
+    expect(actors(page)).toEqual([BOB]);
+    await owner.backend.setMuting!(CAROL, false);
+    expect(actors(await likes())).toEqual([CAROL]);
+  });
+
   it("is empty for a post that is not held", async () => {
     const owner = await makeAuthor();
     for (const id of ["12345678", "nope"]) {
@@ -229,6 +245,31 @@ describe("a pin", () => {
     expect(await owner.featured()).toMatchObject({ orderedItems: [] });
   });
 
+  it("is not shown for a post that is no longer public", async () => {
+    const owner = await makeAuthor();
+    await owner.pin();
+    const narrowed = {
+      type: "Update",
+      to: [`${owner.me}/followers`],
+      object: {
+        id: owner.mine.iri,
+        type: "Note",
+        content: "mine",
+        to: [`${owner.me}/followers`],
+      },
+    };
+    await owner.sql(
+      `INSERT INTO outbox (id, json, published_at) VALUES ('narrow', ?, 1)`,
+      JSON.stringify(narrowed),
+    );
+    expect(await owner.featured()).toMatchObject({ orderedItems: [] });
+    expect(await owner.pinned()).toEqual([]);
+    expect(await owner.pin()).toMatchObject({ refused: 422 });
+    expect(await owner.pin(owner.mine.status, false)).toMatchObject({
+      viewer: { pinned: false },
+    });
+  });
+
   it("stops at five, and a deleted post makes room", async () => {
     const owner = await makeAuthor();
     const posts = [];
@@ -300,6 +341,18 @@ describe("a muted thread", () => {
     expect(await owner.notified()).toBe(3);
     // Nobody was told.
     expect(await owner.outbox()).toHaveLength(2);
+  });
+
+  it("knows the post also by the address of its `Create`", async () => {
+    const owner = await makeAuthor();
+    await owner.backend.setThreadMuted!(owner.mine.status, true);
+    const [create] = await owner.outbox();
+    await owner.receive("Like", BOB, { object: create!.id });
+    const reply = await owner.reply(create!.id);
+    await owner.reply(reply, BOB, {
+      tag: [{ type: "Mention", href: owner.me }],
+    });
+    expect(await owner.notified()).toBe(0);
   });
 
   it("starts at the first post that is known, and survives its deletion", async () => {

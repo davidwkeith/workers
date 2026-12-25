@@ -89,7 +89,8 @@ large media; bodies **MUST** stream and **MUST NOT** be buffered in the DO.
     collection can be boosted.
   - A bookmark is a row in the same table, and is sent to nobody.
   - `__client/interacted_by` lists who sent a `Like` or an `Announce` of a post,
-    from the inbox rows that stand, and the owner.
+    from the inbox rows that stand, and the owner. The accounts that the owner
+    blocked or muted are not there, as in Mastodon.
   - The remote-interaction page uses the same route with the address and the
     author of a post that the actor need not hold.
 - **The Mastodon client API blocks** through the owner follower control below
@@ -921,7 +922,8 @@ is a row of `client_interaction` with the kind `Pin`.
   pin first, on one page. It has no copy of a post, because a peer reads each post
   from its own address.
 - It MUST have only posts that anyone can read now. A post that is deleted, or no
-  longer public, is left out. Each read checks this, not only the pin.
+  longer public, is left out. Each read checks this, not only the pin. The list
+  of pinned posts in the app has the same posts.
 - A pin sends an `Add` to the followers, with the collection as `target`, and an
   unpin a `Remove`. Neither is in the outbox. A newer one replaces what still
   waits, and nothing is sent when nothing changes.
@@ -941,7 +943,7 @@ Known to nobody else.
   the list, the unread count and Web Push leave it out, now and after the mute ends.
 - A post is in the thread when the posts above it lead to that first post, at most
   100 up, through the posts that are held. A reply to a post that is not held can
-  thus still notify.
+  thus still notify. An activity can name the owner's `Create` in place of the post.
 
 ## Public and hashtag timelines
 
