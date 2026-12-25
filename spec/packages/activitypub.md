@@ -951,6 +951,30 @@ the owner follows. All of it is SQL in the DO, with no fetch.
   `__client/followed_tags` lists them. Nothing is sent to anyone, and the home
   timeline does not change.
 
+## Lists of accounts
+
+The owner's lists in the Mastodon client API (`client-lists.ts`). All of it is SQL
+in the DO, with no fetch, and nothing is sent to anyone.
+
+- **`client_list`** has the lists, and **`client_list_member`** the actor IRIs in
+  them. `__client/lists` reads and changes the first, and `__client/list_members`
+  the second. A write needs the publish marker, like the other client writes.
+- **A trigger on `following` deletes the member** with the follow, because a follow
+  ends in many places. When a followed account moves, the lists get the new address
+  before the old follow goes. An old address stands for the one that is followed
+  now, and through `moved_follow` the older posts still belong to the member.
+- **`client_list_left`** has each account whose follow ended while it was in an
+  exclusive list, with the last `inbox.seq` of that time. The same trigger writes it.
+  The home timeline has the stored posts of accounts that are not followed any more,
+  and it leaves out the ones up to there. A new follow deletes the row.
+- `__client/timeline?list=<id>` selects in SQL: the rows by a member, and the rows
+  that a member relayed. A row by a member that another group relayed MUST wait
+  until its origin confirmed it, as on the profile of the account. A row that a
+  member relayed shows at once, as in the home timeline.
+- The home timeline leaves out each row that a member of an exclusive list shows:
+  its own, or what it relayed as a group. The profile of the account, the
+  notifications and the public timelines do not change.
+
 ## Multi-platform interop (design)
 
 v1 interop targets Mastodon. The approved design for interoperating with

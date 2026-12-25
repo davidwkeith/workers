@@ -53,7 +53,7 @@ calls stay out and when the reported version goes up.
 | stub roster (below) | per-route | static bodies |
 
 **Stubs** (`200`, empty-but-valid, data-driven roster): `/api/v1/filters`,
-`/api/v1/lists`, `/api/v1/custom_emojis` (public),
+`/api/v1/custom_emojis` (public),
 `/api/v1/announcements`, `/api/v1/follow_requests`, `/api/v1/conversations`,
 `/api/v1/preferences` (defaults
 object), `/api/v1/trends/{tags,statuses,links}` (public, as in Mastodon), and
@@ -121,7 +121,7 @@ routes are in the next section.
 | `favourites` | `read:favourites` |
 | `bookmarks` | `read:bookmarks` |
 | `filters` (v1 and v2), and each filter, keyword and post in it | `read:filters` |
-| `lists` | `read:lists` |
+| `lists`, `lists/:id`, `lists/:id/accounts`, `accounts/:id/lists`, `timelines/list/:id` | `read:lists` |
 | `push/subscription` (all methods) | `push` |
 | `apps/verify_credentials`, `accounts/:id/featured_tags`, `announcements` | any valid token |
 | `accounts` (several by id) | no token, or a token with `read:accounts` |
@@ -225,6 +225,9 @@ That extension is therefore **opt-in and owner-scoped**, not on by default:
 - **`POST /api/v1/tags/:name/follow` and `/unfollow`**, with the scope
   `write:follows` (`MastodonBackend.setHashtagFollowing?`): see
   [Public and hashtag timelines](#public-and-hashtag-timelines).
+- **`POST /api/v1/lists`**, **`PUT`** and **`DELETE /api/v1/lists/:id`**, and
+  **`POST`** and **`DELETE /api/v1/lists/:id/accounts`**, with the scope
+  `write:lists` (`MastodonBackend.lists?`): see [Lists](#lists).
 - **`POST /api/v1/accounts/:id/block`, `/mute`** and their undos (`/unblock`,
   `/unmute`), with the scope `write:blocks` or `write:mutes`, or Mastodon's
   older `follow`. Each answers the new `Relationship`. The owner's own account
@@ -565,6 +568,8 @@ entry endpoints) rather than erroring.
 | `GET /api/v1/timelines/public`, `GET /api/v1/timelines/tag/:hashtag` | account token | `MastodonBackend.publicTimeline()`; without it `[]` (see [Public and hashtag timelines](#public-and-hashtag-timelines)) |
 | `GET /api/v1/tags/:name` | none | `MastodonBackend.hashtag()` for the owner; others get only the name and the address |
 | `GET /api/v1/followed_tags` | account token | `MastodonBackend.followedHashtags()`, the latest first, with `Link` cursors that belong to the list; without it `[]` |
+| `GET /api/v1/lists`, `GET /api/v1/accounts/:id/lists` | account token | `MastodonBackend.lists.all()`; without it `[]` (see [Lists](#lists)) |
+| `GET /api/v1/lists/:id`, `GET /api/v1/lists/:id/accounts`, `GET /api/v1/timelines/list/:id` | account token | `MastodonBackend.lists`: `.get()`, `.members()` and `.timeline()`; `404` for a list that is not there |
 | `GET /api/v1/notifications` | account token | `MastodonBackend.notifications()` |
 | `GET /api/v2/notifications` | account token | `MastodonBackend.notifications()`, as `GroupedNotificationsResults` (see below) |
 | `GET /api/v1/notifications/:id` | account token | `MastodonBackend.notification(id)`: one entry of the list, or `404`; `404` without a backend member |
@@ -661,6 +666,42 @@ sent to it.
   in its list. It is sent to nobody. A relay or a search on other servers would be
   necessary for more posts.
 - A name with a space or a `#` in it is `404`.
+
+### Lists
+
+The owner can put followed accounts in [lists](https://docs.joinmastodon.org/methods/lists/)
+and read the posts of each list alone. A list MUST NOT be sent to anyone.
+
+- **Members.** Only an account that the owner follows, or asked to follow, can be
+  in a list; the owner cannot. A request adds all of its accounts or none: `404`
+  when one is not followed, and `422` when one is in the list already, as in
+  Mastodon. A member MUST leave all lists when the follow ends: an unfollow, a
+  block or a rejection. When a followed account moves, its new address takes its
+  place, and its older posts stay in the list.
+- **`GET /api/v1/timelines/list/:id`** has the held posts of the members, with the
+  same cursors as the home timeline. Blocked and muted accounts are left out, and
+  so are direct posts, as in Mastodon. A member's reply to the owner shows here
+  too, and not only in the notifications. The owner's own posts and boosts do not
+  show. The home timeline has no boosts either.
+- A member that is a group has the posts that it relayed, as boosts by the group.
+  A post of another member that came through a group shows as the member's own
+  post, after its origin confirmed it.
+- **`replies_policy`** selects the replies of the members: to other members
+  (`list`, the default), to all followed accounts (`followed`), or `none`. A reply
+  to the owner or to the author's own post always shows. The author of the parent
+  is known when the parent is held, or when its address is under the actor's IRI,
+  as on Mastodon. When the author is not known, the reply does not show, as in
+  Mastodon.
+- **`exclusive`** takes the posts of the members out of the home timeline. When the
+  owner stops following a member, the posts that the list hid MUST NOT appear there.
+  They can appear after a new follow.
+- At most 50 lists, and 256 characters in a title. A blank title or a
+  `replies_policy` that is not known is `422`. In a `PUT`, an absent parameter
+  changes nothing.
+- The parameters of the writes can be in a form, in JSON or in the query: Ice Cubes
+  puts them in the query, with `account_ids[]` for each account.
+- `lists/:id/accounts` has 40 accounts by default and 80 at most. `limit=0` gives
+  all of them with no `Link`, which Ice Cubes and Tusky ask for.
 
 ### Followers and following
 

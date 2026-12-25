@@ -73,6 +73,8 @@ removed from `conformance/mastodon-client-api/calls.json`; else CI fails. Run
   Cubes, which decodes all or nothing: see `pushMessage` before you change it.
   Tests use the fake push service in `test/push-app.ts` at the root, never a real
   one, and make a new key for each run: no key goes into the repository.
+- **Lists (`lists.ts`).** Read each parameter of a write from the body and from the
+  query: Ice Cubes sends no body. The backend decides who can be in a list.
 - **Public and hashtag timelines are for the owner alone**, unlike Mastodon's:
   they show whom the owner reads. The backend decides what is public; never add a
   post there that it did not give. `GET /api/v1/tags/:name` is public, so it must
