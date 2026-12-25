@@ -77,6 +77,22 @@ large media; bodies **MUST** stream and **MUST NOT** be buffered in the DO.
   repeat answers the first post. A delete publishes a `Delete` with a
   `Tombstone` to the addressees of the post, drops the deliveries of the post
   that still wait, and hides the post from every client read.
+- **It edits and deletes only what came from an app.** `outbox.app_text` has what
+  the owner typed, for each post and edit that `__client/publish` and
+  `__client/edit` stored. It is NULL for every other row, such as a post from
+  `POST <actor>/publish`, and those posts are refused with `422`. The first start
+  after the upgrade marks the older posts once: a `Note` with no `url` and no
+  `name` came from an app, because a post from the site gives its page in `url`.
+- **An edit** publishes an `Update` with the same object `id` to the addressees of
+  the post, checked together with the insert, so that two presses make one edit.
+  It has every field that an edit can change, also an empty one, because a server
+  (and `GET` on the object) merges an `Update` into the post. It MUST NOT add a
+  reader to a post that does not name the Public collection. It replaces an
+  `Update` of the post that still waits to be sent.
+- **An edit is a row of its own in the outbox, but not a post of its own** in the
+  client reads. The row that published the post stands for it, with its id and its
+  place, and with the text of the last edit. All the rows are the history
+  (`__client/versions`).
 - **The Mastodon client API likes and boosts** over the internal
   `__client/interact` route. `client_interaction` keeps one row for each post,
   with the activity that was sent, checked together with the insert, so that two
@@ -915,7 +931,8 @@ the owner follows. All of it is SQL in the DO, with no fetch.
 - **`post_tag`** has a row for each hashtag of a stored `Create` or `Update`:
   `source` (0 `inbox`, 1 `outbox`), the `seq` there, the `tag` and the time. It is
   written with the post, and deleted with an `inbox` row. The first start after the
-  upgrade fills it once from the stored posts.
+  upgrade fills it once from the stored posts. The hashtags of an edit by the owner
+  replace those of the post, under the `seq` of the row that published it.
 - `tag` is the `hashtagKey` of the name: no `#`, lower case, and `Malmø` is `malmo`.
   These are the rules of Mastodon's `HashtagNormalizer`. At most 100 hashtags of one post are kept.
 - **The index does not say who may see a post.** It has private posts too.
@@ -933,6 +950,30 @@ the owner follows. All of it is SQL in the DO, with no fetch.
   reads or changes one, with its use in the last 7 days, and
   `__client/followed_tags` lists them. Nothing is sent to anyone, and the home
   timeline does not change.
+
+## Lists of accounts
+
+The owner's lists in the Mastodon client API (`client-lists.ts`). All of it is SQL
+in the DO, with no fetch, and nothing is sent to anyone.
+
+- **`client_list`** has the lists, and **`client_list_member`** the actor IRIs in
+  them. `__client/lists` reads and changes the first, and `__client/list_members`
+  the second. A write needs the publish marker, like the other client writes.
+- **A trigger on `following` deletes the member** with the follow, because a follow
+  ends in many places. When a followed account moves, the lists get the new address
+  before the old follow goes. An old address stands for the one that is followed
+  now, and through `moved_follow` the older posts still belong to the member.
+- **`client_list_left`** has each account whose follow ended while it was in an
+  exclusive list, with the last `inbox.seq` of that time. The same trigger writes it.
+  The home timeline has the stored posts of accounts that are not followed any more,
+  and it leaves out the ones up to there. A new follow deletes the row.
+- `__client/timeline?list=<id>` selects in SQL: the rows by a member, and the rows
+  that a member relayed. A row by a member that another group relayed MUST wait
+  until its origin confirmed it, as on the profile of the account. A row that a
+  member relayed shows at once, as in the home timeline.
+- The home timeline leaves out each row that a member of an exclusive list shows:
+  its own, or what it relayed as a group. The profile of the account, the
+  notifications and the public timelines do not change.
 
 ## Multi-platform interop (design)
 

@@ -170,6 +170,13 @@ const hashtag = (name, following) => ({
   ],
 });
 
+const list = {
+  id: "1",
+  title: "Friends",
+  repliesPolicy: "list",
+  exclusive: false,
+};
+
 const page = (entries) => async () => ({ entries });
 
 /** @type {import("../../packages/mastodon-api/src/backend.js").MastodonBackend} */
@@ -194,6 +201,17 @@ const backend = {
   hashtag: async (name) => hashtag(name, true),
   setHashtagFollowing: async (name, following) => hashtag(name, following),
   followedHashtags: page([hashtag("web", true)]),
+  lists: {
+    all: async () => [list],
+    get: async () => list,
+    create: async (settings) => ({ id: "1", ...settings }),
+    update: async (_id, change) => ({ ...list, ...change }),
+    delete: async () => {},
+    members: page([{ profile: actorProfiles[REMOTE] }]),
+    add: async () => null,
+    remove: async () => {},
+    timeline: page([timeline[1]]),
+  },
   notifications: page(notifications),
   notification: async (id) =>
     notifications.find((item) => item.id === id) ?? null,
@@ -228,6 +246,9 @@ const backend = {
   followRequests: async () => [{ actor: REMOTE, addedAt: AT }],
   respondToFollowRequest: async () => {},
   publishStatus: async () => ownerPost,
+  editStatus: async () => ownerPost,
+  statusSource: async () => ({ text: "Hello", spoilerText: "A greeting" }),
+  statusHistory: async () => [ownerPost, timeline[0]],
   deleteStatus: async () => ownerPost,
   setInteraction: async (id, kind, active) => ({
     ...timeline.find((item) => item.id === id),
@@ -524,6 +545,8 @@ export const SAMPLES = [
   },
   get("GET /api/v1/statuses/{id}", "/api/v1/statuses/101"),
   get("GET /api/v1/statuses/{id}/context", "/api/v1/statuses/101/context"),
+  get("GET /api/v1/statuses/{id}/source", "/api/v1/statuses/100/source"),
+  get("GET /api/v1/statuses/{id}/history", "/api/v1/statuses/100/history"),
   { call: "POST /api/v1/media", path: "/api/v1/media", init: upload() },
   { call: "POST /api/v2/media", path: "/api/v2/media", init: upload() },
   { call: "GET /api/v1/media/{id}", path: uploaded },
@@ -541,6 +564,11 @@ export const SAMPLES = [
     call: "POST /api/v1/statuses",
     path: "/api/v1/statuses",
     init: json({ status: "Hello" }),
+  },
+  {
+    call: "PUT /api/v1/statuses/{id}",
+    path: "/api/v1/statuses/100",
+    init: { ...json({ status: "Hello again" }), method: "PUT" },
   },
   {
     call: "DELETE /api/v1/statuses/{id}",
@@ -644,6 +672,29 @@ export const SAMPLES = [
     init: { method: "DELETE" },
   },
   get("GET /api/v1/lists"),
+  { call: "POST /api/v1/lists", path: "/api/v1/lists", init: json(list) },
+  get("GET /api/v1/lists/{id}", "/api/v1/lists/1"),
+  {
+    call: "PUT /api/v1/lists/{id}",
+    path: "/api/v1/lists/1",
+    init: { ...json({ title: "Family" }), method: "PUT" },
+  },
+  {
+    call: "DELETE /api/v1/lists/{id}",
+    path: "/api/v1/lists/1",
+    init: { method: "DELETE" },
+  },
+  get("GET /api/v1/lists/{id}/accounts", "/api/v1/lists/1/accounts"),
+  ...["POST", "DELETE"].map((method) => ({
+    call: `${method} /api/v1/lists/{id}/accounts`,
+    path: "/api/v1/lists/1/accounts",
+    init: { ...json({ account_ids: [REMOTE_ACCOUNT_ID] }), method },
+  })),
+  get("GET /api/v1/timelines/list/{list_id}", "/api/v1/timelines/list/1"),
+  get(
+    "GET /api/v1/accounts/{id}/lists",
+    `/api/v1/accounts/${REMOTE_ACCOUNT_ID}/lists`,
+  ),
   get("GET /api/v1/custom_emojis"),
   get("GET /api/v1/announcements"),
   get("GET /api/v1/conversations"),
@@ -687,6 +738,9 @@ export const ANSWER_SCHEMAS = {
   "GET /api/v1/filters": { type: "array", items: ref("V1Filter") },
   // The schema gives no shape. Mastodon answers an empty object.
   "DELETE /api/v1/media/{id}": { type: "object" },
+  "DELETE /api/v1/lists/{id}": { type: "object", maxProperties: 0 },
+  "POST /api/v1/lists/{id}/accounts": { type: "object", maxProperties: 0 },
+  "DELETE /api/v1/lists/{id}/accounts": { type: "object", maxProperties: 0 },
   // The schema also permits a ScheduledStatus, which no sample asks for.
   "POST /api/v1/statuses": ref("Status"),
   // The schema gives no shape; the documentation says an empty object.

@@ -4,8 +4,8 @@ name: Release
 #
 # The repo is in Changesets "pre" mode (tag `beta`), so versions are managed
 # locally (`changeset version`) and committed before a release is cut. This
-# workflow does NOT bump versions — it publishes whatever `0.1.0-beta.N` is in
-# the committed package.json files, exactly like running `pnpm release` locally
+# workflow does NOT bump versions — it publishes whatever version is in the
+# committed package.json files, exactly like running `pnpm release` locally
 # (release:gate -> build -> changeset publish), then pushes the git tags that
 # `changeset publish` creates.
 #
@@ -101,8 +101,9 @@ jobs:
         # `pnpm release` = release:gate -> build -> changeset publish.
         # NOTE: although we're in pre mode (tag `beta`), changeset publishes
         # packages that have never had a stable release to the `latest` dist-tag,
-        # not `beta` — so until a 1.0.0 ships, `latest` tracks the newest beta and
-        # plain `npm i @dwk/<pkg>` installs it. @dwk/server is `private` and skipped.
+        # not `beta` — so until a package has its 1.0.0, its `latest` tracks the
+        # newest beta and plain `npm i @dwk/<pkg>` installs it. A beta of a package
+        # that is already stable goes to `beta`. @dwk/server is `private` and skipped.
         run: pnpm release
         env:
           NPM_CONFIG_PROVENANCE: "true"

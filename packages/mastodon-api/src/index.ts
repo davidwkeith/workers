@@ -51,10 +51,12 @@ export type {
   BackendEntry,
   BackendActorProfile,
   BackendContext,
+  BackendEditInput,
   BackendRelationship,
   BackendSearchQuery,
   BackendSearchResults,
   BackendStatusFilter,
+  BackendStatusSource,
   BackendUnreadQuery,
   BackendViewer,
   BackendPicture,
@@ -63,6 +65,11 @@ export type {
   Visibility,
 } from "./backend.js";
 export { repeatSeconds } from "./backend.js";
+export type {
+  BackendList,
+  BackendLists,
+  BackendListSettings,
+} from "./backend-lists.js";
 export { htmlToMarkdown, markdownToHtml } from "./markdown.js";
 export { assertWebPushConfig, type WebPushConfig } from "./web-push.js";
 export {

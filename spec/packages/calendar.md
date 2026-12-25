@@ -5,7 +5,7 @@
 | **Type** | cross-standard reusable lib |
 | **Ships a DO?** | no |
 | **Standard** | [iCalendar (RFC 5545)](https://www.rfc-editor.org/rfc/rfc5545) + [RFC 7986](https://www.rfc-editor.org/rfc/rfc7986); [JSCalendar (RFC 8984)](https://www.rfc-editor.org/rfc/rfc8984) |
-| **Status** | implemented (unreleased) — tracked in [#170](https://github.com/davidwkeith/workers/issues/170) (epic [#167](https://github.com/davidwkeith/workers/issues/167)) |
+| **Status** | stable (`1.0.0`) — tracked in [#170](https://github.com/davidwkeith/workers/issues/170) (epic [#167](https://github.com/davidwkeith/workers/issues/167)) |
 
 The calendar/events interop layer: a **canonical event model** and the
 serializers that turn it into the universal calendar formats so events authored

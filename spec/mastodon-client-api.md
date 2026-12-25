@@ -73,12 +73,8 @@ The owner decided these four points on 2026-12-24. Each later change to
 4. **Where a post from an app lives.** It exists only in the ActivityPub outbox,
    not in the content of the site. An app MUST NOT change or delete a post that
    came from the site: the site has the original, and the two copies would become
-   different.
-   **Known gap:** `DELETE /api/v1/statuses/:id` does not follow this yet. The
-   outbox does not record where a post came from, so an app can also delete one
-   that came from the site. The page on the site stays. The edit of a post
-   ([#679](https://github.com/davidwkeith/workers/issues/679)) needs the same
-   record, so the delete can use it from then on.
+   different. The outbox records which posts came from an app
+   ([Mastodon client API: writes](./packages/activitypub.md)).
 
 ### Calls that are left out
 
@@ -354,6 +350,7 @@ the binding acceptance test is real clients (see Conformance).
 | `GET /api/v1/accounts/:id/followers`, `/following` | `__client/follows` (the owner's own lists); for a remote account, the public collection on its own server, read in the front door for the owner's token only. Stubs until the 2026-12-24 client-QA run: the app showed 24 followers and an empty list. |
 | `GET /api/v1/timelines/home` | `__client/timeline` |
 | `GET /api/v1/timelines/public`, `GET /api/v1/timelines/tag/:hashtag` | `__client/timeline?public=1` via the `publicTimeline` seam: the public posts that the DO holds, and not all of the network |
+| `/api/v1/lists`, `/api/v1/lists/:id`, `/api/v1/lists/:id/accounts`, `GET /api/v1/accounts/:id/lists`, `GET /api/v1/timelines/list/:id` | `__client/lists`, `__client/list_members`, and `__client/timeline?list=<id>`. `GET /api/v1/lists` was a stub. |
 | `GET /api/v1/tags/:name` (also `/follow`, `/unfollow`), `GET /api/v1/followed_tags` | `__client/hashtag`, `__client/followed_tags` |
 | `GET`/`POST /api/v1/markers` | D1 `mastodon_markers` (two rows: `home` + `notifications` read positions) |
 | `GET /api/v1/notifications` | `__client/notifications` |
@@ -372,7 +369,7 @@ fall back to polling.
 
 **Valid-but-empty stubs (v1).** Clients call these at startup and several
 hard-error on `404`/`500`, so each returns `200` with an empty-but-valid
-body: `/api/v1/lists`,
+body:
 `/api/v1/custom_emojis`, `/api/v1/announcements`, `/api/v1/follow_requests`,
 `/api/v1/conversations`,
 `/api/v1/preferences` (defaults object), and — added by the 2026-07-23

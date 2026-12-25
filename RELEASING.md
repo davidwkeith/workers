@@ -24,9 +24,8 @@ conformance suite(s) for any package that changed — not just once ever, but
 every time, since these suites exercise the real deployed target and a
 regression there won't show up in unit/integration tests. The mechanical
 release gate (`pnpm release:gate`) only enforces this for **stable**
-(`>=1.0.0`) versions today — everything is still prerelease, so nothing is
-gated yet — but treat it as required practice regardless of what the gate
-currently allows. See [`conformance/README.md`](./conformance/README.md) for
+(`>=1.0.0`) versions, so today only for the packages of group 1. Treat it as
+required practice regardless of what the gate currently allows. See [`conformance/README.md`](./conformance/README.md) for
 the full suite list and:
 
 - [`conformance/micropub-qa.md`](./conformance/micropub-qa.md) — micropub.rocks
@@ -46,19 +45,20 @@ section before proceeding to the version bump below.
 ## The setup (what's already wired up)
 
 - **Changesets**, independent semver per package. Config in `.changeset/config.json`
-  (`access: public`, `commit: false`, changelog via `@changesets/cli/changelog`).
+  (`access: public`, `commit: false`, changelog via `scripts/changeset-changelog.mjs`).
 - **Pre mode is active.** `.changeset/pre.json` exists and holds only
-  `"mode": "pre"` and `"tag": "beta"`. Every package sits at `1.0.0-beta.N`
-  (each package has its own `N`). Nothing has hit a stable `1.0.0` yet. A
-  newly added package (at `0.0.0`) joins at whatever its first changeset
-  implies: `minor` gives `0.1.0-beta.0`, `major` gives `1.0.0-beta.0`.
+  `"mode": "pre"` and `"tag": "beta"`. The packages of group 1 are stable at
+  `1.0.0` (December 2026). The others sit at `1.0.0-beta.N` (each package has
+  its own `N`). A newly added package (at `0.0.0`) joins at whatever its first
+  changeset implies: `minor` gives `0.1.0-beta.0`, `major` gives `1.0.0-beta.0`.
   Changesets 3 keeps the changesets already applied in this pre-release line
   as files in `.changeset/pre/`, not in `pre.json`. A pending changeset is a
   file directly in `.changeset/`.
   **Dist-tag caveat:** despite the `beta` pre-mode tag, `changeset publish`
   publishes packages that have _never had a stable release_ to the **`latest`**
-  dist-tag, not `beta` (see the "Dist-tags" gotcha below). So until a `1.0.0`
-  ships, `latest` tracks the newest beta and plain `npm i @dwk/<pkg>` installs it.
+  dist-tag, not `beta` (see the "Dist-tags" gotcha below). So until a package has
+  its `1.0.0`, its `latest` tracks the newest beta and plain `npm i @dwk/<pkg>`
+  installs it.
 - **Version history: `0.1.0-beta.N`, then `1.0.0-beta.N`.** Until July 2026
   most packages were on `0.1.0-beta.N` (`@dwk/conformance-target` was on
   `0.0.1-beta.N`). PR #463 (2026-07-28) moved all 33 workspace packages to
@@ -74,8 +74,8 @@ section before proceeding to the version bump below.
 - **Release gate.** `pnpm release:gate` (`scripts/release-gate.mjs`) blocks any
   package at a **stable** version (`major >= 1`, no prerelease tag) whose
   conformance/integration status in `conformance/status.json` isn't `passing` or
-  `not-applicable`. Prerelease (`-beta.N`) versions are **exempt**, so the gate
-  passes today. It also skips `"private": true` packages.
+  `not-applicable`. Prerelease (`-beta.N`) versions are **exempt**. It also
+  skips `"private": true` packages.
 - **`pnpm release`** = `release:gate` → `pnpm build` → `changeset publish`.
 - **CI publish workflow** `.github/workflows/release.yml`:
   - Manual `workflow_dispatch` only, with a `dry_run` boolean input.
@@ -175,9 +175,7 @@ outside the group must be ignored. Changesets refuses a changeset that names
 both an ignored package and one that is not, and `.changeset/pre/` has some. The
 script splits those first.
 
-> The version steps were rehearsed with Changesets 3.2.0 in a copy of this
-> repository. Nobody has published a group yet, so read the diff of step 4 with
-> care.
+> Group 1 went out this way in December 2026, with Changesets 3.2.0.
 >
 > Use a full clone. In a shallow one, `changeset version` does not finish:
 > `git fetch --unshallow` corrects that.
@@ -252,9 +250,9 @@ npm view @dwk/server version            # expect E404
 git ls-remote --tags origin | grep -c '@dwk'   # >= 31, one per publishable package per release
 ```
 
-The meaningful tag pre-1.0 is **`latest`** — it should equal the version you just
-released (`beta` stays pinned at `0.1.0-beta.0` and is not advanced; see the
-dist-tag gotcha). If `npm view` 404s or shows the old version for a package you
+For a package with no stable release, the meaningful tag is **`latest`** — it
+should equal the version you just released (`beta` stays pinned at
+`0.1.0-beta.0` and is not advanced; see the dist-tag gotcha). If `npm view` 404s or shows the old version for a package you
 _just_ published, give it a minute — registry GET-propagation lags. Confirm the
 run's **Publish to npm** step listed it as `published successfully`, and check the
 published **version list** (`npm view @dwk/<pkg> versions`) which updates before
@@ -271,12 +269,13 @@ the dist-tag pointer does.
 - **Dist-tags: betas land on `latest`, not `beta`.** In pre mode, `changeset
 publish` sends packages that have _never had a stable release_ to the `latest`
   dist-tag (it only uses the pre-mode `beta` tag for packages that already have a
-  normal release). Since none of ours do, every beta publishes to `latest`, and
-  the `beta` tag stays frozen at `0.1.0-beta.0` (a leftover from the first
-  publish). **Net effect pre-1.0:** the install channel is plain
+  normal release). So a package that is not stable yet publishes its betas to
+  `latest`, and its `beta` tag stays frozen at `0.1.0-beta.0` (a leftover from
+  the first publish). **Net effect before its `1.0.0`:** the install channel is plain
   `npm i @dwk/<pkg>` (→ newest beta); `@dwk/<pkg>@beta` is stale — don't advertise
-  it. This self-corrects on `pre exit` + `1.0.0`, when `latest` moves to the
-  stable. We deliberately do **not** maintain the `beta` tag in the meantime.
+  it. At `1.0.0`, `latest` moves to the stable version, and later betas of that
+  package go to `beta`. We deliberately do **not** maintain the `beta` tag in
+  the meantime.
 - **`@dwk/mcp`'s stale `latest` (resolved, 2026-07-28).** The partial publish
   repaired in PR #321 (see "Recovering from a bad publish" above) left `0.0.0`
   on npm; a later good publish landed on `beta` instead of `latest`, because by

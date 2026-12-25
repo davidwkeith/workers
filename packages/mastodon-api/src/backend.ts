@@ -4,6 +4,8 @@
  * protocol core stays free of Durable Object knowledge.
  */
 
+import type { BackendLists } from "./backend-lists.js";
+
 /** Live collection counts for the owner actor. */
 export interface BackendAccountCounts {
   readonly followers: number;
@@ -339,11 +341,12 @@ export interface BackendPicture {
 }
 
 /**
- * An owner-authored status to publish (`POST /api/v1/statuses`). `status` is
- * the plain-text body the client typed; the backend renders it to the HTML an
- * AS2 `Note` carries.
+ * What an owner's status has after an edit (`PUT /api/v1/statuses/:id`). Each
+ * absent member is then gone from the status, as in Mastodon. `status` is the
+ * plain-text body the client typed; the backend renders it to the HTML an AS2
+ * `Note` carries.
  */
-export interface BackendPublishInput {
+export interface BackendEditInput {
   /** Empty only when there are {@link pictures}. */
   readonly status: string;
   readonly pictures?: readonly BackendPicture[];
@@ -351,6 +354,17 @@ export interface BackendPublishInput {
   readonly spoilerText?: string;
   /** Mark the status sensitive (`as:sensitive`). */
   readonly sensitive?: boolean;
+}
+
+/** What the owner typed in the app, for an app that edits the status. */
+export interface BackendStatusSource {
+  readonly text: string;
+  /** Empty for none. */
+  readonly spoilerText: string;
+}
+
+/** An owner-authored status to publish (`POST /api/v1/statuses`). */
+export interface BackendPublishInput extends BackendEditInput {
   /** Who can see the status. Defaults to `"public"`. */
   readonly visibility?: Visibility;
   /** The snowflake id of the status this one replies to. */
@@ -531,6 +545,11 @@ export interface MastodonBackend {
     kind: "blocked" | "muted",
     query: BackendPageQuery,
   ): Promise<BackendCursorPage<BackendHiddenAccount>>;
+  /**
+   * The owner's lists of accounts. Optional: without it `GET /api/v1/lists`
+   * answers `[]`, and the other routes for lists answer `404`.
+   */
+  readonly lists?: BackendLists;
   /** Newest-first page of notification entries. */
   notifications(
     query: BackendNotificationQuery,
@@ -574,11 +593,38 @@ export interface MastodonBackend {
     input: BackendPublishInput,
   ): Promise<BackendEntry | BackendRefusal>;
   /**
-   * Delete one of the owner's own statuses, here and on the servers that got
-   * it, and return it as it was. `null` for any other id. Optional and
+   * Change one of the owner's own statuses, here and on the servers that got
+   * it, and return it with the same id. It MUST reach the same people as before;
+   * an open status can also go to accounts that it names now. `null` for an id
+   * that is not the owner's status, and a refusal for one that did not come from
+   * an app. Sends nothing when that changes nothing. Optional and
    * `allowWrites`-gated like {@link publishStatus}.
    */
-  deleteStatus?(id: string): Promise<BackendEntry | null>;
+  editStatus?(
+    id: string,
+    input: BackendEditInput,
+  ): Promise<BackendEntry | BackendRefusal | null>;
+  /**
+   * What the owner typed for a status that {@link editStatus} can change; for
+   * any other id the same answer as there. Optional: without it the route
+   * answers `404`.
+   */
+  statusSource?(
+    id: string,
+  ): Promise<BackendStatusSource | BackendRefusal | null>;
+  /**
+   * The versions of a held status, oldest first: as it was published, and after
+   * each edit that is held. `null` for an unknown id. Optional: without it the
+   * route answers `404`.
+   */
+  statusHistory?(id: string): Promise<readonly BackendEntry[] | null>;
+  /**
+   * Delete one of the owner's own statuses, here and on the servers that got
+   * it, and return it as it was. `null` for any other id, and a refusal for a
+   * status that did not come from an app. Optional and `allowWrites`-gated like
+   * {@link publishStatus}.
+   */
+  deleteStatus?(id: string): Promise<BackendEntry | BackendRefusal | null>;
   /**
    * Like, boost or bookmark a status (`active`), or take it back. A bookmark is
    * the owner's own, and MUST NOT be sent to anyone. Returns the status, or

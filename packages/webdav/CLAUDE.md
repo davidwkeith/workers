@@ -14,12 +14,9 @@ content-type inference, OS-litter matching), the Class 2 verb router
 app-password + dead-property DO-SQLite stores (`LockStore`, `CredentialStore`,
 `PropertyStore`). `@dwk/solid-pod` resolves the backend seam onto the live
 per-pod `SolidPodObject` (`createSolidPodWebdav` for data,
-`createSolidPodWebdavCredentials` for app-password management). **Status: in
-progress** — implementation is done; local full-group litmus runs (issue #467)
-pass `basic` 16/16, `copymove` 13/13, `locks` 41/41, and — since the
-dead-property store landed — `props` 30/30. The hosted re-run against
-`conformance.dwk.io` is pending fresh credentials — see
-`conformance/webdav-qa.md`.
+`createSolidPodWebdavCredentials` for app-password management). **Status:
+stable (`1.0.0`).** All litmus groups pass in the hosted run against
+`conformance.dwk.io` — see `conformance/webdav-qa.md`.
 
 ## Spec
 
