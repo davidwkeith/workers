@@ -287,8 +287,11 @@ all others. Give the suite the hub URL `https://conformance.dwk.io/websub`.
 
 For each test, open its page, enter the hub URL and press **Start**. When the
 page shows "Subscription Confirmed!", press **Create Post**. The page then
-gives its verdict. Tests 103 and 104 have a second part on the same page, and
-the last part of 104 passes when no notification arrives.
+gives its verdict. Tests 103 and 104 have a second part on the same page: press
+**Re-Subscribe** (103) or **Unsubscribe** (104), then **Create Post** again. In
+103, wait 15 seconds after the page shows "Success": a second notification
+changes it to an error. The last part of 104 passes when no notification
+arrives.
 
 The site keeps no public report, so write the verdicts here and the date in
 `conformance/status.json` (`@dwk/websub` → suites → `websub.rocks/hub`).
