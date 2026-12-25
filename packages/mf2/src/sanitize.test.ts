@@ -210,6 +210,15 @@ describe("sanitizeHtml", () => {
     );
   });
 
+  it("reads past self-closed SVG and MathML elements", async () => {
+    expect(await sanitizeHtml("a <svg/> b")).toBe("a  b");
+    expect(
+      await sanitizeHtml(
+        `<p>a <svg><path d="M0"/><g><circle/></g></svg><math><mi/></math>b</p>`,
+      ),
+    ).toBe("<p>a b</p>");
+  });
+
   it("returns '' when nothing survives", async () => {
     expect(await sanitizeHtml("")).toBe("");
     expect(await sanitizeHtml("<script>x()</script>")).toBe("");

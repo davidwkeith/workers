@@ -22,3 +22,19 @@ export const VOID_ELEMENTS: ReadonlySet<string> = new Set([
   "track",
   "wbr",
 ]);
+
+/**
+ * Run `action` when `el` ends. An element with no end tag ends at once: a void
+ * element, or a self-closed one in SVG or MathML, for which `onEndTag` throws.
+ */
+export function atElementEnd(el: Element, action: () => void): void {
+  if (!VOID_ELEMENTS.has(el.tagName)) {
+    try {
+      el.onEndTag(action);
+      return;
+    } catch {
+      // No end tag.
+    }
+  }
+  action();
+}

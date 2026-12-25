@@ -24,7 +24,7 @@
  */
 
 import { decodeEntities } from "./entities.js";
-import { VOID_ELEMENTS } from "./void-elements.js";
+import { atElementEnd } from "./void-elements.js";
 
 /** The formatting tags {@link sanitizeHtml} lets through. */
 export const SANITIZE_ALLOWED_TAGS: ReadonlySet<string> = new Set([
@@ -198,12 +198,10 @@ export async function sanitizeHtml(
       element(el) {
         const tag = el.tagName;
         if (DROPPED_SUBTREES.has(tag)) {
-          if (!VOID_ELEMENTS.has(tag)) {
-            droppedDepth++;
-            el.onEndTag(() => {
-              droppedDepth--;
-            });
-          }
+          droppedDepth++;
+          atElementEnd(el, () => {
+            droppedDepth--;
+          });
           return;
         }
         if (droppedDepth > 0 || truncated) return;
@@ -247,7 +245,7 @@ export async function sanitizeHtml(
         const token = { close };
         open.push(token);
         if (tag === "a") openLinks++;
-        el.onEndTag(() => {
+        atElementEnd(el, () => {
           const index = open.lastIndexOf(token);
           if (index !== -1) {
             open.splice(index, 1);

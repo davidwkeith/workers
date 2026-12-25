@@ -255,4 +255,14 @@ describe("parseHEntries", () => {
     expect(both?.content?.text).toBe("Short. Long.");
     expect(summary?.content).toEqual({ text: "Only this." });
   });
+
+  it("reads past self-closed SVG elements", async () => {
+    const html = `<div class="h-entry"><a class="u-url" href="/1"></a>
+      <div class="e-content">a<svg class="p-name"><path d="M0"/></svg>b</div>
+      <svg class="h-card"/><p class="p-name">T</p></div>`;
+    const [entry] = await parseHEntries(html, "https://x.example/");
+    expect(entry?.url).toBe("https://x.example/1");
+    expect(entry?.content?.text).toBe("ab");
+    expect(entry?.name).toBe("T");
+  });
 });

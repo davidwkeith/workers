@@ -21,7 +21,7 @@
 import { decodeEntities } from "./entities.js";
 import { fnv1aBase36 } from "./jf2.js";
 import type { Jf2Author, Jf2Content, Jf2Entry } from "./jf2.js";
-import { VOID_ELEMENTS } from "./void-elements.js";
+import { atElementEnd, VOID_ELEMENTS } from "./void-elements.js";
 
 interface MutableCard {
   name?: string;
@@ -450,7 +450,7 @@ export async function parseHEntries(
           },
         };
         openElements.push(element);
-        el.onEndTag(() => {
+        atElementEnd(el, () => {
           // Not there when a later start tag closed it already.
           const index = openElements.lastIndexOf(element);
           if (index !== -1) closeFrom(index);
