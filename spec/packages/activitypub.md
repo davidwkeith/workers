@@ -174,7 +174,11 @@ large media; bodies **MUST** stream and **MUST NOT** be buffered in the DO.
   outbox. Each carries the actor's object and its `url`, the remote author
   (name, url and icon from the actor cache when fetched), a link to the
   interaction, and, for a reply, its raw HTML (untrusted: the consumer
-  sanitizes it). Read through an internal-only DO route (`__interactions`)
+  sanitizes it). The links of the author and of the interaction are on the
+  server of the author: a link to another server is replaced by the `id` of the
+  post, or by the address of the author. An account has one like, one emoji
+  reaction and one boost for a post, however many it sends; the counts of the
+  client API do the same. Read through an internal-only DO route (`__interactions`)
   with no public equivalent. It is a snapshot: an `Undo` of a `Like`,
   `EmojiReact` or `Announce`, and a `Delete` of a post, remove the stored row
   when they come from the same actor that sent it, so a consumer reconciles

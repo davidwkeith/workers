@@ -7313,11 +7313,11 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         type: kind,
         object: row.oid,
         actor: this.#interactionAuthor(actor),
-        url:
-          (kind === "reply" &&
-            (linkHref(object?.url) ??
-              (typeof object?.id === "string" ? object.id : undefined))) ||
-          id,
+        url: ownAddress(
+          actor,
+          kind === "reply" ? [linkHref(object?.url), object?.id, id] : [id],
+          `${actor.split("#")[0]}#${encodeURIComponent(id)}`,
+        ),
         published,
       };
       if (row.ourl) item.objectUrl = row.ourl;
@@ -7329,6 +7329,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     // The limit counts what is returned: a consumer takes a list that is
     // shorter as the full one, and removes what is not in it.
     const items: JsonValue[] = [];
+    const seen = new Set<string>();
     for (const { seq, oid, ourl } of hits) {
       const { json, received_at } = this.#sql
         .exec<{ json: string; received_at: number }>(
@@ -7336,7 +7337,14 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
           seq,
         )
         .one();
-      items.push(...toItem({ json, received_at, oid, ourl }));
+      for (const item of toItem({ json, received_at, oid, ourl })) {
+        // An account likes or boosts a post one time, whatever it sends.
+        const { type, actor } = item as { type: string; actor: { id: string } };
+        const key = `${type} ${actor.id} ${oid}`;
+        if (type !== "reply" && seen.has(key)) continue;
+        seen.add(key);
+        items.push(item);
+      }
       if (items.length >= limit) break;
     }
     return json(200, { items } as JsonValue);
@@ -7384,7 +7392,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       (typeof doc.preferredUsername === "string" && doc.preferredUsername);
     if (name) author.name = name;
     const url = linkHref(doc.url);
-    if (url) author.url = url;
+    if (url) author.url = ownAddress(actor, [url], actor);
     const icon = linkHref(
       doc.icon && typeof doc.icon === "object" && !Array.isArray(doc.icon)
         ? (doc.icon as Record<string, JsonValue>).url
@@ -8556,9 +8564,12 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     const row = this.#sql
       .exec<{ replies: number; favourites: number; reblogs: number }>(
         `SELECT COALESCE(SUM(type = 'Create'), 0) AS replies,
-                COALESCE(SUM(type IN ('Like', 'EmojiReact')), 0) AS favourites,
-                COALESCE(SUM(type = 'Announce'), 0) AS reblogs
-           FROM (SELECT COALESCE(type, json_extract(json, '$.type')) AS type
+                COUNT(DISTINCT CASE WHEN type IN ('Like', 'EmojiReact')
+                                    THEN actor END) AS favourites,
+                COUNT(DISTINCT CASE WHEN type = 'Announce'
+                                    THEN actor END) AS reblogs
+           FROM (SELECT COALESCE(type, json_extract(json, '$.type')) AS type,
+                        ${INBOX_ACTOR} AS actor
                    FROM inbox
                    WHERE target IN (${placeholders})
                      AND verify_state IS NOT 'failed')`,
@@ -11427,6 +11438,24 @@ function attributionMatches(activity: ActivityObject): boolean {
     }
   }
   return true;
+}
+
+/**
+ * The first of these addresses that is on the server of `actor`, or else
+ * `fallback`. A consumer publishes it as the source of the interaction, so a peer
+ * cannot name a page of someone else.
+ */
+function ownAddress(
+  actor: string,
+  addresses: readonly (JsonValue | undefined)[],
+  fallback: string,
+): string {
+  return (
+    addresses.find(
+      (address): address is string =>
+        typeof address === "string" && sameOrigin(address, actor),
+    ) ?? fallback
+  );
 }
 
 /** Whether each embedded object with an `id` is on the server of the actor. */

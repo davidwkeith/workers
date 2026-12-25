@@ -502,6 +502,69 @@ describe("listInteractions", () => {
     expect(item).toMatchObject({ type: "reply", content: "v2" });
   });
 
+  it("links only to the server of the remote author", async () => {
+    const { config, handler, stub } = setup();
+    const post = await publish(handler, config, {
+      kind: "note",
+      content: "hi",
+    });
+    await runInDurableObject(stub, (_i, state) => {
+      state.storage.sql.exec(
+        `INSERT INTO actor_cache (actor, json, fetched_at) VALUES (?, ?, ?)`,
+        ALICE,
+        JSON.stringify({ id: ALICE, url: "https://other.example/@bob" }),
+        Date.now(),
+      );
+    });
+    for (const [n, url] of [
+      "https://other.example/@bob/1",
+      "https://remote.example/@alice/2",
+    ].entries()) {
+      await deliver(stub, config, {
+        id: `https://remote.example/activities/r${n}`,
+        type: "Create",
+        actor: ALICE,
+        object: {
+          id: `https://remote.example/notes/r${n}`,
+          type: "Note",
+          attributedTo: ALICE,
+          inReplyTo: post.object.id,
+          content: "v1",
+          url,
+        },
+      });
+    }
+    const items = await listInteractions({ config, actor: testEnv.ACTOR });
+    expect(items.map(({ url }) => url).sort()).toEqual([
+      "https://remote.example/@alice/2",
+      "https://remote.example/notes/r0",
+    ]);
+    expect(items[0]!.actor.url).toBe(ALICE);
+  });
+
+  it("lists one like and one boost of an account for a post", async () => {
+    const { config, handler, stub } = setup();
+    const post = await publish(handler, config, {
+      kind: "note",
+      content: "hi",
+    });
+    for (const n of [1, 2, 3]) {
+      for (const type of ["Like", "Announce"]) {
+        await deliver(stub, config, {
+          id: `https://other.example/${type}/${n}`,
+          type,
+          actor: BOB,
+          object: post.object.id,
+        });
+      }
+    }
+    const items = await listInteractions({ config, actor: testEnv.ACTOR });
+    expect(items.map(({ id }) => id).sort()).toEqual([
+      "https://other.example/Announce/3",
+      "https://other.example/Like/3",
+    ]);
+  });
+
   it("is not served to an outside request", async () => {
     const { config, stub } = setup();
     const res = await stub.fetch(
