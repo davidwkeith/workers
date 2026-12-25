@@ -161,6 +161,18 @@ describe("createD1SubscriptionStore", () => {
     ).toBeNull();
   });
 
+  it("with a creation time, removes only the subscription from that time", async () => {
+    const store = createD1SubscriptionStore(db, { table: "ws_remove_at" });
+    const key = ["https://sub.example/cb", "https://example.com/feed"] as const;
+    const [callback, topic] = key;
+    await store.upsert({ callback, topic, leaseSeconds: 600, now: 1 });
+    await store.upsert({ callback, topic, leaseSeconds: 600, now: 2 });
+    await store.remove(...key, 1);
+    expect((await store.get(...key))?.createdAt).toBe(2);
+    await store.remove(...key, 2);
+    expect(await store.get(...key)).toBeNull();
+  });
+
   it("pruneExpired deletes only dead leases and returns the count", async () => {
     const store = createD1SubscriptionStore(db, { table: "ws_prune" });
     await store.upsert({

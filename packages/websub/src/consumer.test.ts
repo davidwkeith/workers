@@ -1,7 +1,11 @@
 import { describe, it, expect, vi } from "vitest";
 import { createWebSubQueueConsumer } from "./consumer.js";
 import type { WebSubEnv } from "./config.js";
-import { decodeInlineBody, encodeInlineBody } from "./distribute.js";
+import {
+  contentSignature,
+  decodeInlineBody,
+  encodeInlineBody,
+} from "./distribute.js";
 import type { WebSubJob } from "./queue.js";
 import type {
   Subscription,
@@ -37,8 +41,14 @@ class MemoryStore implements SubscriptionStore {
       createdAt: s.now,
     });
   }
-  async remove(callback: string, topic: string) {
-    this.rows.delete(this.key(callback, topic));
+  async remove(callback: string, topic: string, createdAt?: number) {
+    const key = this.key(callback, topic);
+    if (
+      createdAt === undefined ||
+      this.rows.get(key)?.createdAt === createdAt
+    ) {
+      this.rows.delete(key);
+    }
   }
   async listActive(topic: string, now: number) {
     return [...this.rows.values()].filter(
@@ -402,7 +412,6 @@ describe("createWebSubQueueConsumer — distribute (fan-out planner)", () => {
       kind: "deliver",
       callback: "https://sub.example/cb",
       topic,
-      secret: "sek",
       contentType: "application/atom+xml",
       payload: { via: "inline" },
     });
@@ -654,6 +663,57 @@ describe("createWebSubQueueConsumer — distribute (fan-out planner)", () => {
 
 describe("createWebSubQueueConsumer — deliver jobs", () => {
   const topic = "https://example.com/feed";
+  const callback = "https://sub.example/cb";
+
+  /** A store with one subscription, whose lease ends at 600 seconds. */
+  async function subscribed(secret?: string): Promise<MemoryStore> {
+    const store = new MemoryStore();
+    await store.upsert({ callback, topic, secret, leaseSeconds: 600, now: 0 });
+    return store;
+  }
+
+  const inlineJob: WebSubJob = {
+    kind: "deliver",
+    callback,
+    topic,
+    contentType: "application/atom+xml",
+    payload: {
+      via: "inline",
+      body: encodeInlineBody(new TextEncoder().encode("<feed/>")),
+    },
+  };
+
+  /** Run {@link inlineJob} one time against a callback that answers `status`. */
+  async function deliverOnce(
+    store: SubscriptionStore,
+    status: number,
+    now = 1000,
+  ) {
+    const signatures: (string | null)[] = [];
+    const events: [string, unknown][] = [];
+    const consumer = createWebSubQueueConsumer(
+      {
+        ...config,
+        fetch: async (_input, init) => {
+          signatures.push(
+            new Headers(init?.headers as HeadersInit).get("x-hub-signature"),
+          );
+          return new Response(null, {
+            status,
+            headers: status === 307 ? { location: "https://b.example/" } : {},
+          });
+        },
+        metrics: {
+          count: (event, fields) => events.push([event, fields?.["reason"]]),
+          observe: () => undefined,
+        },
+      },
+      { store, now: () => now },
+    );
+    const { batch, acks, retries } = batchOf([inlineJob]);
+    await consumer(batch, {} as WebSubEnv, ctx);
+    return { signatures, events, acks, retries };
+  }
 
   it("decodes and POSTs an inline body (signed with the subscriber's secret) and acks", async () => {
     const posted: string[] = [];
@@ -669,14 +729,13 @@ describe("createWebSubQueueConsumer — deliver jobs", () => {
     });
     const consumer = createWebSubQueueConsumer(
       { ...config, fetch: fetchImpl },
-      { store: new MemoryStore() },
+      { store: await subscribed("sek"), now: () => 1000 },
     );
     const { batch, acks } = batchOf([
       {
         kind: "deliver",
         callback: "https://sub.example/cb",
         topic,
-        secret: "sek",
         contentType: "application/atom+xml",
         payload: {
           via: "inline",
@@ -698,14 +757,13 @@ describe("createWebSubQueueConsumer — deliver jobs", () => {
     });
     const consumer = createWebSubQueueConsumer(
       { ...config, fetch: fetchImpl },
-      { store: new MemoryStore() },
+      { store: await subscribed(), now: () => 1000 },
     );
     const { batch, acks, retries } = batchOf([
       {
         kind: "deliver",
         callback: "https://sub.example/cb",
         topic,
-        secret: null,
         contentType: "application/atom+xml",
         payload: {
           via: "inline",
@@ -729,14 +787,13 @@ describe("createWebSubQueueConsumer — deliver jobs", () => {
     });
     const consumer = createWebSubQueueConsumer(
       { ...config, fetch: fetchImpl },
-      { store: new MemoryStore() },
+      { store: await subscribed(), now: () => 1000 },
     );
     const { batch, acks } = batchOf([
       {
         kind: "deliver",
         callback: "https://sub.example/cb",
         topic,
-        secret: null,
         contentType: "application/atom+xml",
         payload: { via: "staged", key },
       },
@@ -759,14 +816,13 @@ describe("createWebSubQueueConsumer — deliver jobs", () => {
     });
     const consumer = createWebSubQueueConsumer(
       { ...config, fetch: fetchImpl },
-      { store: new MemoryStore() },
+      { store: await subscribed(), now: () => 1000 },
     );
     const { batch, acks, retries } = batchOf([
       {
         kind: "deliver",
         callback: "https://sub.example/cb",
         topic,
-        secret: null,
         contentType: "application/atom+xml",
         payload: { via: "staged", key: "websub-staging/gone" },
       },
@@ -787,14 +843,13 @@ describe("createWebSubQueueConsumer — deliver jobs", () => {
     );
     const consumer = createWebSubQueueConsumer(
       { ...config, fetch: fetchImpl },
-      { store: new MemoryStore() },
+      { store: await subscribed(), now: () => 1000 },
     );
     const { batch, acks, retries } = batchOf([
       {
         kind: "deliver",
         callback: "https://sub.example/cb",
         topic,
-        secret: null,
         contentType: "application/atom+xml",
         payload: { via: "staged", key: "websub-staging/x" },
       },
@@ -802,6 +857,98 @@ describe("createWebSubQueueConsumer — deliver jobs", () => {
     await consumer(batch, {} as WebSubEnv, ctx);
     expect(acks).toEqual([]);
     expect(retries).toEqual([0]);
+  });
+
+  it("drops the delivery when the subscriber left in the meantime", async () => {
+    const store = await subscribed();
+    await store.remove(callback, topic);
+    const result = await deliverOnce(store, 204);
+    expect(result.signatures).toEqual([]);
+    expect(result.acks).toEqual([0]);
+    expect(result.events).toEqual([
+      ["websub.delivery.cancelled", "unsubscribed"],
+    ]);
+  });
+
+  it("drops the delivery when the lease ended in the meantime", async () => {
+    const store = await subscribed();
+    expect((await deliverOnce(store, 204, 599_999)).signatures).toHaveLength(1);
+    const result = await deliverOnce(store, 204, 600_000);
+    expect(result.signatures).toEqual([]);
+    expect(result.acks).toEqual([0]);
+    expect(result.events).toEqual([["websub.delivery.cancelled", "expired"]]);
+  });
+
+  it("signs with the secret of the last renewal", async () => {
+    const store = await subscribed("old");
+    await store.upsert({
+      callback,
+      topic,
+      secret: "new",
+      leaseSeconds: 600,
+      now: 500,
+    });
+    const body = new TextEncoder().encode("<feed/>");
+    expect((await deliverOnce(store, 204)).signatures).toEqual([
+      await contentSignature("new", body),
+    ]);
+    // A renewal without a secret asks for deliveries without a signature.
+    await store.upsert({ callback, topic, leaseSeconds: 600, now: 600 });
+    expect((await deliverOnce(store, 204)).signatures).toEqual([null]);
+  });
+
+  it("ends the subscription on a 410 from the callback", async () => {
+    const store = await subscribed();
+    const other = "https://example.com/other";
+    await store.upsert({ callback, topic: other, leaseSeconds: 600, now: 0 });
+    const result = await deliverOnce(store, 410);
+    expect(result.acks).toEqual([0]);
+    expect(result.retries).toEqual([]);
+    expect(result.events).toContainEqual([
+      "websub.subscription.removed",
+      "gone",
+    ]);
+    expect(await store.get(callback, topic)).toBeNull();
+    expect(await store.get(callback, other)).not.toBeNull();
+  });
+
+  it.each([307, 400, 404, 500])(
+    "keeps the subscription and tries again after a %i",
+    async (status) => {
+      const store = await subscribed();
+      const result = await deliverOnce(store, status);
+      expect(result.signatures).toHaveLength(1);
+      expect(result.retries).toEqual([0]);
+      expect(await store.get(callback, topic)).not.toBeNull();
+    },
+  );
+
+  it("keeps a subscription that was renewed while the callback answered 410", async () => {
+    const store = await subscribed();
+    const consumer = createWebSubQueueConsumer(
+      {
+        ...config,
+        fetch: async () => {
+          await store.upsert({ callback, topic, leaseSeconds: 600, now: 2000 });
+          return new Response(null, { status: 410 });
+        },
+      },
+      { store, now: () => 1000 },
+    );
+    const { batch, acks } = batchOf([inlineJob]);
+    await consumer(batch, {} as WebSubEnv, ctx);
+    expect(acks).toEqual([0]);
+    expect((await store.get(callback, topic))?.createdAt).toBe(2000);
+  });
+
+  it("tries again when the store cannot be read", async () => {
+    const store = await subscribed();
+    store.get = async () => {
+      throw new Error("D1 is not available");
+    };
+    const result = await deliverOnce(store, 204);
+    expect(result.signatures).toEqual([]);
+    expect(result.retries).toEqual([0]);
   });
 });
 

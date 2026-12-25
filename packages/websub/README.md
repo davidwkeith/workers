@@ -83,9 +83,13 @@ The consumer handles three job kinds:
   body too large to inline is staged once in the optional `WEBSUB_CONTENT` R2
   bucket and referenced by key.
 - **deliver** — POSTs the snapshot to one subscriber's callback (signed
-  per-subscriber when a secret is set). A failed POST retries on **that
-  subscriber's own** queue checkpoint, so a callback that is down for a short time
-  gets the update later, and a single failure does not re-deliver to everyone.
+  per-subscriber when a secret is set). Before each try, it reads the subscription
+  again: it drops the job when the subscriber left or the lease ended, and it signs
+  with the secret of the last renewal. A `410` from the callback ends the
+  subscription ([WebSub § 7](https://www.w3.org/TR/websub/)). Another failed POST
+  retries on **that subscriber's own** queue checkpoint, so a callback that is down
+  for a short time gets the update later, and a single failure does not re-deliver
+  to everyone.
 
 A store/queue failure — a distribution that can't fetch the topic, or a single
 delivery whose POST failed — is retried; everything else is acked. Delivery is

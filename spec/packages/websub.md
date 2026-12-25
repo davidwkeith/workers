@@ -53,6 +53,13 @@ cannot provide:
   alternative of silently dropping the unflushed subscribers' update.
   A callback that answers with a redirect did not take the delivery: only the
   callback itself confirmed the subscription.
+  A job can wait for hours between two tries, so the `deliver` job reads the
+  subscription again before each one. It is dropped when the subscription was
+  removed or its lease ended, and it is signed with the secret of the last renewal
+  (the job does not carry the secret). A `410` from the callback ends the
+  subscription, as WebSub §7 permits, unless it was renewed at the same moment. For
+  each other failure the subscription stays until its lease ends, which WebSub §7
+  requires.
 - **Limits:** the hub is open to all. A topic has at most 1000 subscriptions, and
   100 with a callback on the same origin (compared as a normalized origin, in a
   column of its own); a new one over that gets

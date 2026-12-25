@@ -12,10 +12,12 @@
  *   topic's current content **once**, then, when it is not what went out last,
  *   enqueue one **deliver** job per active subscriber (inlining the snapshot, or staging it in R2 when it is too large
  *   to inline).
- * - **deliver** — POST the snapshot to one subscriber's callback (signed when a
- *   secret is set). A failed POST retries on this subscriber's own queue
- *   checkpoint, so a callback that is down for a short time gets it later, and a
- *   store-throw no longer re-delivers to every subscriber.
+ * - **deliver** — read the subscription again, and drop the job when it ended.
+ *   Then POST the snapshot to the subscriber's callback (signed when a secret is
+ *   set). A `410` ends the subscription (WebSub §7). Another failed POST retries
+ *   on this subscriber's own queue checkpoint, so a callback that is down for a
+ *   short time gets it later, and a store-throw no longer re-delivers to every
+ *   subscriber.
  *
  * A job whose store/fetch work throws — or a distribution that cannot fetch the
  * topic, or a single delivery that could not be POSTed — is retried; everything
@@ -91,11 +93,7 @@ function retryDelaySeconds(attempts: number): number {
 /** Rough serialized size of one deliver job, for byte-budgeting a send batch. */
 function estimateJobBytes(job: DeliverJob): number {
   const base =
-    job.callback.length +
-    job.topic.length +
-    (job.secret?.length ?? 0) +
-    job.contentType.length +
-    64;
+    job.callback.length + job.topic.length + job.contentType.length + 64;
   return job.payload.via === "inline"
     ? base + job.payload.body.length
     : base + job.payload.key.length;
@@ -148,7 +146,6 @@ function deliverJobFor(
     kind: "deliver",
     callback: subscriber.callback,
     topic: subscriber.topic,
-    secret: subscriber.secret,
     contentType,
     payload,
   };
@@ -253,18 +250,30 @@ async function planDistribution(
 }
 
 /**
- * Perform one per-subscriber delivery. Resolves the body (inline, or read back
- * from R2 for a staged snapshot) and POSTs it. Returns `"retry"` when the POST
- * failed (the subscriber gets an independent, queue-backed retry) or `"ack"`
- * when it succeeded or the delivery is unrecoverable (its staged snapshot was
- * already reclaimed). A transient R2 read error throws and is retried by the
- * caller's catch.
+ * Perform one per-subscriber delivery. Reads the subscription as it is now,
+ * resolves the body (inline, or read back from R2 for a staged snapshot) and
+ * POSTs it. Returns `"retry"` when the POST failed (the subscriber gets an
+ * independent, queue-backed retry) or `"ack"` when no other try is of use: the
+ * POST succeeded, the subscription ended, or the staged snapshot was already
+ * reclaimed. A store or R2 error throws and is retried by the caller's catch.
  */
 async function runDelivery(
   resolved: ResolvedConfig,
   env: WebSubEnv,
+  store: SubscriptionStore,
+  now: number,
   job: DeliverJob,
 ): Promise<"ack" | "retry"> {
+  const subscription = await store.get(job.callback, job.topic);
+  if (subscription === null || subscription.expiresAt <= now) {
+    emit(resolved, "info", WebSubLogEvent.DeliveryCancelled, {
+      callbackHost: hostFromUrl(job.callback),
+      topicHost: hostFromUrl(job.topic),
+      reason: subscription === null ? "unsubscribed" : "expired",
+    });
+    return "ack";
+  }
+
   let body: Uint8Array;
   if (job.payload.via === "inline") {
     body = decodeInlineBody(job.payload.body);
@@ -290,7 +299,8 @@ async function runDelivery(
   }
 
   const result = await deliverToSubscriber(
-    { callback: job.callback, topic: job.topic, secret: job.secret },
+    // A renewal replaces the secret, also for a delivery that already waits.
+    subscription,
     { body, contentType: job.contentType },
     resolved.hubUrl,
     {
@@ -301,6 +311,17 @@ async function runDelivery(
       fetchAllowedHosts: resolved.fetchAllowedHosts,
     },
   );
+  if (result.status === 410) {
+    // The subscriber deleted the subscription (WebSub §7). The answer is from the
+    // callback itself, because a delivery follows no redirect.
+    await store.remove(job.callback, job.topic, subscription.createdAt);
+    emit(resolved, "info", WebSubLogEvent.SubscriptionRemoved, {
+      callbackHost: hostFromUrl(job.callback),
+      topicHost: hostFromUrl(job.topic),
+      reason: "gone",
+    });
+    return "ack";
+  }
   return result.delivered ? "ack" : "retry";
 }
 
@@ -382,7 +403,13 @@ export function createWebSubQueueConsumer(
         }
 
         if (job.kind === "deliver") {
-          const delivered = await runDelivery(resolved, env, job);
+          const delivered = await runDelivery(
+            resolved,
+            env,
+            store,
+            clock(),
+            job,
+          );
           if (delivered === "retry") {
             message.retry({
               delaySeconds: retryDelaySeconds(message.attempts),
