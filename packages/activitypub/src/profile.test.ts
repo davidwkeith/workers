@@ -539,13 +539,14 @@ describe("profileSource", () => {
   it("changes with each part of the published actor", () => {
     const variants: ActivityPubConfig[] = [
       { ...base, actor: { ...base.actor, fields: FIELDS } },
+      { ...base, actor: { ...base.actor, published: "2026-07-05" } },
       { ...base, acctDomain: "pat.example" },
       { ...base, sharedInbox: false },
       { ...base, publicKeyPem: "OTHER" },
       { ...base, integrityKey: { kty: "OKP", x: "pub", d: "secret" } },
     ];
     const sources = variants.map(profileSource);
-    expect(new Set([profileSource(base), ...sources]).size).toBe(6);
+    expect(new Set([profileSource(base), ...sources]).size).toBe(7);
     expect(sources.join()).not.toContain("secret");
   });
 

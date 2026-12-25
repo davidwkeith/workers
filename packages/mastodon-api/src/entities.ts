@@ -348,7 +348,12 @@ export function remoteAccountEntity(
     bot: profile?.bot ?? false,
     discoverable: false,
     group: profile?.group ?? false,
-    created_at: createdAt(profile?.published, 0),
+    // Without a date from its server, Mastodon shows when it first saw the
+    // account. For one that the backend never saw, that is now.
+    created_at: createdAt(
+      profile?.published,
+      profile?.firstSeenAt ?? Date.now(),
+    ),
     note: profile?.summary ? sanitizeStatusHtml(profile.summary) : "",
     url: profile?.url ?? actorIri,
     uri: actorIri,

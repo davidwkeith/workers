@@ -715,8 +715,10 @@ describe("storage and identity endpoints", () => {
       headers: { accept: "application/activity+json" },
     });
     expect(res.status).toBe(200);
-    const actor = (await res.json()) as { preferredUsername: string };
-    expect(actor.preferredUsername).toBe("conformance");
+    expect(await res.json()).toMatchObject({
+      preferredUsername: "conformance",
+      published: "2026-07-05T18:30:44.000Z",
+    });
   });
 
   it("serves nodeinfo discovery", async () => {

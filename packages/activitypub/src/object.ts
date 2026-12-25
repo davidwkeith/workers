@@ -215,6 +215,15 @@ const REMOTE_LIST_KEPT_MS = 24 * 60 * 60 * 1000;
 /** SQL for an inbox row's actor IRI, bare or embedded (indexed). */
 const INBOX_ACTOR =
   "COALESCE(json_extract(json, '$.actor.id'), json_extract(json, '$.actor'))";
+/**
+ * SQL for the earliest follow or activity between this actor and a remote one.
+ * `actor` is a trusted SQL expression; `NULL` when there was none.
+ */
+const firstContact = (actor: string): string => `(SELECT MIN(at) FROM (
+    SELECT added_at AS at FROM followers WHERE followers.actor = ${actor}
+    UNION ALL SELECT added_at FROM following WHERE following.actor = ${actor}
+    UNION ALL SELECT MIN(received_at) FROM inbox WHERE ${INBOX_ACTOR} = ${actor}
+    UNION ALL SELECT MIN(received_at) FROM inbox WHERE relayed_by = ${actor}))`;
 /** An inbox row's activity type, also for a row older than the column. */
 const INBOX_TYPE = "COALESCE(type, json_extract(json, '$.type'))";
 /** A type in the list of notifications. A request to follow is a `follow` there. */
@@ -874,6 +883,17 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         `INSERT OR IGNORE INTO actor_profile_queue (actor, attempts, next_at)
            SELECT actor, 0, ? FROM actor_cache`,
         Date.now(),
+      );
+    }
+    // The join date of an actor whose server sends none: the first contact with
+    // it. `fetched_at` moves with each refresh, and a follow can end; this stays.
+    if (this.#ensureColumn("actor_cache", "first_seen_at", "INTEGER")) {
+      // `+` drops the column's affinity, without which SQLite would read the
+      // whole `inbox` index for each actor.
+      const contact = firstContact("+actor_cache.actor");
+      this.#sql.exec(
+        `UPDATE actor_cache SET first_seen_at =
+           MIN(fetched_at, COALESCE(${contact}, fetched_at))`,
       );
     }
   }
@@ -3854,7 +3874,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     );
     return json(200, {
       items: rows.map(({ actor, until }) => ({
-        profile: this.#cachedActorProfile(actor) ?? { actor },
+        profile: this.#actorProfile(actor),
         until,
       })),
       first: rows[0]?.seq ?? null,
@@ -3909,7 +3929,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       if (profile) return profile;
       this.#queueActorProfile(actor);
       isQueued = true;
-      return { actor };
+      return this.#actorProfile(actor);
     });
     if (isQueued) await this.#armAlarm();
     return json(200, {
@@ -5572,19 +5592,37 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     activity: JsonValue,
     relayedBy: string | null,
     extraActors: ReadonlyArray<string | null | undefined> = [],
-  ): Record<string, ClientActorProfile> {
+  ): Record<string, ClientActorProfile | UncachedActorProfile> {
     const actors = [
       actorIri((activity as ActivityObject).actor),
       relayedBy,
       ...extraActors,
     ].filter((value): value is string => !!value);
-    const profiles: Record<string, ClientActorProfile> = {};
-    for (const actor of actors) {
-      if (profiles[actor]) continue;
-      const profile = this.#cachedActorProfile(actor);
-      if (profile) profiles[actor] = profile;
-    }
+    const profiles: Record<string, ClientActorProfile | UncachedActorProfile> =
+      {};
+    for (const actor of actors) profiles[actor] ??= this.#actorProfile(actor);
     return profiles;
+  }
+
+  /** The cached profile of an actor, or what is known without one. */
+  #actorProfile(actor: string): ClientActorProfile | UncachedActorProfile {
+    return (
+      this.#cachedActorProfile(actor) ?? {
+        actor,
+        firstSeenAt: this.#firstSeenAt(actor),
+      }
+    );
+  }
+
+  /**
+   * The first contact with a remote actor that is not cached yet; a cached one
+   * keeps it in `first_seen_at`.
+   */
+  #firstSeenAt(actor: string): number | undefined {
+    const { at } = this.#sql
+      .exec<{ at: number | null }>(`SELECT ${firstContact("?1")} AS at`, actor)
+      .one();
+    return at ?? undefined;
   }
 
   #cachedActorProfile(actor: string): ClientActorProfile | null {
@@ -5594,8 +5632,10 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         followers_total: number | null;
         following_total: number | null;
         statuses_total: number | null;
+        first_seen_at: number | null;
       }>(
-        `SELECT json, followers_total, following_total, statuses_total
+        `SELECT json, followers_total, following_total, statuses_total,
+                first_seen_at
            FROM actor_cache WHERE actor = ?`,
         actor,
       )
@@ -5628,6 +5668,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       icon: imageUrl(raw.icon),
       image: imageUrl(raw.image),
       published: pick("published"),
+      firstSeenAt: row.first_seen_at ?? undefined,
       locked: raw.manuallyApprovesFollowers === true,
       bot: raw.type === "Service" || raw.type === "Application",
       group: raw.type === "Group",
@@ -5849,8 +5890,10 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       this.#queueActorProfile(actor);
       await this.#armAlarm();
     }
-    const profile = this.#cachedActorProfile(actor);
-    if (!profile) return json(404, { error: "not found" } as JsonValue);
+    const profile = this.#actorProfile(actor);
+    if (!("counts" in profile) && profile.firstSeenAt === undefined) {
+      return json(404, { error: "not found" } as JsonValue);
+    }
     return json(200, profile as unknown as JsonValue);
   }
 
@@ -5876,8 +5919,8 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     const listed = new URL(request.url).searchParams.get("listed") === "1";
     const now = Date.now();
     this.#sql.exec(
-      `INSERT INTO actor_cache (actor, json, fetched_at, listed_at)
-         VALUES (?, ?, ?, ?)
+      `INSERT INTO actor_cache (actor, json, fetched_at, first_seen_at, listed_at)
+         VALUES (?, ?, ?, ?, ?)
          ON CONFLICT(actor) DO UPDATE SET json = excluded.json,
            fetched_at = excluded.fetched_at,
            listed_at = CASE WHEN listed_at IS NULL THEN NULL
@@ -5885,6 +5928,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       id,
       body,
       now,
+      this.#firstSeenAt(id) ?? now,
       listed ? now : null,
     );
     if (!listed && this.#countsDue(id)) {
@@ -5923,7 +5967,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
           accounts?.offset ?? 0,
           (accounts?.offset ?? 0) + (accounts?.limit ?? 0),
         )
-        .map(({ actor }) => this.#cachedActorProfile(actor) ?? { actor }),
+        .map(({ actor }) => this.#actorProfile(actor)),
       statuses: statuses
         ? this.#searchPosts(q, params.get("author"))
             .slice(statuses.offset, statuses.offset + statuses.limit)
@@ -6800,14 +6844,17 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         );
         continue;
       }
+      const now = Date.now();
       // No longer only on a list: the owner opened it, or it was active here.
       this.#sql.exec(
-        `INSERT INTO actor_cache (actor, json, fetched_at) VALUES (?, ?, ?)
+        `INSERT INTO actor_cache (actor, json, fetched_at, first_seen_at)
+           VALUES (?, ?, ?, ?)
            ON CONFLICT(actor) DO UPDATE SET json = excluded.json,
              fetched_at = excluded.fetched_at, listed_at = NULL`,
         row.actor,
         JSON.stringify(doc),
-        Date.now(),
+        now,
+        this.#firstSeenAt(row.actor) ?? now,
       );
       // The account cancelled its move: the owner can follow it again.
       if (!objectId((doc as Record<string, JsonValue>).movedTo)) {
@@ -7848,6 +7895,9 @@ type ClientRow = {
   source: 0 | 1;
 };
 
+/** What `__client/*` serves for a remote actor without a cached document. */
+type UncachedActorProfile = Pick<ClientActorProfile, "actor" | "firstSeenAt">;
+
 /** A cached remote actor's fields, as `__client/*` serves them. */
 interface ClientActorProfile {
   readonly actor: string;
@@ -7858,6 +7908,7 @@ interface ClientActorProfile {
   readonly icon?: string;
   readonly image?: string;
   readonly published?: string;
+  readonly firstSeenAt?: number;
   readonly locked: boolean;
   readonly bot: boolean;
   readonly group: boolean;
