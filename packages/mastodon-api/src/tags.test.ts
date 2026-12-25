@@ -235,6 +235,7 @@ describe("GET /api/v1/tags/:name", () => {
         url: "https://owner.example/tags/Web",
         history: [{ day: "1798070400", uses: "3", accounts: "2" }],
         following: true,
+        featuring: false,
       });
     },
   );

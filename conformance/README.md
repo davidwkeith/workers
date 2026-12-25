@@ -138,6 +138,8 @@ The packages of group 1 are stable, so they are gated. The others are on a
 | `@dwk/mf2`        | Microformats2 | the h-entry part of the [microformats tests](https://github.com/microformats/tests), in the package's tests |
 | `@dwk/webmention` | Webmention| [webmention.rocks](https://webmention.rocks/) (recv + send) |
 | `@dwk/websub`     | WebSub    | [websub.rocks](https://websub.rocks/hub) hub tests, by hand (see [`packages/conformance-target/README.md`](../packages/conformance-target/README.md#running-websubrocks-hub)) |
+| `@dwk/remotestorage` | remoteStorage | [API test suite](https://github.com/remotestorage/api-test-suite) |
+| `@dwk/ldn`        | Linked Data Notifications | the receiver tests of [ldn-tests](https://github.com/csarven/ldn-tests) |
 | `@dwk/solid-pod`  | Solid     | Solid conformance test harness + real-client interop |
 | `@dwk/webdav`     | WebDAV    | [litmus](http://www.webdav.org/neon/litmus/) (basic, copymove, props, locks) |
 | `@dwk/activitypub`| ActivityPub | Mastodon (manual, target `mastodon`) + [Fedify](https://fedify.dev/) interop peer (target `fedify`) + Pixelfed/Lemmy (manual, targets `pixelfed`/`lemmy`, fediverse interop #273) |
@@ -177,8 +179,8 @@ including the published implementation-report URL for Micropub — by setting th
 relevant entry in `status.json` to `passing`. The next release gate run will
 then allow that package to go stable.
 
-**The workflow runs only WebDAV and ActivityPub.** Nothing there can drive
-Micropub, Webmention or Solid. A job for them went green without a test, so the
+**The workflow runs WebDAV, ActivityPub, remoteStorage and LDN.** Nothing there can
+drive Micropub, Webmention or Solid. A job for them went green without a test, so the
 workflow no longer has one.
 
 **Micropub and Webmention are manual, hosted-web-app suites** — see
@@ -204,6 +206,11 @@ afterwards. Without that secret (or with a `target_url` that is not on
 `WEBDAV_PASSWORD` repo secrets. See [`webdav-qa.md`](./webdav-qa.md) for the fillable,
 step-by-step QA runbook (credential minting, both invocation paths, a
 results checklist, and troubleshooting).
+
+**remoteStorage and LDN are executable too**, from a checkout of each suite. See
+[`packages/conformance-target/README.md`](../packages/conformance-target/README.md#running-the-remotestorage-api-suite)
+for the commands, and for the three remoteStorage tests that cannot pass on
+Cloudflare.
 
 **ActivityPub/Fedify is executable too.** The Fedify peer needs a public URL to
 receive callbacks for every case but the read-only `webfinger` one. The

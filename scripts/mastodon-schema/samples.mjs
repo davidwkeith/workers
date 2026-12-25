@@ -218,16 +218,25 @@ const relationship = (actor) => ({
   blocking: false,
   muting: false,
   mutingNotifications: false,
+  endorsed: true,
 });
 
 const hashtag = (name, following) => ({
   name,
   following,
+  featuring: true,
   history: [
     { day: AT / 1000, uses: 3, accounts: 2 },
     { day: AT / 1000 - 86_400, uses: 0, accounts: 0 },
   ],
 });
+
+const featuredHashtag = {
+  id: "1",
+  name: "web",
+  posts: 12,
+  lastPostAt: AT,
+};
 
 const policyState = {
   policy: {
@@ -359,6 +368,20 @@ const backend = {
     add: async () => null,
     remove: async () => {},
     timeline: page([timeline[1]]),
+  },
+  featured: {
+    accounts: page([
+      actorProfiles[REMOTE],
+      { actor: "https://remote.example/users/bob" },
+    ]),
+    setAccount: async (actor, endorsed) => ({
+      ...relationship(actor),
+      endorsed,
+    }),
+    hashtags: async () => [featuredHashtag, { id: "2", name: "fig", posts: 0 }],
+    addHashtag: async () => featuredHashtag,
+    removeHashtag: async () => true,
+    suggestedHashtags: async () => [hashtag("jam", false)],
   },
   conversations: {
     all: page([conversation]),
@@ -787,6 +810,33 @@ export const SAMPLES = [
     init: { method: "POST" },
   })),
   get("GET /api/v1/followed_tags"),
+  ...["endorse", "unendorse", "pin", "unpin"].map((action) => ({
+    call: `POST /api/v1/accounts/{id}/${action}`,
+    path: `/api/v1/accounts/${REMOTE_ACCOUNT_ID}/${action}`,
+    init: { method: "POST" },
+  })),
+  get("GET /api/v1/endorsements"),
+  get(
+    "GET /api/v1/accounts/{id}/endorsements",
+    "/api/v1/accounts/1/endorsements",
+  ),
+  get("GET /api/v1/featured_tags"),
+  {
+    call: "POST /api/v1/featured_tags",
+    path: "/api/v1/featured_tags",
+    init: json({ name: "web" }),
+  },
+  {
+    call: "DELETE /api/v1/featured_tags/{id}",
+    path: "/api/v1/featured_tags/1",
+    init: { method: "DELETE" },
+  },
+  get("GET /api/v1/featured_tags/suggestions"),
+  ...["feature", "unfeature"].map((action) => ({
+    call: `POST /api/v1/tags/{id}/${action}`,
+    path: `/api/v1/tags/web/${action}`,
+    init: { method: "POST" },
+  })),
   get("GET /api/v1/notifications"),
   get("GET /api/v2/notifications"),
   ...["201", "202", "203", "102"].map((id) =>
@@ -1125,6 +1175,7 @@ export const ANSWER_SCHEMAS = {
   "DELETE /api/v1/domain_blocks": { type: "object", maxProperties: 0 },
   "POST /api/v1/lists/{id}/accounts": { type: "object", maxProperties: 0 },
   "DELETE /api/v1/lists/{id}/accounts": { type: "object", maxProperties: 0 },
+  "DELETE /api/v1/featured_tags/{id}": { type: "object", maxProperties: 0 },
   "DELETE /api/v1/scheduled_statuses/{id}": {
     type: "object",
     maxProperties: 0,

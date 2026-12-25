@@ -5,6 +5,7 @@
  */
 
 import type { BackendConversations } from "./backend-conversations.js";
+import type { BackendFeatured } from "./backend-featured.js";
 import type { BackendLists } from "./backend-lists.js";
 import type { BackendStreams } from "./streaming.js";
 import type { BackendScheduled } from "./backend-scheduled.js";
@@ -413,6 +414,8 @@ export interface BackendRelationship {
   readonly muting?: boolean;
   /** Nor the actor's notifications. */
   readonly mutingNotifications?: boolean;
+  /** The owner shows the actor on the profile ({@link BackendFeatured}). */
+  readonly endorsed?: boolean;
   /** What the owner wrote about the actor, for the owner alone. */
   readonly note?: string;
 }
@@ -437,6 +440,8 @@ export interface BackendStatusFilter {
   readonly excludeReplies?: boolean;
   readonly excludeReblogs?: boolean;
   readonly onlyMedia?: boolean;
+  /** Only posts with this hashtag, without `#`, and no boosts. */
+  readonly hashtag?: string;
 }
 
 /** The filters of a public or hashtag timeline, applied before paging. */
@@ -464,6 +469,8 @@ export interface BackendHashtag {
   /** Without `#`; as the owner wrote it when they followed it. */
   readonly name: string;
   readonly following: boolean;
+  /** The owner shows it on the profile ({@link BackendFeatured}). */
+  readonly featuring?: boolean;
   /** Its use in the public posts that the backend holds, today first. */
   readonly history: readonly {
     /** The start of the day (UTC), in seconds since the epoch. */
@@ -786,6 +793,11 @@ export interface MastodonBackend {
    * answers `[]`, and the other routes for lists answer `404`.
    */
   readonly lists?: BackendLists;
+  /**
+   * The accounts and hashtags on the owner's profile. Optional: without it their
+   * lists are empty, and the writes answer `404`.
+   */
+  readonly featured?: BackendFeatured;
   /**
    * The connections for live updates. Optional: without it the routes answer
    * `404` and the instance documents give no address, so apps ask again at

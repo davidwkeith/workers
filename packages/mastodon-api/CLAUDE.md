@@ -46,7 +46,8 @@ removed from `conformance/mastodon-client-api/calls.json`; else CI fails. Run
   `POST /api/v1/notifications/requests/:id/accept`/`dismiss`),
   dismiss notifications (`POST /api/v1/notifications/:id/dismiss`
   and `/clear`, `POST /api/v2/notifications/:group_key/dismiss`),
-  follow and unfollow (`POST /api/v1/accounts/:id/follow`/`unfollow`) and
+  follow and unfollow (`POST /api/v1/accounts/:id/follow`/`unfollow`), show accounts
+  and hashtags on the profile (`featured.ts`), and
   manage pending follow requests
   (`POST /api/v1/follow_requests/:id/authorize`/`reject`). See
   `spec/packages/mastodon-api.md` § Write surface.
@@ -92,6 +93,9 @@ removed from `conformance/mastodon-client-api/calls.json`; else CI fails. Run
   only the backend knows that it is one.
 - **Lists (`lists.ts`).** Read each parameter of a write from the body and from the
   query: Ice Cubes sends no body. The backend decides who can be in a list.
+- **Featured accounts and hashtags (`featured.ts`) are public.** Never answer there with
+  something that the owner did not choose to show, and never let a read of them make the
+  backend ask another server.
 - **Reports (`reports.ts`).** Send nothing when `forward` is absent, also if an app
   has no switch for it: a report names the owner to the other server.
 - **Conversations (`conversations.ts`) are private.** Each route starts with
