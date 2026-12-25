@@ -257,9 +257,9 @@ const PUSH_LEASE_MS = 60_000;
 /** How long a seen activity `id` is remembered for dedup (7 days). */
 const SEEN_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 /**
- * How long a peer's draft-cavage signature preference (learned when it rejected
- * an RFC 9421 delivery) is remembered before double-knocking it again (7 days),
- * so a peer that later adds RFC 9421 support is eventually rediscovered.
+ * How long a peer's RFC 9421 signature preference (learned when it rejected a
+ * draft-cavage delivery) is remembered before double-knocking it again (7 days),
+ * so a preference that no longer holds goes away by itself.
  */
 const SIG_PREF_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 /**
@@ -941,8 +941,8 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
          event TEXT NOT NULL, fields TEXT NOT NULL, n INTEGER NOT NULL,
          PRIMARY KEY (event, fields))`,
     );
-    // Delivery hosts that rejected an RFC 9421 signature but accepted
-    // draft-cavage (see `deliverActivity`'s double-knock), so later deliveries
+    // Delivery hosts that rejected a draft-cavage signature but accepted
+    // RFC 9421 (see `deliverActivity`'s double-knock), so later deliveries
     // skip the doomed first knock. Rows older than SIG_PREF_TTL_MS are ignored
     // and pruned on the next delivery pass.
     this.#sql.exec(
@@ -1830,8 +1830,14 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     const signerHost = hostFromUrl(signer);
     if (signerHost) this.#closeCircuit(signerHost);
 
+    // A follow or its end sets a state, and can come again with the same id:
+    // Friendica and Pixelfed make the ids of both from the two accounts. So
+    // neither is ever a duplicate. An old copy is stopped by its signature.
+    const isFollowChange =
+      activity.type === "Follow" ||
+      (activity.type === "Undo" && objectType(activity.object) === "Follow");
     const id = activity.id;
-    const hasId = typeof id === "string" && id.length > 0;
+    const hasId = !isFollowChange && typeof id === "string" && id.length > 0;
     if (hasId && this.#alreadySeen(id)) {
       return new Response(null, {
         status: 202,
@@ -9536,8 +9542,9 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
 
   /**
    * The signature profile `host` is known to want for deliveries, or
-   * `undefined` to double-knock (RFC 9421 first). Only draft-cavage peers are
-   * recorded; an expired row reads as unknown.
+   * `undefined` to double-knock (draft-cavage first). Only RFC 9421 peers are
+   * recorded; an expired row reads as unknown, and so does a `cavage` one,
+   * which a release that knocked with RFC 9421 first wrote.
    */
   #signaturePreference(host: string): SignatureProfile | undefined {
     const row = this.#sql
@@ -9547,7 +9554,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         Date.now() - SIG_PREF_TTL_MS,
       )
       .toArray()[0];
-    return row?.profile === "cavage" ? "cavage" : undefined;
+    return row?.profile === "rfc9421" ? "rfc9421" : undefined;
   }
 
   /**
@@ -9638,9 +9645,9 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         if (result.ok) {
           this.#sql.exec(`DELETE FROM delivery WHERE seq = ?`, row.seq);
           this.#recordFollowTry(json, result.status);
-          if (result.profile === "cavage" && preference !== "cavage") {
+          if (result.profile === "rfc9421" && preference !== "rfc9421") {
             this.#sql.exec(
-              `INSERT INTO sig_pref (host, profile, at) VALUES (?, 'cavage', ?)
+              `INSERT INTO sig_pref (host, profile, at) VALUES (?, 'rfc9421', ?)
                  ON CONFLICT (host) DO UPDATE SET profile = excluded.profile, at = excluded.at`,
               targetHost,
               Date.now(),

@@ -307,12 +307,16 @@ calls under `/api/v1/profile`, `spec/packages/mastodon-api.md`).
   handle `Follow` / `Undo` / `Create` / `Update` / `Like` / `EmojiReact` /
   `Announce` / `Delete` / `Move`. A `Delete` removes a follower only when its
   `object` is its own (signer-bound) `actor`, so a signed peer cannot unfollow
-  someone else by naming that follower. A **temporary** signature-verification failure — the signer's key
-  could not be resolved (e.g. their server was briefly unreachable, or an
-  anti-scraper challenge layer the signer's host runs blocks an unidentified
-  client — see `userAgent` below) — answers **`503` + `Retry-After`** so the
-  peer redelivers, rather than `401` which permanently drops the activity
-  (Mastodon 4.6). Cryptographic/format failures stay `401`. A **permanent**
+  someone else by naming that follower. A `Follow` and an `Undo` of a
+  `Follow` are not deduped by `id`: Friendica and Pixelfed use the same id for
+  each follow of the same person, and Pixelfed also for each `Undo`. Both only
+  set a state, so a repeat is safe: a second `Follow` keeps the one follower,
+  makes no second notification, and gets its `Accept` again. A **temporary**
+  signature-verification failure — the signer's key could not be resolved (e.g.
+  their server was briefly unreachable, or an anti-scraper challenge layer the
+  signer's host runs blocks an unidentified client — see `userAgent` below) —
+  answers **`503` + `Retry-After`** so the peer redelivers, rather than `401`
+  which permanently drops the activity (Mastodon 4.6). Cryptographic/format failures stay `401`. A **permanent**
   key miss — the key document answers `410 Gone`, as a deleted Mastodon
   account's does while that account's `Delete` is broadcast — is reported as
   `key_gone` (the resolver returns a `KeyGone`) and answers **`202`**: the
@@ -454,15 +458,19 @@ calls under `/api/v1/profile`, `spec/packages/mastodon-api.md`).
   outbound fetch (key resolution, delivery, discovery) carries a configurable
   `userAgent` (default: a string identifying this package), since some peers'
   anti-scraper challenge layers treat an unidentified client as a bot.
-- Outbound delivery signatures **double-knock**: sign with RFC 9421
-  (`@method @target-uri content-digest content-type`, `created`,
-  `rsa-v1_5-sha256`) first; if the peer answers `400`/`401`/`403`, re-sign the
-  same body with draft-cavage (`(request-target) host date digest
-  content-type`) and send once more. No other status triggers a second knock.
-  A host that rejected RFC 9421 but accepted draft-cavage is recorded in the
-  actor DO's SQLite (`sig_pref`) for 7 days; deliveries to it skip the RFC 9421
-  knock until the row expires, so a peer that later adds RFC 9421 support is
-  rediscovered. Hosts are not recorded for any other outcome.
+- Outbound delivery signatures **double-knock**: sign with draft-cavage
+  (`(request-target) host date digest content-type`) first; if the peer answers
+  `400`/`401`/`403`, re-sign the same body with RFC 9421 (`@method @target-uri
+  content-digest content-type`, `created`, `rsa-v1_5-sha256`) and send once
+  more. No other status triggers a second knock. A host that rejected
+  draft-cavage but accepted RFC 9421 is recorded in the actor DO's SQLite
+  (`sig_pref`) for 7 days; deliveries to it skip the draft-cavage knock until
+  the row expires. Hosts are not recorded for any other outcome. draft-cavage
+  MUST go first while released servers read only draft-cavage and answer `2xx`
+  whatever the signature check finds, so that no refusal ever asks for the second
+  knock. Friendica 2026.05 does: it fetches the post of a delivery that it does
+  not trust, so new posts arrive, but it loses edits, likes and `Undo`s. Pixelfed
+  0.15.2 checks the signature after its answer, and drops everything.
 - **FEP-8b32 object integrity proofs** (outbound). With an `integrityKey`
   (Ed25519 private JWK) configured, the actor document adds the Multikey and
   Data Integrity contexts and a FEP-521a `assertionMethod`

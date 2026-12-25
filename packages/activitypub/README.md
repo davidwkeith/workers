@@ -334,12 +334,14 @@ implementation is RSA-only with an explicit algorithm allow-list (no `none`, no
 symmetric algorithms), mirroring the [`@dwk/dpop`](../dpop/README.md) hardening
 posture.
 
-Outbound deliveries **double-knock**: each is signed with RFC 9421 first, and
-if the peer answers `400`/`401`/`403` the same body is re-signed with
-draft-cavage and sent once more. A host that only accepts draft-cavage is
-remembered in the actor's Durable Object for 7 days, so later deliveries skip
-the first knock (the same strategy [Fedify](https://fedify.dev/manual/send#double-knocking-http-signatures)
-uses). Outbound `GET`s (authorized-fetch key resolution) stay draft-cavage.
+Outbound deliveries **double-knock**: each is signed with draft-cavage first,
+and if the peer answers `400`/`401`/`403` the same body is re-signed with
+RFC 9421 and sent once more. A host that only accepts RFC 9421 is remembered in
+the actor's Durable Object for 7 days, so later deliveries skip the first knock.
+draft-cavage goes first because some peers answer `2xx` whatever the signature
+check finds. Friendica (2026.05) and Pixelfed (0.15.2) do, and cannot read
+RFC 9421: they then drop the activity, and never ask for the other signature.
+Outbound `GET`s (authorized-fetch key resolution) stay draft-cavage.
 
 Every outbound request (key resolution, delivery, discovery) sends a
 descriptive `User-Agent` (`userAgent` in `ActivityPubConfig`, defaulting to
