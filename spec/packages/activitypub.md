@@ -41,6 +41,9 @@ large media; bodies **MUST** stream and **MUST NOT** be buffered in the DO.
   handle ↔ actor mapping without a reverse lookup. The handle domain defaults to
   the actor-URL hostname (no port) and is overridable via `acctDomain` config
   (Mastodon 4.6).
+- The actor document has the address of the owner's
+  [collections of accounts](#collections-of-accounts), and says who can put the owner
+  in a collection.
 - The actor document links its human-facing profile page via **`url`**, so a
   peer's "open original profile" action lands on a web page rather than on the
   AS2 JSON at the actor `id`. Defaults to the `baseUrl` root (one actor per
@@ -1303,6 +1306,109 @@ in the DO, with no fetch, and nothing is sent to anyone.
 - The home timeline leaves out each row that a member of an exclusive list shows:
   its own, or what it relayed as a group. The profile of the account, the
   notifications and the public timelines do not change.
+
+## Collections of accounts
+
+A collection is a public list of accounts that its curator recommends. Mastodon 4.6
+added it. These are not the private [lists](#lists-of-accounts). The owner uses them
+[from an app](mastodon-api.md#collections).
+
+### How collections go to other servers
+
+The protocol is [FEP-7aa9](https://codeberg.org/fediverse/fep/src/branch/main/fep/7aa9/fep-7aa9.md).
+This section says what Mastodon sends and accepts, from
+[its code](https://github.com/mastodon/mastodon/tree/aa681189f3ef03f319cdb8674c3bdb623f6da4f1/app/lib/activitypub/activity)
+of December 2026 and
+[its documentation](https://docs.joinmastodon.org/methods/collections/). The text of
+the FEP itself was not read for it.
+
+**An account is in a collection only after it agreed.** Its own server says so, at an
+address of its own.
+
+| Object | What it is |
+| --- | --- |
+| `featuredCollections` in the actor document | The address of a `Collection` with the collections of the account. |
+| `interactionPolicy.canFeature` in the actor document | Who can put the account in a collection: `automaticApproval` and `manualApproval`, each with the public collection, `followers`, `following`, or the account alone, which means nobody. |
+| `FeaturedCollection` | One collection: `name`, `summary` (or `summaryMap`, with the language), `topic` (one `Hashtag`), `sensitive`, `discoverable`, and `orderedItems` with the accounts that agreed. |
+| `FeaturedItem` | One account in it: `featuredObject`, and `featureAuthorization`, the address where the account says that it agreed. |
+| `FeatureAuthorization` | That document, on the server of the account: `interactingObject` is the collection and `interactionTarget` the account. |
+
+The messages:
+
+1. The curator sends a `FeatureRequest` to the account: `object` is the account and
+   `instrument` the collection. Mastodon sends it without an `actor`, so the
+   account that signed it is the curator.
+2. The server of the account reads the collection, and answers with an `Accept`,
+   where `result` is the address of the `FeatureAuthorization`, or with a `Reject`.
+3. The curator then sends an `Add` of the `FeaturedItem`, with the collection as
+   `target`, to the followers and to the accounts in the collection. A server that
+   gets it reads the `FeatureAuthorization` before it shows the account.
+
+A new collection is an `Add` with the list as `target`, new settings are an
+`Update`, and a `Remove` takes away an item or a collection. An account that does not
+want to be in the collection any more sends a `Delete` of its `FeatureAuthorization`
+to the curator.
+
+### The collections of the owner
+
+`client-collections.ts` has the tables, `featured-collections.ts` the documents, and
+`collection-exchange.ts` the messages.
+
+- **Addresses.** `<actor>/featured_collections` is the list, on one page and with the
+  whole documents. `<actor>/featured_collections/<id>` is a collection, with
+  `/items/<id>` for an item. Anyone can read them. As in Mastodon, the list also has
+  the collections that are not `discoverable`: it says so in each document.
+- **Who still has to agree is a secret.** An account whose answer is `pending` MUST
+  NOT be in a document, or in a message to someone else.
+- An `Accept` or a `Reject` counts only from the account that was asked, and for a
+  request of the owner. `result` MUST be on the server of that account. It is not
+  the answer to a follow, although an `Accept` of a follow does not have to name the
+  follow.
+- An account that said no, or that left, cannot be asked again for the same
+  collection. An account that the owner took out can.
+- **Messages** go to the followers and to the accounts in the collection. None is in
+  the outbox. As with the first pin, the first collection also sends the profile
+  once, because a server that read it from an older version does not know the list.
+- The owner can be in an own collection, and agrees at once.
+
+### The owner in the collections of others
+
+- **Who can do it** follows the settings of the profile, as in Mastodon, and the
+  actor document says it: everyone; only followers, when the owner approves them; or
+  nobody, when `discoverable` is `false`. There is no setting of its own.
+- `featured_in` has one row for each collection: at most 1000, at most 200 from one
+  server, and at most 20 from one account, so that nobody can lock the others out. A
+  collection that the owner left counts too. A request that the policy permits waits there until the alarm read the collection. It MUST be by the
+  account that asked, on its server. Then the `Accept` goes out. When the server does
+  not answer, the alarm tries again as for a delivery.
+- `<actor>/feature_authorizations/<token>` is the `FeatureAuthorization`, for as long
+  as the owner agrees. The token MUST be random: with a number that counts up, anyone
+  could list the collections that have the owner.
+- An `Add`, `Update` or `Remove` by the curator only makes the alarm read the
+  collection again, after 30 seconds, because a curator can send many together. None
+  of it is stored as a post. When the owner is not in the document any more, the
+  agreement ends. It ends at once when the curator removes the collection or the item
+  of the owner.
+- **The owner can leave.** The curator gets the `Delete`, and a later request for the
+  same collection gets a `Reject`.
+- A block of an account or of a server ends it both ways: the account leaves the
+  owner's collections, and the owner leaves its collections. Their rows in
+  `featured_in` are deleted, so that they take no room. After the end of the block, the
+  account can ask again, also for a collection that the owner left before.
+
+### Collections on other servers
+
+The front door reads them for the owner's app, never the DO (`remote-collections.ts`),
+with the limits of [the lists of followers](#followers-of-other-accounts).
+
+- The list and each collection MUST be on the server of the curator.
+- An account shows only when its own server confirms it: one request for each, at
+  most 25. The curator's word is not enough. The owner shows only when `featured_in`
+  has the collection.
+- What was read stays for 10 minutes, and serves up to one day more when the server
+  does not answer.
+- The list of an account's collections has the number of accounts that its server
+  gives, and no accounts: these are checked when the owner opens the collection.
 
 ## Conversations
 

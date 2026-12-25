@@ -41,7 +41,7 @@ const isObject = (value: unknown): value is Record<string, unknown> =>
   !!value && typeof value === "object" && !Array.isArray(value);
 
 /** An address that can be an account, and that is safe to open later. */
-function isAccountAddress(value: string | undefined): value is string {
+export function isAccountAddress(value: string | undefined): value is string {
   if (!value || value.length > MAX_ADDRESS_LENGTH) return false;
   try {
     assertPublicHttpsTarget(value);
@@ -153,7 +153,7 @@ export async function readActors(
 }
 
 /** `work`, or `null` when it takes longer. `safeFetch` does not time a body. */
-async function within<T>(
+export async function within<T>(
   timeoutMs: number,
   work: Promise<T>,
 ): Promise<T | null> {

@@ -20,6 +20,7 @@ import {
   actorIri,
   buildCollection,
   buildCollectionPage,
+  featuredCollectionsIri,
   featuredIri,
   mentionsActor,
   objectId,
@@ -47,7 +48,9 @@ import {
   type StreamConnection,
   type StreamEvent,
   type WebPushConfig,
+  type BackendCollectionSettings,
   type BackendEntry,
+  type BackendFeatureApproval,
   type BackendFeaturedHashtag,
   type BackendHashtag,
   type BackendList,
@@ -68,6 +71,8 @@ import {
   OUTCOME_HEADER,
   type PendingMetric,
 } from "./log.js";
+import { ClientCollections } from "./client-collections.js";
+import { CollectionExchange } from "./collection-exchange.js";
 import {
   ClientConversations,
   type ConversationRow,
@@ -115,6 +120,12 @@ import {
 import { ClientStreams } from "./client-streams.js";
 import { htmlToText } from "./compose.js";
 import { participationTarget } from "./events.js";
+import {
+  authorizationsIri,
+  collectionIri,
+  readFeatureApproval,
+  type OwnCollection,
+} from "./featured-collections.js";
 import {
   countGroups,
   dismissGroup,
@@ -211,7 +222,41 @@ export const ALARM_QUEUES = [
   "poll_update",
   "scheduled_post",
   "quote",
+  "featured_in",
 ] as const;
+
+/** Where an actor document has the address of each list that the client reads. */
+const REMOTE_LIST_ADDRESS: Readonly<Record<string, string>> = {
+  followers: "$.followers",
+  following: "$.following",
+  collections: "$.featuredCollections",
+};
+/** The largest document of a collection that is read: 150 accounts. */
+const COLLECTION_MAX_BODY_BYTES = 256 * 1024;
+
+/** What `POST __client/collections` can do, for the owner. */
+export type CollectionWrite =
+  | {
+      readonly action: "create";
+      readonly settings: BackendCollectionSettings;
+      /** Actor IRIs, also the owner's own. */
+      readonly actors: readonly string[];
+      /** The configured profile, which goes out with the first collection. */
+      readonly report: Omit<ProfileReport, "action">;
+    }
+  | {
+      readonly action: "update";
+      readonly id: string;
+      readonly change: Partial<BackendCollectionSettings>;
+    }
+  | { readonly action: "delete"; readonly id: string }
+  | {
+      readonly action: "add" | "remove";
+      readonly id: string;
+      readonly actor: string;
+    }
+  /** `collection` is its address. */
+  | { readonly action: "leave"; readonly collection: string };
 
 /** How long the owner can see that a follow was rejected (30 days, #646). */
 const REJECTED_FOLLOW_TTL_MS = 30 * 24 * 60 * 60 * 1000;
@@ -644,6 +689,9 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
   /** The posts from an app that go out later. */
   readonly #scheduled: ClientScheduled;
   readonly #serverBlocks: ServerBlocks;
+  /** The collections of accounts, and the messages about them. */
+  readonly #collections: ClientCollections;
+  readonly #exchange: CollectionExchange;
   #config: ForwardedConfig | null = null;
   /** Whether this isolate made sure of `#indexStoredDirectPosts`. */
   #directPostsIndexed = false;
@@ -1147,6 +1195,19 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     this.#streams = new ClientStreams(this.ctx);
     this.#conversations = new ClientConversations(this.#sql);
     this.#scheduled = new ClientScheduled(this.#sql);
+    this.#collections = new ClientCollections(this.#sql);
+    this.#exchange = new CollectionExchange(this.#collections, {
+      iris: () => this.#iris(),
+      announce: (activity) => this.#deliverAddressed(activity),
+      sendTo: (actor, activity) =>
+        this.#enqueueBlindDelivery(actor, JSON.stringify(activity)),
+      dropQueued: (iri, isOver) => this.#dropQueued(iri, isOver),
+      read: (address) => this.#readCollectionDocument(address),
+      backoff: (attempts) =>
+        attempts + 1 < this.#deliveryPolicy("deliveryMaxAttempts", 8)
+          ? this.#deliveryPolicy("deliveryBaseDelayMs", 60_000) * 2 ** attempts
+          : null,
+    });
   }
 
   /**
@@ -1212,6 +1273,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       // in this same pass (see `alarm()`).
       const published = await this.#publishScheduled();
       this.#processPollResults();
+      const collections = await this.#processCollections();
       const resolved = await this.#processPendingAccepts();
       this.#processProfileUpdate();
       const due = await this.#processDeliveries();
@@ -1221,7 +1283,14 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       const pushes = await this.#processPushes();
       return json(200, {
         processed:
-          published + due + resolved + verified + quotes + profiles + pushes,
+          published +
+          due +
+          resolved +
+          verified +
+          quotes +
+          profiles +
+          pushes +
+          collections,
       });
     }
     // The front door's report that a signer's actor document answered `410`
@@ -1557,6 +1626,12 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       }
       return this.#clientListMembers(request);
     }
+    if (path === `${pathOf(iris.id)}/__client/collections`) {
+      if (request.headers.get(INTERNAL_HEADERS.internal) !== "1") {
+        return text(404, "not found");
+      }
+      return this.#clientCollections(request);
+    }
     if (path === `${pathOf(iris.id)}/__client/streams`) {
       if (request.headers.get(INTERNAL_HEADERS.internal) !== "1") {
         return text(404, "not found");
@@ -1601,6 +1676,17 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     if (path === pathOf(featuredIri(iris))) return this.#serveFeatured();
     if (path.startsWith(`${pathOf(quoteAuthorizationsIri(iris))}/`)) {
       return this.#serveQuoteAuthorization(new URL(path, iris.id).href);
+    }
+    if (
+      path === pathOf(featuredCollectionsIri(iris)) ||
+      path.startsWith(`${pathOf(featuredCollectionsIri(iris))}/`) ||
+      path.startsWith(`${pathOf(authorizationsIri(iris))}/`)
+    ) {
+      const document =
+        method === "GET"
+          ? this.#exchange.document(new URL(path, iris.id).href)
+          : null;
+      return document ? json(200, document) : text(404, "Not Found");
     }
     if (path === pathOf(iris.outbox)) {
       if (method === "POST") return this.#publish(request);
@@ -1785,23 +1871,32 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
           this.#onLeave(activity, config);
         }
         break;
+      case "FeatureRequest":
+        // Someone wants the owner in a collection. Mastodon sends no `actor`.
+        if (sender) await this.#onFeatureRequest(activity, sender, config);
+        break;
+      case "Add":
+        await this.#onCollectionChange(activity);
+        break;
       case "Remove":
+        if (await this.#onCollectionChange(activity)) break;
         await this.#onModerationRemove(activity, config);
         break;
       case "QuoteRequest":
         await this.#onQuoteRequest(activity);
         break;
       case "Accept":
-        if (await this.#onQuoteAnswer(activity)) break;
-        this.#onAccept(activity);
-        break;
       case "Reject":
         if (await this.#onQuoteAnswer(activity)) break;
-        await this.#onReject(activity);
+        // Before a follow, because an `Accept` does not have to name its follow.
+        if (this.#exchange.onAnswer(activity)) await this.#armAlarm();
+        else if (type === "Accept") this.#onAccept(activity);
+        else await this.#onReject(activity);
         break;
       case "Delete":
         this.#onDelete(activity);
         await this.#onPermissionDeleted(activity);
+        await this.#armAlarm();
         break;
       case "Create":
       case "Update":
@@ -1813,6 +1908,9 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         // another account's object and are exempt (handled below).
         if (!attributionMatches(activity)) {
           return text(403, "Embedded object attributedTo does not match actor");
+        }
+        if (type === "Update" && (await this.#onCollectionChange(activity))) {
+          break;
         }
         // Neither a post nor for anyone else: a vote is a secret of the voter,
         // and new results are part of the post that is stored already.
@@ -2823,6 +2921,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     if (gone === deleter) {
       this.#sql.exec(`DELETE FROM followers WHERE actor = ?`, gone);
     }
+    this.#exchange.onDelete(gone, deleter);
     // A deleted post (a reply, say): drop the `Create`/`Update` rows that carry
     // it, but only ones from the deleting actor, so nobody can delete someone
     // else's post from this inbox.
@@ -3977,6 +4076,8 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         now,
         activity.id as string,
       );
+      // It is a message to others too, also when the block itself is not sent.
+      this.#exchange.part((actor) => actor === target);
       // One that still waits would arrive after the block.
       this.#dropQueued(
         target,
@@ -6008,6 +6109,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       );
     }
     for (const object of onServer("following")) this.#endFollow(object, true);
+    this.#exchange.part((actor) => serverOf(actor) === host);
   }
 
   /**
@@ -6159,7 +6261,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       .exec<{ address: SqlStorageValue }>(
         `SELECT json_extract(json, ?) AS address FROM actor_cache
            WHERE actor = ?`,
-        kind === "following" ? "$.following" : "$.followers",
+        REMOTE_LIST_ADDRESS[kind] ?? "$.followers",
         actor,
       )
       .toArray();
@@ -6211,6 +6313,187 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         .getAll("actor")
         .map((actor) => this.#cachedActorProfile(actor)),
     } as unknown as JsonValue);
+  }
+
+  /**
+   * `__client/collections` — the owner's collections, or with `id` one of them,
+   * with the profiles of its accounts. With `in=1`, those of others and of the
+   * owner that have the owner, and with `uri` one of these. `POST` is a
+   * {@link CollectionWrite}.
+   */
+  async #clientCollections(request: Request): Promise<Response> {
+    if (request.method === "POST") return this.#changeCollection(request);
+    const { searchParams } = new URL(request.url);
+    const id = searchParams.get("id");
+    if (id !== null) {
+      const collection = this.#collections.get(id);
+      return collection
+        ? json(200, this.#ownCollection(collection, true))
+        : text(404, "Record not found");
+    }
+    const uri = searchParams.get("uri");
+    const isIn = searchParams.get("in") === "1";
+    if (uri === null && !isIn) {
+      const all = this.#collections.all();
+      return json(200, { items: all.map((each) => this.#ownCollection(each)) });
+    }
+    const one = uri === null ? undefined : this.#collections.inCollection(uri);
+    const rows = isIn
+      ? this.#collections.accepted({
+          offset: Number(searchParams.get("offset")),
+          limit: Number(searchParams.get("limit")),
+        })
+      : one?.state === "accepted"
+        ? [one]
+        : [];
+    return json(200, {
+      items: rows.map(({ collection, curator, doc, createdAt }) => {
+        const isOwn = curator === this.#config!.iris.id;
+        return {
+          createdAt,
+          collection: doc,
+          curator: isOwn ? null : this.#actorProfile(curator),
+          own: isOwn
+            ? this.#ownCollection(
+                this.#collections.get(collection.split("/").at(-1)!)!,
+              )
+            : null,
+        };
+      }),
+    } as unknown as JsonValue);
+  }
+
+  /** One of the owner's collections, as `mastodon-collections.ts` reads it. */
+  #ownCollection(collection: OwnCollection, withProfiles = false): JsonValue {
+    const { iris } = this.#config!;
+    const items = this.#collections.items(collection.id);
+    return {
+      ...collection,
+      uri: collectionIri(iris, collection.id),
+      items: items.map(({ actor, state, createdAt }) => ({
+        actor,
+        state,
+        createdAt,
+        profile:
+          withProfiles && actor !== iris.id ? this.#actorProfile(actor) : null,
+      })),
+    } as unknown as JsonValue;
+  }
+
+  /** What the owner does with a collection, their own or another one. */
+  async #changeCollection(request: Request): Promise<Response> {
+    if (request.headers.get(INTERNAL_HEADERS.publish) !== "1") {
+      return text(403, "Publishing is not enabled");
+    }
+    const write = (await request.json()) as CollectionWrite;
+    const config = this.#config!;
+    // An alarm on a cold isolate sends the answer to a request.
+    this.#kvPut("iris", JSON.stringify(config.iris));
+    if (write.action === "leave") {
+      if (!this.#exchange.leave(write.collection)) {
+        return text(404, "Record not found");
+      }
+      await this.#armAlarm();
+      return json(200, {});
+    }
+    if (write.action === "create") {
+      const { settings, actors, report } = write;
+      const collection = this.#exchange.create(settings, actors);
+      if ("refused" in collection) return text(422, collection.message);
+      if (this.#kvGet("featuredCollectionsSent") === null) {
+        // As for the first pin: a server that read the profile from an older
+        // version does not know the list, and ignores the `Add`.
+        const sent = await this.#onProfileReport(
+          { action: "send", ...report },
+          config,
+        );
+        if (sent.ok) this.#kvPut("featuredCollectionsSent", "1");
+      }
+      await this.#armAlarm();
+      return json(200, this.#ownCollection(collection, true));
+    }
+    const collection = this.#collections.get(write.id);
+    if (!collection) return text(404, "Record not found");
+    let answer: JsonValue = {};
+    if (write.action === "update") {
+      const changed = this.#exchange.update(collection, write.change);
+      answer = this.#ownCollection(changed, true);
+    } else if (write.action === "delete") {
+      this.#exchange.delete(collection);
+    } else if (write.action === "remove") {
+      if (!this.#exchange.remove(collection.id, write.actor)) {
+        return text(404, "Record not found");
+      }
+    } else {
+      const item = this.#exchange.add(collection, write.actor);
+      if ("refused" in item) return text(422, item.message);
+      answer = { state: item.state, createdAt: item.createdAt };
+    }
+    await this.#armAlarm();
+    return json(200, answer);
+  }
+
+  /** Whether the policy that the actor document has permits this curator. */
+  async #onFeatureRequest(
+    activity: ActivityObject,
+    curator: string,
+    config: ForwardedConfig,
+  ): Promise<void> {
+    this.#kvPut("iris", JSON.stringify(config.iris));
+    const isWelcome =
+      !config.undiscoverable &&
+      (!config.manuallyApprovesFollowers ||
+        this.#relationship(curator).followedBy);
+    this.#exchange.onRequest(activity, curator, isWelcome);
+    await this.#armAlarm();
+  }
+
+  /** `false` when the activity is not about a collection of accounts. */
+  async #onCollectionChange(activity: ActivityObject): Promise<boolean> {
+    if (!this.#exchange.onChange(activity)) return false;
+    await this.#armAlarm();
+    return true;
+  }
+
+  /** Read the collections that have the owner, or ask for them. */
+  async #processCollections(): Promise<number> {
+    const read = await this.#exchange.process();
+    if (read > 0) await this.#armAlarm();
+    return read;
+  }
+
+  /** The document of a collection, for {@link CollectionExchange}. */
+  async #readCollectionDocument(
+    address: string,
+  ): Promise<Record<string, JsonValue> | null | undefined> {
+    if (!isSafeTarget(address)) return null;
+    try {
+      const { response, url } = await safeFetch(
+        fetch,
+        address,
+        { headers: await this.#signedGetHeaders(address) },
+        { allowedSchemes: ["https:"], timeoutMs: OUTBOUND_TIMEOUT_MS },
+      );
+      if (!response.ok) {
+        await response.body?.cancel();
+        return response.status === 404 || response.status === 410
+          ? null
+          : undefined;
+      }
+      const type = response.headers.get("content-type") ?? "";
+      // Not from another server, and not a file that someone uploaded.
+      if (!sameOrigin(url, address) || !ACTIVITY_TYPE.test(type)) {
+        await response.body?.cancel();
+        return null;
+      }
+      const body = await readBodyCapped(response, COLLECTION_MAX_BODY_BYTES);
+      const document: unknown = body === null ? null : JSON.parse(body);
+      return document && typeof document === "object"
+        ? (document as Record<string, JsonValue>)
+        : null;
+    } catch (error) {
+      return error instanceof SyntaxError ? null : undefined;
+    }
   }
 
   /**
@@ -9016,6 +9299,14 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       bot: raw.type === "Service" || raw.type === "Application",
       group: raw.type === "Group",
       fields: profileFields(raw.attachment),
+      featureApproval: readFeatureApproval(raw, () => {
+        const { following, followedBy } = this.#relationship(actor);
+        return {
+          followsActor: following,
+          followedByActor: followedBy,
+          isBlocked: this.#isBlocked(actor),
+        };
+      }),
       counts: {
         followers: row.followers_total ?? undefined,
         following: row.following_total ?? undefined,
@@ -11037,6 +11328,8 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     await this.#publishScheduled();
     // Before the deliveries too, because the inbox of a voter can be unknown.
     this.#processPollResults();
+    // Also before them, so that the answer to a curator goes out in this pass.
+    await this.#processCollections();
     // Resolve any due auto-Accepts first so a newly-resolved inbox is attempted
     // in this same pass, not deferred to the next wake.
     await this.#processPendingAccepts();
@@ -11649,6 +11942,7 @@ interface ClientActorProfile {
   readonly bot: boolean;
   readonly group: boolean;
   readonly fields: readonly { readonly name: string; readonly value: string }[];
+  readonly featureApproval?: BackendFeatureApproval;
   readonly counts: {
     readonly followers?: number;
     readonly following?: number;

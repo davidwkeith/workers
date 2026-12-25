@@ -81,6 +81,7 @@ import {
 } from "./config.js";
 import { lookupHandle } from "./discovery.js";
 import { currentProfile, forwardedConfig, readProfileEdit } from "./handler.js";
+import { createCollections } from "./mastodon-collections.js";
 import { createConversations } from "./mastodon-conversations.js";
 import { createFeatured } from "./mastodon-featured.js";
 import { createLists } from "./mastodon-lists.js";
@@ -1034,6 +1035,39 @@ export function buildMastodonBackend(options: {
     };
   };
 
+  const collections = createCollections({
+    config,
+    call,
+    async kept(account, kind) {
+      const response = await call("remote_list", { actor: account, kind });
+      if (!response.ok) {
+        throw new Error(`__client/remote_list failed (${response.status})`);
+      }
+      return response.json();
+    },
+    async keep(account, kind, value) {
+      const url = new URL(`${config.iris.id}/__client/remote_list`);
+      url.searchParams.set("actor", account);
+      url.searchParams.set("kind", kind);
+      url.searchParams.set("restarted", "1");
+      const response = await stub().fetch(
+        new Request(url.toString(), {
+          method: "POST",
+          headers: internalHeaders(),
+          body: JSON.stringify(value),
+        }),
+      );
+      await response.body?.cancel();
+    },
+    keepActor,
+    profiles: cachedProfiles,
+    relationships,
+    report: () => currentProfile(config, actor),
+    ownerAgrees:
+      accountSettings(config.actor).featureApproval?.currentUser ===
+      "automatic",
+  });
+
   /** What the owner typed, as the body of `__client/publish` or `/edit`. */
   const postBody = (
     input: BackendEditInput,
@@ -1314,6 +1348,7 @@ export function buildMastodonBackend(options: {
     followedHashtags: (query) =>
       cursorPage("followed_tags", "", query, (item: BackendHashtag) => item),
     lists,
+    collections,
     featured,
     conversations,
     serverBlocks: createServerBlocks({

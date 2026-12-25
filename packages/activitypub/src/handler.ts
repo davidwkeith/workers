@@ -19,11 +19,13 @@ import {
   actorIri,
   as2ContentType,
   buildActorDocument,
+  featuredCollectionsIri,
   featuredIri,
   quoteAuthorizationsIri,
   objectId,
   type JsonValue,
 } from "./as2.js";
+import { authorizationsIri } from "./featured-collections.js";
 import { readRequestBodyCapped } from "./body.js";
 import { buildAssertionMethod } from "./integrity.js";
 import {
@@ -117,6 +119,7 @@ export function forwardedConfig(config: ResolvedConfig): ForwardedConfig {
     actorName: config.actor.name ?? config.actor.username,
     actorType: config.actor.type ?? "Person",
     manuallyApprovesFollowers: config.actor.manuallyApprovesFollowers ?? false,
+    ...(config.actor.discoverable === false ? { undiscoverable: true } : {}),
     manuallyApprovesJoins: config.manuallyApprovesJoins,
     verifyRelayedObjects: config.verifyRelayedObjects,
     moderators: config.moderators,
@@ -446,6 +449,8 @@ export function createActivityPub(
   const followingPath = pathOf(iris.following);
   const featuredPath = pathOf(featuredIri(iris));
   const quoteAuthorizationsPath = pathOf(quoteAuthorizationsIri(iris));
+  const collectionsPath = pathOf(featuredCollectionsIri(iris));
+  const authorizationsPath = pathOf(authorizationsIri(iris));
   const pendingFollowingPath = `${followingPath}/pending`;
   const sharedInboxPath = resolved.sharedInbox
     ? pathOf(resolved.sharedInbox)
@@ -819,7 +824,10 @@ export function createActivityPub(
         path === followersPath ||
         path === followingPath ||
         path === featuredPath ||
-        path.startsWith(`${quoteAuthorizationsPath}/`))
+        path.startsWith(`${quoteAuthorizationsPath}/`) ||
+        path === collectionsPath ||
+        path.startsWith(`${collectionsPath}/`) ||
+        path.startsWith(`${authorizationsPath}/`))
     ) {
       return forwardToDo(resolved, env, request.url, { method });
     }

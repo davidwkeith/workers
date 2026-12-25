@@ -12,6 +12,8 @@
  * so the vocabulary is unit-testable without a Workers runtime or any binding.
  */
 
+import type { BackendFeatureGroup } from "@dwk/mastodon-api";
+
 /** The ActivityStreams 2.0 namespace IRI. */
 export const AS2_NS = "https://www.w3.org/ns/activitystreams";
 /** JSON-LD context defining `proof` / `DataIntegrityProof` terms (FEP-8b32). */
@@ -54,6 +56,18 @@ export const ACTOR_CONTEXT: readonly unknown[] = [
     alsoKnownAs: { "@id": "as:alsoKnownAs", "@type": "@id" },
     // The collection of the posts that the owner pinned to the profile.
     featured: { "@id": "toot:featured", "@type": "@id" },
+    // The owner's collections of accounts, and who can put the owner in one.
+    featuredCollections: {
+      "@id": "https://w3id.org/fep/7aa9#featuredCollections",
+      "@type": "@id",
+    },
+    canFeature: {
+      "@id": "https://w3id.org/fep/7aa9#canFeature",
+      "@type": "@id",
+    },
+    gts: "https://gotosocial.org/ns#",
+    interactionPolicy: { "@id": "gts:interactionPolicy", "@type": "@id" },
+    automaticApproval: { "@id": "gts:automaticApproval", "@type": "@id" },
     // Profile metadata (Mastodon's "fields"): `attachment` entries typed
     // `schema:PropertyValue`, each a label and an HTML value.
     // `http:` and the trailing `#` are deliberate: the IRI Mastodon uses.
@@ -155,6 +169,11 @@ export function quoteAuthorizationsIri({ id }: Pick<ActorIris, "id">): string {
   return `${id}/quote_authorizations`;
 }
 
+/** The address of the list of the owner's collections of accounts. */
+export function featuredCollectionsIri({ id }: Pick<ActorIris, "id">): string {
+  return `${id}/featured_collections`;
+}
+
 /** The human-facing profile fields of an actor. */
 export interface ActorProfile {
   /**
@@ -191,7 +210,11 @@ export interface ActorProfile {
   readonly url?: string;
   /** Whether follows require manual approval. Defaults to `false` (auto-accept). */
   readonly manuallyApprovesFollowers?: boolean;
-  /** Whether the actor opts into discovery/search (Mastodon `toot:discoverable`). */
+  /**
+   * Whether the actor opts into discovery/search (Mastodon `toot:discoverable`).
+   * Defaults to `true`. With `false`, nobody can put the actor in a collection of
+   * accounts either.
+   */
   readonly discoverable?: boolean;
   /**
    * Whether the "featured" tab is shown on the profile (Mastodon 4.6
@@ -238,6 +261,42 @@ export interface ActorProfile {
 export interface ProfileField {
   readonly name: string;
   readonly value: string;
+}
+
+/**
+ * Who can put the owner in a collection. As in Mastodon, this follows the settings
+ * of the profile: everyone, only followers when the owner approves them, or nobody
+ * when the account does not want to be found.
+ */
+export function ownFeatureGroup({
+  discoverable,
+  manuallyApprovesFollowers,
+}: Pick<
+  ActorProfile,
+  "discoverable" | "manuallyApprovesFollowers"
+>): BackendFeatureGroup {
+  if (discoverable === false) return "disabled";
+  return manuallyApprovesFollowers ? "followers" : "public";
+}
+
+/** The same as an `interactionPolicy`. */
+export function ownInteractionPolicy(
+  iris: Pick<ActorIris, "id" | "followers">,
+  profile: Pick<ActorProfile, "discoverable" | "manuallyApprovesFollowers">,
+): JsonValue {
+  const group = ownFeatureGroup(profile);
+  return {
+    canFeature: {
+      // Only the account itself is how this says "nobody".
+      automaticApproval: [
+        group === "public"
+          ? PUBLIC_AUDIENCE
+          : group === "followers"
+            ? iris.followers
+            : iris.id,
+      ],
+    },
+  };
 }
 
 function escapeHtml(value: string): string {
@@ -330,6 +389,8 @@ export function buildActorDocument(
     followers: iris.followers,
     following: iris.following,
     featured: featuredIri(iris),
+    featuredCollections: featuredCollectionsIri(iris),
+    interactionPolicy: ownInteractionPolicy(iris, profile),
     manuallyApprovesFollowers: profile.manuallyApprovesFollowers ?? false,
     discoverable: profile.discoverable ?? true,
     publicKey: {

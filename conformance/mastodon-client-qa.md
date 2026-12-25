@@ -525,6 +525,24 @@ the owner.
 - [ ] Try to edit and to delete a post that came from the site. The app shows an
       error, and the post stays on the other server.
 
+## Collections (not run yet)
+
+Apps show collections only when `api_versions.mastodon` is 10 or higher, which the
+package does not report yet. Until then, send the requests with `curl`. Use an account
+on a Mastodon 4.6 server.
+
+- [ ] Make a collection with that account. It is `pending`, and then `accepted`.
+- [ ] Open your profile on the Mastodon server: it shows the collection with the
+      account.
+- [ ] Change the name, and take the account out: the Mastodon server shows it.
+- [ ] Put the owner in a collection on the Mastodon server: it is accepted there, and
+      `accounts/1/in_collections` has it.
+- [ ] Leave that collection: the Mastodon server takes the owner out, and cannot add
+      the owner again.
+- [ ] Delete the collection: it is gone on the Mastodon server.
+- [ ] After the package reports the higher version, do the same in Phanpy, and open
+      the collections of an account in Ice Cubes.
+
 ## Quirks surfaced (2026-12-24 Ice Cubes on iPhone, dwk.io)
 
 Not a full run of this procedure: the owner used the app on a live site. Sign-in
