@@ -7062,7 +7062,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
 
   /**
    * `__client/unread?limit=…` — how many entries `__client/notifications` has
-   * after the `since_received_at`/`tie_seq` cursor, up to `limit`. `types` and
+   * after the `since_received_at`/`tie_seq`/`tie_source` cursor, up to `limit`. `types` and
    * `actor` leave the others out.
    */
   #clientUnread(request: Request): Response {
@@ -7084,7 +7084,10 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         : [
             Number(since),
             Number(since),
-            Number(searchParams.get("tie_seq") ?? 0),
+            // The id of an outbox row is after each inbox row of its millisecond.
+            searchParams.get("tie_source") === "1"
+              ? 32768
+              : Number(searchParams.get("tie_seq") ?? 0),
           ]),
       ...shown.params,
     );

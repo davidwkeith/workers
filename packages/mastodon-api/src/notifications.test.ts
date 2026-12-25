@@ -332,7 +332,11 @@ describe("GET /api/v1/notifications", () => {
 describe("a since_id that JavaScript rounded", () => {
   it("covers the id that it comes from, and no later millisecond", () => {
     const at = 1_790_000_000_123;
-    for (let seq = 0; seq < 200; seq += 1) {
+    // The last ones go past the numbers of an inbox row, to those of an outbox row.
+    const seqs = Array.from({ length: 200 }, (_, n) =>
+      n < 100 ? n : 32_568 + n,
+    );
+    for (const seq of seqs) {
       const id = encodeSnowflake(at, seq);
       const rounded = String(JSON.parse(id));
       const bound = BigInt(newerThan(rounded)!);
