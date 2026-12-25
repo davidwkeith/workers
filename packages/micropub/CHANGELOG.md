@@ -1,5 +1,11 @@
 # @dwk/micropub
 
+## 1.0.0-beta.11
+
+### Patch Changes
+
+- b5ce250: Name the fediverse copy of a deleted entry as a `Tombstone` object in its `Delete`, not as a plain address: Pixelfed takes a delete only in this form.
+
 ## 1.0.0-beta.10
 
 ### Patch Changes
