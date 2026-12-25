@@ -35,7 +35,14 @@ export interface GcEnv {
 }
 
 /**
- * Default clock-skew margin for the timestamp resurrection heuristic. R2's
+ * The R2 metadata with the time of the upload, in milliseconds by the clock of
+ * the Durable Object that wrote it.
+ */
+export const STORED_AT = "stored-at";
+
+/**
+ * Default clock-skew margin for the timestamp resurrection heuristic, for an
+ * object without {@link STORED_AT} (from an earlier version). R2's
  * `uploaded` is second-resolution and can skew against a DO's `enqueued_at`, so
  * an object must be uploaded more than this margin *after* it was orphaned to be
  * treated as a live resurrection on timestamp alone. Data-loss safety does not
@@ -67,7 +74,13 @@ export async function ensureGcSchema(db: D1Database): Promise<void> {
   await db.exec(GC_SCHEMA.replace(/\s+/g, " ").trim());
 }
 
-/** An {@link OrphanSink} backed by the shared D1 `orphan_blobs` table. */
+const isMissingTable = (error: unknown): boolean =>
+  /no such table/i.test(String(error));
+
+/**
+ * An {@link OrphanSink} backed by the shared D1 `orphan_blobs` table. It makes
+ * the table when it is missing.
+ */
 export function d1OrphanSink(db: D1Database): OrphanSink {
   return {
     async enqueue(keys) {
@@ -77,12 +90,27 @@ export function d1OrphanSink(db: D1Database): OrphanSink {
          ON CONFLICT(blob_key) DO UPDATE SET
            enqueued_at = MAX(orphan_blobs.enqueued_at, excluded.enqueued_at)`,
       );
-      await db.batch(keys.map((k) => insert.bind(k.blobKey, k.enqueuedAt)));
+      const send = () =>
+        db.batch(keys.map((k) => insert.bind(k.blobKey, k.enqueuedAt)));
+      try {
+        await send();
+      } catch (error) {
+        // On a new install, the first orphan can come before the first cron
+        // run, which is the usual place where the table is made.
+        if (!isMissingTable(error)) throw error;
+        await ensureGcSchema(db);
+        await send();
+      }
     },
     async cancel(blobKeys) {
       if (blobKeys.length === 0) return;
       const del = db.prepare("DELETE FROM orphan_blobs WHERE blob_key = ?");
-      await db.batch(blobKeys.map((k) => del.bind(k)));
+      try {
+        await db.batch(blobKeys.map((k) => del.bind(k)));
+      } catch (error) {
+        // With no table, there is no row to delete.
+        if (!isMissingTable(error)) throw error;
+      }
     },
   };
 }
@@ -132,6 +160,18 @@ export async function forwardOrphans(
   return pending.length;
 }
 
+/** Whether the object was uploaded after `orphanedAt`. */
+function isNewer(
+  object: R2Object,
+  orphanedAt: number,
+  clockSkewMs: number,
+): boolean {
+  const storedAt = Number(object.customMetadata?.[STORED_AT]);
+  return storedAt > 0
+    ? storedAt > orphanedAt
+    : object.uploaded.getTime() > orphanedAt + clockSkewMs;
+}
+
 /**
  * Reclaim orphaned R2 objects whose tracking rows are older than the safety
  * window. Deletes the object then its tracking row, one at a time, and returns
@@ -140,9 +180,10 @@ export async function forwardOrphans(
  * Resurrection guards (keys are content-addressed, so re-uploading identical
  * content writes the same R2 key a live resource now points at):
  *
- * 1. **Timestamp:** skip a key whose object was uploaded more than
- *    `clockSkewMs` after it was orphaned — it was resurrected. The margin
- *    absorbs R2's second-resolution `uploaded` and DO↔R2 clock skew.
+ * 1. **Timestamp:** skip a key whose object was uploaded after it was orphaned —
+ *    it was resurrected. {@link STORED_AT} and `enqueued_at` come from the clock
+ *    of one Durable Object, so they compare exactly. For an object without it,
+ *    `clockSkewMs` absorbs R2's second-resolution `uploaded` and DO↔R2 clock skew.
  * 2. **Version-conditional delete:** capture the object's `version` at `head`
  *    time and re-check it immediately before deleting; a resurrection landing in
  *    between gets a new version, so the delete is skipped rather than clobbering
@@ -177,7 +218,7 @@ export async function collectGarbage(
   for (const row of results) {
     const head = await env.BLOBS.head(row.blob_key);
     const resurrected =
-      head !== null && head.uploaded.getTime() > row.enqueued_at + clockSkewMs;
+      head !== null && isNewer(head, row.enqueued_at, clockSkewMs);
     if (head !== null && !resurrected) {
       // Version-conditional delete: re-`head` and bail if the version changed
       // (or the object vanished) since we inspected it — a resurrection in that

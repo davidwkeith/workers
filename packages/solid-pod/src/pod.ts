@@ -35,7 +35,7 @@ import { discoverInboxIris, inboxLinkHeader } from "@dwk/ldn/discovery";
 import type { AccessMode } from "@dwk/wac";
 
 import { INTERNAL_HEADERS, type SolidPodEnv } from "./config.js";
-import { PodOutcome } from "./log.js";
+import { PodOutcome, SolidPodLogEvent } from "./log.js";
 import {
   ancestorContainers,
   childKey,
@@ -152,6 +152,9 @@ function isContainsQuad(quad: StoredQuad, subject: string): boolean {
     quad.subject.value === subject && quad.predicate.value === `${LDP}contains`
   );
 }
+
+/** How long to wait before orphans that `GC_DB` did not take are sent again. */
+const ORPHAN_RETRY_MS = 5 * 60_000;
 
 export class SolidPodObject extends DurableObject<SolidPodEnv> {
   #store: Store | null = null;
@@ -413,7 +416,27 @@ export class SolidPodObject extends DurableObject<SolidPodEnv> {
    */
   async #drainOrphans(store: Store): Promise<void> {
     if (!this.env.GC_DB) return;
-    await forwardOrphans(store, d1OrphanSink(this.env.GC_DB));
+    try {
+      await forwardOrphans(store, d1OrphanSink(this.env.GC_DB));
+    } catch (error) {
+      // The write is committed, so the answer is still success. The outbox keeps
+      // what D1 did not take, and the alarm (or the next write) sends it again.
+      console.warn(
+        JSON.stringify({
+          level: "warn",
+          event: SolidPodLogEvent.OrphansNotForwarded,
+          time: new Date().toISOString(),
+          error: error instanceof Error ? error.name : "unknown",
+        }),
+      );
+      await this.ctx.storage.setAlarm(Date.now() + ORPHAN_RETRY_MS);
+    }
+  }
+
+  /** Set only when {@link forwardOrphans} failed. */
+  override async alarm(): Promise<void> {
+    // The offload threshold is for writes. Do not keep a store without it.
+    await this.#drainOrphans(this.#store ?? createStore(this.ctx, this.env));
   }
 
   // -- DPoP replay -----------------------------------------------------------

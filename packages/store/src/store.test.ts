@@ -575,7 +575,7 @@ describe("@dwk/store resurrection cancels a forwarded GC row", () => {
     expect(await harness.BLOBS.get(blobKey)).not.toBeNull();
   });
 
-  it("drops a not-yet-forwarded orphan locally without a tombstone", async () => {
+  it("cancels also an orphan that it did not see arrive", async () => {
     const content = new TextEncoder().encode("quick-resurrect");
 
     const { pendingOrphans, pendingCancels } = await withStore(
@@ -583,8 +583,8 @@ describe("@dwk/store resurrection cancels a forwarded GC row", () => {
         await store.putBlob("/a", content);
         store.delete("/a");
         expect(store.collectOrphans()).toHaveLength(1);
-        // Resurrect before forwarding: the local outbox row is simply dropped,
-        // so there is nothing to cancel downstream.
+        // Resurrect before forwarding. The answer of D1 to an earlier try can be
+        // lost, so the shared table can have the row already.
         await store.putBlob("/b", content);
         return {
           pendingOrphans: store.collectOrphans().length,
@@ -594,7 +594,107 @@ describe("@dwk/store resurrection cancels a forwarded GC row", () => {
     );
 
     expect(pendingOrphans).toBe(0);
-    expect(pendingCancels).toBe(0);
+    expect(pendingCancels).toBe(1);
+  });
+});
+
+describe("@dwk/store streamed bodies and an object that already exists", () => {
+  const stream = (text: string): ReadableStream =>
+    new Blob([text]).stream() as ReadableStream;
+
+  it("uploads again when no resource points at the object", async () => {
+    // The local record of a forwarded orphan goes after an hour. From then on,
+    // the garbage collector can only see from the upload date that the object
+    // is in use again.
+    await withStore(async ({ store, env }) => {
+      await store.putBlob("/a", stream("the same bytes"));
+      store.delete("/a");
+      const key = store.collectOrphans()[0]!.blobKey;
+      const before = await env.BLOBS.head(key);
+      await forwardOrphans(store, d1OrphanSink(env.GC_DB));
+      store.pruneForwardedOrphans(Date.now() + 1);
+
+      await store.putBlob("/a", stream("the same bytes"));
+
+      expect(store.collectCancels()).toHaveLength(0);
+      const after = await env.BLOBS.head(key);
+      expect(after?.version).not.toBe(before?.version);
+    });
+  });
+
+  it("does not upload again while a resource points at the object", async () => {
+    await withStore(async ({ store, env }) => {
+      await store.putBlob("/a", stream("the same bytes"));
+      await store.putBlob("/b", stream("the same bytes"));
+      store.delete("/b");
+      expect(store.collectOrphans()).toHaveLength(0);
+      store.delete("/a");
+      const key = store.collectOrphans()[0]!.blobKey;
+
+      await store.putBlob("/a", stream("the same bytes"));
+      const before = await env.BLOBS.head(key);
+      await store.putBlob("/b", stream("the same bytes"));
+      const after = await env.BLOBS.head(key);
+      expect(after?.version).toBe(before?.version);
+    });
+  });
+});
+
+describe("@dwk/store orphan sink on a new install", () => {
+  it("makes the table when the first orphan comes before the first cron", async () => {
+    await harness.GC_DB.prepare("DROP TABLE orphan_blobs").run();
+    await d1OrphanSink(harness.GC_DB).enqueue([
+      { blobKey: "pod/blobs/first", enqueuedAt: 1 },
+    ]);
+    const row = await harness.GC_DB.prepare(
+      "SELECT enqueued_at FROM orphan_blobs WHERE blob_key = ?",
+    )
+      .bind("pod/blobs/first")
+      .first<{ enqueued_at: number }>();
+    expect(row?.enqueued_at).toBe(1);
+  });
+});
+
+describe("@dwk/store when the answer of GC_DB is lost", () => {
+  it.each(["bytes", "stream"])(
+    "keeps an object that is in use again: %s",
+    async (kind) => {
+      const body = (): BodyInit =>
+        kind === "bytes"
+          ? new TextEncoder().encode("in use again")
+          : new Blob(["in use again"]).stream();
+      await withStore(async ({ store, env }) => {
+        const sink = d1OrphanSink(env.GC_DB);
+        await store.putBlob("/a", body() as Uint8Array);
+        store.delete("/a");
+        const key = store.collectOrphans()[0]!.blobKey;
+        const lost = {
+          ...sink,
+          enqueue: async (keys: Parameters<typeof sink.enqueue>[0]) => {
+            await sink.enqueue(keys);
+            throw new Error("connection lost");
+          },
+        };
+        await expect(forwardOrphans(store, lost)).rejects.toThrow("lost");
+        await store.putBlob("/a", body() as Uint8Array);
+
+        // The clean-up runs before the cancel arrives.
+        const later = { now: Date.now() + 120_000, safetyWindowMs: 60_000 };
+        expect(await collectGarbage(env, later)).not.toContain(key);
+        expect(await env.BLOBS.head(key)).not.toBeNull();
+        expect(await store.readBlob("/a")).not.toBeNull();
+
+        // An orphan that is really one goes.
+        store.delete("/a");
+        await forwardOrphans(store, sink);
+        expect(await collectGarbage(env, later)).toContain(key);
+      });
+    },
+  );
+
+  it("does not need the table for a cancel", async () => {
+    await harness.GC_DB.prepare("DROP TABLE orphan_blobs").run();
+    await d1OrphanSink(harness.GC_DB).cancel(["pod/blobs/none"]);
   });
 });
 

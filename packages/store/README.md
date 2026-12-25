@@ -35,8 +35,9 @@ unit-testable. Authoritative state lives only in DO SQLite and R2 — never KV.
 - **Resurrection-safe reclaim.** Because keys are content-addressed, a deleted
   key can be revived by a later `putBlob` of identical content. `collectGarbage`
   deletes version-conditionally (re-checking the R2 `version` between `head` and
-  `delete`) and `putBlob` cancels an already-forwarded GC row, so GC never
-  reclaims an object a live resource points at.
+  `delete`) and by the time of the upload (`stored-at` in the R2 metadata), and
+  `putBlob` cancels the GC row, so GC never reclaims an object a live resource
+  points at.
 
 ```ts
 import { createStore } from "@dwk/store";

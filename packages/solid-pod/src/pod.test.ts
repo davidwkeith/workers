@@ -1,10 +1,15 @@
-import { env, runInDurableObject } from "cloudflare:test";
-import { beforeEach, describe, expect, it } from "vitest";
+import {
+  env,
+  runDurableObjectAlarm,
+  runInDurableObject,
+} from "cloudflare:test";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ensureGcSchema } from "@dwk/store";
 import { PropertyStore } from "@dwk/webdav";
 
 import { INTERNAL_HEADERS, type SolidPodEnv } from "./config.js";
+import { SolidPodLogEvent } from "./log.js";
 import type { SolidPodObject } from "./pod.js";
 
 /**
@@ -145,6 +150,67 @@ describe("@dwk/solid-pod DO orphan outbox → GC drain", () => {
     });
     expect(del.status).toBe(204);
     expect(await orphanCount()).toBeGreaterThan(before);
+  });
+});
+
+describe("@dwk/solid-pod DO orphans that GC_DB does not take", () => {
+  /** Make each write to the tracking table fail: a view takes none. */
+  async function breakGcTable(): Promise<void> {
+    const db = harness.GC_DB!;
+    await db.prepare("DROP TABLE orphan_blobs").run();
+    await db.prepare("CREATE VIEW orphan_blobs AS SELECT 1 AS blob_key").run();
+  }
+
+  async function repairGcTable(): Promise<void> {
+    await harness.GC_DB!.prepare("DROP VIEW orphan_blobs").run();
+    await ensureGcSchema(harness.GC_DB!);
+  }
+
+  it("answers success for committed writes, and an alarm forwards them", async () => {
+    const stub = freshStub();
+    const alarm = () =>
+      runInDurableObject(stub, (_pod, state) => state.storage.getAlarm());
+    await putBlob(stub, "/a.bin", "one");
+    await putBlob(stub, "/b.bin", "other");
+    const before = await orphanCount();
+    await putBlob(stub, "/a.bin", "two");
+    expect(await orphanCount()).toBe(before + 1);
+    expect(await alarm()).toBeNull();
+
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    await breakGcTable();
+    try {
+      // "one" is in use again, so the tracking table must hear that. A client
+      // does not repeat these requests, because it got an answer.
+      const again = await run(stub, "PUT", "/c.bin", {
+        webid: OWNER,
+        jti: crypto.randomUUID(),
+        body: "one",
+        headers: { "content-type": OCTET, "if-none-match": "*" },
+      });
+      expect(again.status).toBe(201);
+      const gone = await run(stub, "DELETE", "/b.bin", {
+        webid: OWNER,
+        jti: crypto.randomUUID(),
+      });
+      expect(gone.status).toBe(204);
+      expect(JSON.parse(String(warn.mock.calls[0]?.[0]))).toMatchObject({
+        level: "warn",
+        event: SolidPodLogEvent.OrphansNotForwarded,
+      });
+      expect(await alarm()).not.toBeNull();
+      // Still broken: the alarm is set again.
+      expect(await runDurableObjectAlarm(stub)).toBe(true);
+      expect(await alarm()).not.toBeNull();
+    } finally {
+      warn.mockRestore();
+      await repairGcTable();
+    }
+
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    // The orphan of "/b.bin", and not the one of "one".
+    expect(await orphanCount()).toBe(1);
+    expect(await alarm()).toBeNull();
   });
 });
 
