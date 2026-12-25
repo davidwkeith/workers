@@ -354,6 +354,7 @@ the binding acceptance test is real clients (see Conformance).
 | `/api/v1/domain_blocks` | `__client/server_blocks` |
 | `GET /api/v1/tags/:name` (also `/follow`, `/unfollow`), `GET /api/v1/followed_tags` | `__client/hashtag`, `__client/followed_tags` |
 | `GET /api/v1/polls/:id`, `POST /api/v1/polls/:id/votes` | `entry(id)`, and `__client/vote` |
+| `GET /api/v1/statuses/:id/quotes`, `POST /api/v1/statuses/:id/quotes/:id/revoke`, `PUT /api/v1/statuses/:id/interaction_policy` | `__client/quotes`, `__client/quote_revoke`, `__client/quote_policy` |
 | `POST /api/v1/reports` | `__client/report` |
 | `/api/v1/profile`, `DELETE /api/v1/profile/avatar`, `DELETE /api/v1/profile/header` | `__stats` and `__client/profile`, as for `verify_credentials` and `update_credentials` |
 | `GET`/`POST /api/v1/markers` | D1 `mastodon_markers` (two rows: `home` + `notifications` read positions) |

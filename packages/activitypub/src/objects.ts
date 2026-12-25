@@ -15,6 +15,8 @@
  * @see spec/fediverse-interop.md
  */
 
+import type { QuotePolicy } from "@dwk/mastodon-api";
+
 import {
   AS2_NS,
   PUBLIC_AUDIENCE,
@@ -24,6 +26,11 @@ import {
   type JsonValue,
 } from "./as2.js";
 import { pollFields } from "./client-polls.js";
+import {
+  interactionPolicy,
+  QUOTE_TERMS,
+  quoteFields,
+} from "./client-quotes.js";
 
 /** Attachment media kinds a post may carry (AS2 `Document` subtypes). */
 export const ATTACHMENT_TYPES = [
@@ -77,6 +84,14 @@ export interface PostAttachment {
    * on each axis.
    */
   readonly focalPoint?: readonly [x: number, y: number];
+}
+
+/** The post that a post quotes. */
+export interface PostQuote {
+  /** The IRI of the AS2 object. */
+  readonly object: string;
+  /** The actor IRI of its author, whose permission the quote needs. */
+  readonly author: string;
 }
 
 /** The poll of a post. */
@@ -147,6 +162,10 @@ export interface PostInput {
    * {@link parseAppPost} reads it, and {@link parsePostInput} does not.
    */
   readonly poll?: PostPoll;
+  /** As {@link poll}, only from an app. {@link content} has the link to it. */
+  readonly quote?: PostQuote;
+  /** Who can quote the post. As {@link poll}, only from an app. */
+  readonly quotePolicy?: QuotePolicy;
   /**
    * ISO-8601 publish timestamp override. Defaults to `now`; used to backdate
    * backfilled historical content so it doesn't sort as newly posted (#451).
@@ -168,6 +187,7 @@ export const POST_CONTEXT: readonly JsonValue[] = [
     votersCount: "toot:votersCount",
     focalPoint: { "@container": "@list", "@id": "toot:focalPoint" },
   },
+  QUOTE_TERMS,
 ];
 
 /** Result of {@link parsePostInput}: a validated input or a client-facing error. */
@@ -281,14 +301,22 @@ function parseAttachment(
 }
 
 /**
- * The same for a post from a Mastodon app, which can have a poll. The adapter made
- * this body, so the poll is good.
+ * The same for a post from a Mastodon app, which can have a poll, a quote and a
+ * policy. The adapter made this body, so these are good.
  */
 export function parseAppPost(value: unknown): ParsedPostInput {
   const parsed = parsePostInput(value);
   if (!parsed.ok) return parsed;
-  const { poll } = value as { poll?: PostPoll };
-  return poll ? { ok: true, input: { ...parsed.input, poll } } : parsed;
+  const { poll, quote, quotePolicy } = value as Partial<PostInput>;
+  return {
+    ok: true,
+    input: {
+      ...parsed.input,
+      ...(poll ? { poll } : {}),
+      ...(quote ? { quote } : {}),
+      ...(quotePolicy ? { quotePolicy } : {}),
+    },
+  };
 }
 
 /**
@@ -602,6 +630,10 @@ export function buildPostObject(
       }
       return entry;
     });
+  }
+  if (input.quote) Object.assign(object, quoteFields(input.quote.object));
+  if (input.quotePolicy) {
+    object.interactionPolicy = interactionPolicy(input.quotePolicy, iris);
   }
   if (input.poll !== undefined) {
     const { poll } = input;

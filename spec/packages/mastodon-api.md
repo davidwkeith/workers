@@ -111,7 +111,7 @@ routes are in the next section.
 | --- | --- |
 | `accounts/verify_credentials`, `profile` | `read:accounts` or `profile` |
 | `accounts/:id`, `accounts/:id/followers`, `accounts/:id/following`, `accounts/search`, `accounts/lookup`, `preferences`, `suggestions` (v1 and v2) | `read:accounts` |
-| `timelines/home`, `timelines/public`, `timelines/tag/:hashtag`, `timelines/direct`, `timelines/link`, `statuses` (several by id), `statuses/:id`, `statuses/:id/context`, `statuses/:id/source`, `statuses/:id/history`, `statuses/:id/favourited_by`, `statuses/:id/reblogged_by`, `polls/:id`, `accounts/:id/statuses`, `scheduled_statuses`, `scheduled_statuses/:id`, `conversations`, `markers` | `read:statuses` |
+| `timelines/home`, `timelines/public`, `timelines/tag/:hashtag`, `timelines/direct`, `timelines/link`, `statuses` (several by id), `statuses/:id`, `statuses/:id/context`, `statuses/:id/source`, `statuses/:id/history`, `statuses/:id/favourited_by`, `statuses/:id/reblogged_by`, `statuses/:id/quotes`, `polls/:id`, `accounts/:id/statuses`, `scheduled_statuses`, `scheduled_statuses/:id`, `conversations`, `markers` | `read:statuses` |
 | `POST markers` | `write:statuses` |
 | `notifications` (v1 and v2), `notifications/:id`, `notifications/:group_key` (v2), `notifications/unread_count` (v1 and v2) | `read:notifications` |
 | `notifications/:group_key/accounts` (v2) | `read:notifications` or `write:notifications`: [Mastodon's documentation](https://docs.joinmastodon.org/methods/grouped_notifications/#get-group-accounts) has the second one, and [its code](https://github.com/mastodon/mastodon/blob/v4.3.0/app/controllers/api/v2/notifications/accounts_controller.rb) the first |
@@ -180,9 +180,9 @@ That extension is therefore **opt-in and owner-scoped**, not on by default:
     that order.
   - `poll` adds a [poll](#polls).
   - `scheduled_at` keeps the post for later: see [Scheduled posts](#scheduled-posts).
-  - What the package cannot do yet is `422`, never a post without it:
-    `quoted_status_id`. `language` is ignored.
-  - A blank text without a picture is `422`, and so is one over 500 characters, counted [as
+  - `quoted_status_id` makes a [quote](#quotes), and `quote_approval_policy` says who
+    can quote the new post. `language` is ignored.
+  - A blank text without a picture or a quote is `422`, and so is one over 500 characters, counted [as
     Mastodon does](https://docs.joinmastodon.org/user/posting/#text): 23 for a
     web address, and a mention without its server.
   - **Two presses make one post.** The same `Idempotency-Key` within one hour,
@@ -557,8 +557,8 @@ has a VAPID key.
 
 ### Messages
 
-- The types that are sent are `mention`, `favourite`, `reblog` and `follow`: what
-  the notification routes have. An account that waits for the owner's approval is
+- The types that are sent are `mention`, `quote`, `favourite`, `reblog` and `follow`:
+  what the notification routes have. An account that waits for the owner's approval is
   sent as `follow_request` and not as `follow`; the list still has it as `follow`.
   The other alerts are stored, and nothing is sent for them.
 - The whole message MUST be encrypted for the app, because the push service
@@ -1088,6 +1088,47 @@ in `oneOf` or `anyOf`. Without options, it is a post and `poll` is `null`.
   again when a user opens a poll. This package does not.
 - There is no notification of the type `poll` when a poll ends.
 
+### Quotes
+
+A quote shows the post of someone else in a post, when its author permits that
+([how](activitypub.md#quotes);
+[Mastodon's documentation](https://docs.joinmastodon.org/entities/Quote/)).
+
+| Endpoint | Scope | Answer |
+| --- | --- | --- |
+| `GET /api/v1/statuses/:id/quotes` | `read:statuses` | the held posts that quote this one, with permission, the latest first, in pages (20, at most 40) with a `Link` |
+| `PUT /api/v1/statuses/:id/interaction_policy` | `write:statuses` | the owner's `Status` with the new `quote_approval_policy` |
+| `POST /api/v1/statuses/:id/quotes/:quoting_status_id/revoke` | `write:statuses` | the other `Status`. It does not show the owner's post any more |
+
+- **`quote_approval_policy`** is `public`, `followers` or `nobody`, in the last call but
+  one, in a new post and in an edit. Any other value is `422`. Without a value it is
+  `public`, as in Mastodon, and an edit keeps the policy. A `private` or `direct` post
+  is always `nobody`. The policy of a post that came from the site can change too. A
+  new policy does not end the quotes that are there.
+- **`quoted_status_id`** can come with a text, with pictures, with a poll, or alone. The
+  post keeps its visibility, with one exception from Mastodon: a quote of the owner's own
+  `private` post is `private` too. It is refused with Mastodon's words:
+  - `404` for a post that is not held, and for one that the owner cannot quote: its
+    author does not permit it, or it is `private` or `direct`.
+  - `422` for a `direct` post that does not mention the quoted author.
+- An edit cannot change what a post quotes: another `quoted_status_id` is `422`. Without
+  one, the quote stays.
+- **Take back a quote:** `404` when the post does not quote the owner's post now, and
+  `422` when the other server does not know permissions, or when the quote is the owner's
+  own. Nothing can bring the quote back.
+- **`Status.quote`** has a [`state`](https://docs.joinmastodon.org/entities/Quote/#state).
+  Only with `accepted` does `quoted_status` have the post; in Mastodon it is also there
+  for an account that the user blocked or muted. The states here are `accepted`,
+  `pending`, `rejected`, `revoked`, `deleted`, `blocked_account`, `blocked_domain` and
+  `muted_account`.
+- **`Status.quote_approval`** says who can quote the post, and in `current_user` whether
+  the owner can: `automatic`, `manual`, `denied`, or `unknown` when the author's server
+  names no policy. With `unknown` the author may never answer, and the quote stays
+  `pending`. **`quotes_count`** counts the held quotes.
+- A `ScheduledStatus` has both fields in `params`, the policy as Mastodon gives it.
+- A backend without `setQuotePolicy`, `quotes` or `revokeQuote` answers `404` for that
+  call.
+
 ### Reports
 
 `POST /api/v1/reports` [reports](https://docs.joinmastodon.org/methods/reports/) an
@@ -1205,16 +1246,12 @@ for the full cursor contract (`max_received_at`/`since_received_at`/
   `edited_at` (AS2 `updated`, when it is later than `published`),
   `filtered` (see [Filters](#filters)), and `quote` (Mastodon 4.5's `Quote`; see
   below).
-- **`quote`**: `null` unless the post quotes another post the backend holds
-  locally (`BackendEntry.quote`, hydrated like a bare-IRI boost). The quoted
-  post is recognized from FEP-044f `quote`, Pleroma/Akkoma `quoteUrl`,
-  Fedibird `quoteUri`, Misskey `_misskey_quote`, or a FEP-e232 object link
-  with the Misskey quote `rel`. A held quote renders as
-  `{ state: "accepted", quoted_status: <Status> }`, where the nested
-  `Status` carries `quote: null` (no nesting beyond one level). `state` is
-  always `"accepted"`: the quoted content is the backend's own stored copy,
-  but a FEP-044f `quoteAuthorization` is not verified, so it does not mean
-  the quoted author approved. An unheld quote stays `null`; the quoting
+- **`quote`**: `null` unless the post quotes another post (`BackendEntry.quote`,
+  hydrated like a bare-IRI boost). The quoted post is recognized from FEP-044f
+  `quote`, Pleroma/Akkoma `quoteUrl`, Fedibird `quoteUri`, Misskey
+  `_misskey_quote`, or a FEP-e232 object link with the Misskey quote `rel`. It renders as `{ state, quoted_status }` (see
+  [Quotes](#quotes)), where the nested `Status` carries `quote: null` (no nesting beyond
+  one level). A permitted quote of a post that is not held stays `null`; the quoting
   post's own fallback link (usually `RE: <url>` in `content`) still shows.
 - **`Notification`**: `Like` → `favourite` (as is a Pleroma/Akkoma
   `EmojiReact`: Mastodon has no reaction notification type, so the emoji is
@@ -1223,8 +1260,9 @@ for the full cursor contract (`max_received_at`/`since_received_at`/
   post as `status`, from the copy that the backend holds
   (`BackendEntry.boost`); it is `null` when that is gone. A
   `Create` whose `inReplyTo` targets this instance, or that has a `Mention` tag
-  for the owner → `mention` (with the full mapped `Status` attached). An edit
-  gives no notification. `@dwk/activitypub` also keeps a tagged post that is not
+  for the owner → `mention` (with the full mapped `Status` attached). Any other
+  `Create` with a permitted quote of the owner's post → `quote`, also with its `Status`.
+  An edit gives no notification. `@dwk/activitypub` also keeps a tagged post that is not
   a reply in the home timeline, when the owner follows its author; `Follow` (or its FEP-1b12 `Group`
   membership synonym `Join`) → `follow` — `@dwk/activitypub`'s `#onFollow`
   stores the activity in `inbox` for each *new* follower, so a re-Follow

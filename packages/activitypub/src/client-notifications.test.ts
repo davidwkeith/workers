@@ -81,6 +81,7 @@ describe("one notification", () => {
       replies: 0,
       favourites: 2,
       reblogs: 2,
+      quotes: 0,
     });
   });
 
@@ -191,6 +192,7 @@ describe("a dismissed notification", () => {
       replies: 1,
       favourites: 1,
       reblogs: 1,
+      quotes: 0,
     });
     const context = await owner.backend.context!(owner.postStatus);
     expect(context?.descendants).toHaveLength(1);

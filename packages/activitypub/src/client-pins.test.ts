@@ -323,6 +323,7 @@ describe("a muted thread", () => {
       replies: 2,
       favourites: 1,
       reblogs: 1,
+      quotes: 0,
     });
     // Another thread, and a new follower.
     const other = await owner.post("another");

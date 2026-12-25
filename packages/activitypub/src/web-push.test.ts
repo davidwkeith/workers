@@ -145,7 +145,13 @@ class Site {
   }
 
   async subscribe(
-    alerts: readonly string[] = ["mention", "favourite", "reblog", "follow"],
+    alerts: readonly string[] = [
+      "mention",
+      "quote",
+      "favourite",
+      "reblog",
+      "follow",
+    ],
     policy = "all",
     device = "device",
   ): Promise<void> {
@@ -281,6 +287,13 @@ describe("Web Push", () => {
         type: "Create",
         object: note({ tag: [{ type: "Mention", href: site.iri }] }),
       },
+      {
+        type: "Create",
+        object: note({
+          content: `<p class="quote-inline">RE: <a href="${post}">${post}</a></p><p>Look</p>`,
+          _misskey_quote: post,
+        }),
+      },
       { type: "Like", object: post },
       { type: "Announce", object: post },
       { type: "Follow", object: site.iri },
@@ -301,11 +314,12 @@ describe("Web Push", () => {
     expect(seen).toEqual([
       ["You were mentioned by Alice", "Hello"],
       ["You were mentioned by Alice", "Hello"],
+      ["Alice quoted your post", "Look"],
       ["Alice favorited your post", "My post"],
       ["Alice boosted your post", "My post"],
       ["Alice is now following you", "I am Alice"],
     ]);
-    expect(requests).toHaveLength(5);
+    expect(requests).toHaveLength(6);
     expect(await site.queue()).toEqual([]);
   });
 

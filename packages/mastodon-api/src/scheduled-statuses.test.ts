@@ -136,6 +136,8 @@ const later = {
     in_reply_to_id: null,
     language: null,
     poll: null,
+    quoted_status_id: null,
+    quote_approval_policy: "public",
     scheduled_at: null,
     idempotency: null,
     application_id: 0,

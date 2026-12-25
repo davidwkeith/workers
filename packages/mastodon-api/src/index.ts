@@ -69,8 +69,11 @@ export type {
   BackendViewer,
   BackendPicture,
   BackendPublishInput,
+  BackendQuoteApproval,
   BackendRefusal,
   BackendReportInput,
+  QuotePolicy,
+  QuoteState,
   Visibility,
 } from "./backend.js";
 export { MAX_PINNED_STATUSES, repeatSeconds } from "./backend.js";
@@ -128,4 +131,5 @@ export {
   remoteAccountEntity,
   statusEntity,
   notificationEntity,
+  visibility,
 } from "./entities.js";

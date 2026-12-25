@@ -350,9 +350,8 @@ calls under `/api/v1/profile`, `spec/packages/mastodon-api.md`).
   `Create`/`Update` whose `actor` has the same origin as the object IRI,
   newest row first. A `Like`/`Announce` embedding someone else's object, or a
   `Create` from another origin claiming its id, is never rendered as that
-  post. Its inbox lookup is served by `idx_inbox_object_id`. There is no network fetch and no
-  `QuoteRequest`/`quoteAuthorization` handling (FEP-044f consent) yet, and
-  this actor does not publish quotes.
+  post. Its inbox lookup is served by `idx_inbox_object_id`. There is no network
+  fetch. [Quotes](#quotes) has the permission to quote.
 - Inbound **reactions**. A Pleroma/Akkoma `EmojiReact` is stored and
   forwarded exactly like a `Like`, and counts toward `favourites_count` and
   the `favourite` notification (Misskey already sends its reactions as
@@ -1106,6 +1105,78 @@ collection all have the same numbers.
 - An edit or a delete of the post also goes to the voters.
 - `POST <actor>/publish` has no polls. A `Question` that the owner publishes with
   `POST <actor>/outbox` counts votes in the same way.
+
+## Quotes
+
+A quote needs the permission of the author of the quoted post. The rules are those of
+[FEP-044f](https://codeberg.org/fediverse/fep/src/branch/main/fep/044f/fep-044f.md), as
+[Mastodon](https://docs.joinmastodon.org/spec/activitypub/#quote-posts) uses them.
+[`@dwk/mastodon-api`](mastodon-api.md#quotes) shows the result to apps.
+
+The table `quote` (`client-quotes.ts`) has one row for each held post that quotes
+another one: the two posts, the author of each, the `state`, the `QuoteRequest`, the
+address of the permission, and the time of the next check. The states have Mastodon's
+names. Only this table decides whether a quote shows. The first start after the upgrade
+makes the rows of the posts that are stored already.
+
+**Someone quotes a post of the owner.**
+
+- Their server sends a `QuoteRequest`: `object` is the post of the owner, and
+  `instrument` is the post that quotes it. The ids of the request and of the
+  `instrument` MUST have the origin of the actor. A request for a post that is not
+  public or unlisted, or that is gone, is ignored.
+- The answer comes from the `interactionPolicy.canQuote.automaticApproval` of the
+  stored post: the public collection permits everyone, and the followers collection
+  permits the followers that the owner accepted. The answer is an `Accept` with the
+  address of the permission in `result`, or a `Reject`. Nothing waits for the owner.
+- A post without a policy permits nobody. That is each post from the site, until the
+  owner gives it a policy in an app. A new public or unlisted post from an app has a
+  policy for everyone, as in Mastodon, when the app names no other.
+- `GET <actor>/quote_authorizations/<id>` gives the `QuoteAuthorization` to anyone, as
+  long as the quote is permitted and the quoted post is public. Else it is `404`.
+- The same request again gets the same answer. A quote that the owner took back is
+  always refused.
+- When the owner takes the permission back (`__client/quote_revoke`), the address
+  above answers `404`, and a `Delete` of the `QuoteAuthorization` goes to the public, to
+  the followers and to the author of the quote. Mastodon then hides the quoted post.
+  The `Delete` is not in the outbox.
+- Servers without FEP-044f (Misskey, Pleroma) ask nobody. Their quotes have no `quote`
+  field, and count as permitted. The owner cannot take such a quote back, because these
+  servers do not know the permission: `422`.
+
+**The owner quotes a post** (`quote` in `__client/publish`).
+
+- The post has `quote`, and for other servers `quoteUri` and `_misskey_quote`. Its
+  `content` starts with a paragraph `RE: <address>` of the class `quote-inline`, for
+  readers that know no quotes; an edit keeps it.
+- A quote of the owner's own post needs no permission. For any other, the author gets a
+  `QuoteRequest` with the post in it, and the state is `pending`.
+- An `Accept` counts only from the author of the quoted post, for a request that was
+  sent, and with a `result` on the author's origin. That address then goes into the
+  stored post as `quoteAuthorization`, and everyone who has the post gets an `Update`.
+  This `Update` is not in the outbox and has no new `updated`: the text is the same.
+- A `Reject`, or a `Delete` of the permission from the author, ends the permission. The
+  `quoteAuthorization` goes away again, also with an `Update`.
+- An `Accept` or `Reject` of a `QuoteRequest` never changes a follow.
+
+**Someone quotes a post of someone else.** Anyone can write a `quoteAuthorization` into
+a post, so the state is `pending` until the alarm read that address. It MUST have the
+origin of the quoted post, and answer with a `QuoteAuthorization` for these two posts.
+`404` or `410` makes the quote `revoked`. After any other fault, the check comes again
+with the delay of a delivery. An author can always quote their own post.
+
+**An `Update` that changes only the permission or the policy** goes into the stored
+versions of the post, as [new results of a poll](#polls) do. Mastodon sends one after each
+`Accept`, and a row of its own would show as a new post.
+
+**A quote of the owner's post is a notification** (`quote`) when the quote is permitted.
+A reply or a mention stays a `mention`. In the home timeline, such a post shows only when
+the owner follows its author: a permission must not put strangers there.
+
+`__client/quote_policy` changes the policy in each stored version of a post, and sends an
+`Update` like the one above. It works for a post from the site too, because the content
+stays as it is. An `Update` that the site sends without a policy keeps the one that is
+there. `__client/quotes` lists the held posts whose quote is permitted, the latest first.
 
 ## Public and hashtag timelines
 

@@ -20,6 +20,7 @@ import {
   as2ContentType,
   buildActorDocument,
   featuredIri,
+  quoteAuthorizationsIri,
   objectId,
   type JsonValue,
 } from "./as2.js";
@@ -444,6 +445,7 @@ export function createActivityPub(
   const followersPath = pathOf(iris.followers);
   const followingPath = pathOf(iris.following);
   const featuredPath = pathOf(featuredIri(iris));
+  const quoteAuthorizationsPath = pathOf(quoteAuthorizationsIri(iris));
   const pendingFollowingPath = `${followingPath}/pending`;
   const sharedInboxPath = resolved.sharedInbox
     ? pathOf(resolved.sharedInbox)
@@ -816,7 +818,8 @@ export function createActivityPub(
       (path === outboxPath ||
         path === followersPath ||
         path === followingPath ||
-        path === featuredPath)
+        path === featuredPath ||
+        path.startsWith(`${quoteAuthorizationsPath}/`))
     ) {
       return forwardToDo(resolved, env, request.url, { method });
     }

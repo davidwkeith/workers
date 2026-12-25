@@ -83,8 +83,15 @@ it is a part.
 With `allowWrites: true` in the config, an app that the owner approved with the
 `write` scope can also:
 
-- post, and reply to a post: `POST /api/v1/statuses` (a request with a quote is
-  refused)
+- post, and reply to a post: `POST /api/v1/statuses`
+- quote a post (`quoted_status_id`). The quote shows when its author permits it, and an
+  app shows it as pending until then
+- say who can quote a post, now or in a new post: everyone, your followers or nobody
+  (`PUT /api/v1/statuses/:id/interaction_policy`). A new public post permits everyone,
+  as in Mastodon. A post from your site permits nobody until you change that
+- see who quoted your post (`GET /api/v1/statuses/:id/quotes`), and take a quote back:
+  `POST /api/v1/statuses/:id/quotes/:quoting_status_id/revoke`. Servers that know no
+  permission, such as Misskey, can still show such a quote, and you cannot take it back
 - post a poll, with 2 to 4 options and an end after 5 minutes to 1 month, and vote in
   the polls of others: `POST /api/v1/polls/:id/votes`. Only the author of a poll gets
   your vote. The results of your poll go to other servers 3 minutes after a vote, and
@@ -99,7 +106,7 @@ With `allowWrites: true` in the config, an app that the owner approved with the
   wait, `PUT /api/v1/scheduled_statuses/:id` changes the time and `DELETE` cancels
   the post. Nobody else can see the post before its time
 - edit a post that came from an app: `PUT /api/v1/statuses/:id`. It cannot change
-  who sees the post, or its poll
+  who sees the post, its poll, or what it quotes
 - delete a post that came from an app: `DELETE /api/v1/statuses/:id`. An app can
   neither edit nor delete a post that came from your site
 - like, boost and bookmark: `POST /api/v1/statuses/:id/favourite`, `/reblog` and

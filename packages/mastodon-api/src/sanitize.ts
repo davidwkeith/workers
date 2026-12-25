@@ -37,6 +37,8 @@ const ALLOWED_TAGS = new Set([
 const ALLOWED_ATTRS: Record<string, readonly string[]> = {
   a: ["href", "rel", "class", "target"],
   span: ["class"],
+  // `quote-inline` marks the link to a quoted post, for an app that shows the post.
+  p: ["class"],
 };
 
 // Finds every literal `<` in the input. This is the outer scan's anchor:

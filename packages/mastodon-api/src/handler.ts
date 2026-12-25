@@ -89,6 +89,11 @@ import {
   handleGetPush,
   handleUpdatePush,
 } from "./push.js";
+import {
+  handleQuotes,
+  handleRevokeQuote,
+  handleSetQuotePolicy,
+} from "./quotes.js";
 import { handleCreateReport } from "./reports.js";
 import {
   handleCancelScheduled,
@@ -224,9 +229,13 @@ const ROUTES: ReadonlyMap<string, RouteHandler> = new Map<string, RouteHandler>(
   ],
 );
 
-type DynamicRouteHandler = (ctx: RouteContext, id: string) => Promise<Response>;
+type DynamicRouteHandler = (
+  ctx: RouteContext,
+  id: string,
+  second: string,
+) => Promise<Response>;
 
-/** `METHOD` + a regex capturing the one path parameter these routes need. */
+/** `METHOD` + a regex capturing the path parameters, one or two. */
 const DYNAMIC_ROUTES: readonly [string, RegExp, DynamicRouteHandler][] = [
   [
     "GET",
@@ -277,6 +286,17 @@ const DYNAMIC_ROUTES: readonly [string, RegExp, DynamicRouteHandler][] = [
       (ctx, id) => handle(ctx, id, active),
     ]),
   ),
+  ["GET", /^\/api\/v1\/statuses\/([^/]+)\/quotes$/, handleQuotes],
+  [
+    "PUT",
+    /^\/api\/v1\/statuses\/([^/]+)\/interaction_policy$/,
+    handleSetQuotePolicy,
+  ],
+  [
+    "POST",
+    /^\/api\/v1\/statuses\/([^/]+)\/quotes\/([^/]+)\/revoke$/,
+    handleRevokeQuote,
+  ],
   ["GET", /^\/api\/v1\/polls\/([^/]+)$/, handleGetPoll],
   ["POST", /^\/api\/v1\/polls\/([^/]+)\/votes$/, handleVote],
   // Only digits, because `requests` and `policy` are other calls in Mastodon.
@@ -445,13 +465,15 @@ export function createMastodonApi(
         const match = pattern.exec(url.pathname);
         if (match?.[1]) {
           let id: string;
+          let second: string;
           try {
             id = decodeURIComponent(match[1]);
+            second = decodeURIComponent(match[2] ?? "");
           } catch {
             return withCors(recordNotFound());
           }
           return withCors(
-            await dynamicHandler({ config, env, request, url }, id),
+            await dynamicHandler({ config, env, request, url }, id, second),
           );
         }
       }

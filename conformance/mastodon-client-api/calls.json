@@ -82,9 +82,6 @@
       "GET /api/v1/preferences": "stub"
     },
     "statuses": {
-      "PUT /api/v1/statuses/{id}/interaction_policy": "planned (new in 4.5.0)",
-      "GET /api/v1/statuses/{id}/quotes": "planned (new in 4.5.0)",
-      "POST /api/v1/statuses/{id}/quotes/{quoting_status_id}/revoke": "planned (new in 4.5.0)",
       "POST /api/v1/statuses/{id}/translate": "left out: it needs an external service; it can come later as an option"
     },
     "streaming": {

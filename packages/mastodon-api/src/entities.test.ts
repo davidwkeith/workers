@@ -117,6 +117,7 @@ describe("credentialAccountEntity", () => {
         note: "hi",
         fields: [],
         follow_requests_count: 0,
+        quote_policy: "public",
       },
     });
   });

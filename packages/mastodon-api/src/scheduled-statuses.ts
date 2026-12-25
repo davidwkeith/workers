@@ -70,6 +70,8 @@ export function scheduledStatusEntity(
             hide_totals: poll.hideTotals,
           }
         : null,
+      quoted_status_id: input.quotedStatusId ?? null,
+      quote_approval_policy: input.quotePolicy ?? "public",
       scheduled_at: null,
       idempotency: null,
       // Both only have to be there, for old apps.

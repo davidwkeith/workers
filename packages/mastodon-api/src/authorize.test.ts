@@ -28,6 +28,7 @@ const SCOPED: readonly (readonly [string, string])[] = [
   ["/api/v1/statuses/1/context", "read:statuses"],
   ["/api/v1/statuses/1/source", "read:statuses"],
   ["/api/v1/statuses/1/history", "read:statuses"],
+  ["/api/v1/statuses/1/quotes", "read:statuses"],
   ["/api/v1/polls/1", "read:statuses"],
   ["/api/v1/scheduled_statuses", "read:statuses"],
   ["/api/v1/scheduled_statuses/1", "read:statuses"],

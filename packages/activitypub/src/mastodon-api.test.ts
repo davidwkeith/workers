@@ -1104,6 +1104,7 @@ describe("buildMastodonBackend", () => {
       replies: 1,
       favourites: 1,
       reblogs: 1,
+      quotes: 0,
     });
   });
 
@@ -1132,7 +1133,7 @@ describe("buildMastodonBackend", () => {
       };
     };
 
-    it.each(["quote", "quoteUrl", "_misskey_quote"])(
+    it.each(["quoteUri", "quoteUrl", "_misskey_quote"])(
       "hydrates a held post quoted via %s",
       async (field) => {
         const config = freshConfig();
