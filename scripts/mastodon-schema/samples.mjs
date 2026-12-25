@@ -319,6 +319,7 @@ const page = (entries) => async () => ({ entries });
 
 /** @type {import("../../packages/mastodon-api/src/backend.js").MastodonBackend} */
 const backend = {
+  weeklyPosts: async () => [2, 0, 1],
   account: async () => ({
     counts: { followers: 5, following: 4, statuses: 3 },
     profile: {
@@ -516,6 +517,15 @@ export const CONFIGS = {
       contactEmail: "owner@owner.example",
       languages: ["en"],
       thumbnail: `${ORIGIN}/thumbnail.png`,
+      rules: [{ text: "Be kind", hint: "To everyone." }, { text: "No spam" }],
+      privacyPolicy: {
+        content: "<p>Nothing is sold.</p>",
+        updatedAt: "2026-12-24",
+      },
+      extendedDescription: {
+        content: "<p>About this site</p>",
+        updatedAt: "2026-12-24T10:00:00Z",
+      },
     },
     account: {
       username: "owner",
@@ -562,7 +572,7 @@ export async function signIn(send) {
       json({
         client_name: "Schema check",
         redirect_uris: REDIRECT_URI,
-        scopes: "read write follow push",
+        scopes: "read write follow push profile",
         website: "https://app.example",
       }),
     )
@@ -571,7 +581,7 @@ export async function signIn(send) {
     client_id: app.client_id,
     redirect_uri: REDIRECT_URI,
     response_type: "code",
-    scope: "read write follow push",
+    scope: "read write follow push profile",
   });
   const redirect = await send(
     "GET /oauth/authorize",
@@ -626,6 +636,7 @@ const get = (call, path = call.slice("GET ".length)) => ({ call, path });
  *   and query to request. A function gets the answers so far, by their call.
  * @property {RequestInit} [init]
  * @property {boolean} [fixed] The answer is a constant, and so a stub.
+ * @property {boolean} [needsConfig] It is a 404 in the `minimal` configuration.
  */
 
 /** An upload of one transparent pixel, with all that an app can say about it. */
@@ -678,6 +689,16 @@ export const SAMPLES = [
   get("GET /api/v1/apps/verify_credentials"),
   get("GET /api/v1/instance"),
   get("GET /api/v2/instance"),
+  get("GET /api/v1/instance/activity"),
+  get("GET /api/v1/instance/extended_description"),
+  { ...get("GET /api/v1/instance/privacy_policy"), needsConfig: true },
+  get("GET /api/v1/instance/rules"),
+  // Always empty.
+  get("GET /api/v1/instance/peers"),
+  get("GET /api/v1/instance/domain_blocks"),
+  { ...get("GET /api/v1/instance/translation_languages"), fixed: true },
+  get("GET /api/v1/directory"),
+  get("GET /oauth/userinfo"),
   get("GET /api/v1/streaming/health"),
   get("GET /api/v1/accounts/verify_credentials"),
   {
@@ -1082,6 +1103,20 @@ export const ANSWER_SCHEMAS = {
   "GET /api/v1/preferences": ref("Preferences"),
   // The schema says one V1::Filter; the documentation says a list of them.
   "GET /api/v1/filters": { type: "array", items: ref("V1Filter") },
+  // The schema gives no shape; the documentation gives an example of each.
+  "GET /api/v1/instance/translation_languages": {
+    type: "object",
+    additionalProperties: { type: "array", items: { type: "string" } },
+  },
+  "GET /oauth/userinfo": {
+    type: "object",
+    required: ["iss", "sub", "name", "preferred_username", "profile"],
+    additionalProperties: { type: "string", format: "uri" },
+    properties: {
+      name: { type: "string" },
+      preferred_username: { type: "string" },
+    },
+  },
   // The schema gives no shape. Mastodon answers an empty object.
   "DELETE /api/v1/media/{id}": { type: "object" },
   "DELETE /api/v1/conversations/{id}": { type: "object", maxProperties: 0 },

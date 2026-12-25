@@ -21,8 +21,10 @@ import {
 } from "./accounts-update.js";
 import {
   handleAccounts,
+  handleDirectory,
   handleLookup,
   handleSetNote,
+  handleUserinfo,
 } from "./accounts-more.js";
 import { handleCreateApp, handleVerifyAppCredentials } from "./apps.js";
 import type { MastodonApiConfig, MastodonHandlerEnv } from "./config.js";
@@ -44,7 +46,15 @@ import {
   handleRemoveFollower,
 } from "./follows.js";
 import { handleHiddenAccounts, handleSetHidden } from "./hidden-accounts.js";
-import { handleInstanceV1, handleInstanceV2 } from "./instance.js";
+import {
+  assertInstanceMetadata,
+  handleActivity,
+  handleExtendedDescription,
+  handleInstanceV1,
+  handleInstanceV2,
+  handlePrivacyPolicy,
+  handleRules,
+} from "./instance.js";
 import { handleInteractedWith, handleSetInteraction } from "./interactions.js";
 import {
   handleAccountLists,
@@ -174,6 +184,11 @@ const ROUTES: ReadonlyMap<string, RouteHandler> = new Map<string, RouteHandler>(
     ["GET /api/v2/search", handleSearch],
     ["GET /api/v1/instance", handleInstanceV1],
     ["GET /api/v2/instance", handleInstanceV2],
+    ["GET /api/v1/instance/activity", handleActivity],
+    ["GET /api/v1/instance/extended_description", handleExtendedDescription],
+    ["GET /api/v1/instance/privacy_policy", handlePrivacyPolicy],
+    ["GET /api/v1/instance/rules", handleRules],
+    ["GET /api/v1/directory", handleDirectory],
     ["GET /api/v1/markers", handleGetMarkers],
     ["POST /api/v1/markers", handleSaveMarkers],
     ["GET /api/v1/timelines/home", handleHomeTimeline],
@@ -225,6 +240,9 @@ const ROUTES: ReadonlyMap<string, RouteHandler> = new Map<string, RouteHandler>(
     ["GET /oauth/authorize", handleAuthorize],
     ["POST /oauth/token", handleToken],
     ["POST /oauth/revoke", handleRevoke],
+    // OpenID Connect asks for both methods.
+    ["GET /oauth/userinfo", handleUserinfo],
+    ["POST /oauth/userinfo", handleUserinfo],
     ...stubRouteEntries(),
   ],
 );
@@ -442,6 +460,7 @@ export function createMastodonApi(
   env: MastodonHandlerEnv,
   ctx: ExecutionContext,
 ) => Promise<Response> {
+  assertInstanceMetadata(config);
   if (config.webPush) assertWebPushConfig(config.webPush);
   return async (request, env, _ctx) => {
     if (!env.AUTH_DB) {
