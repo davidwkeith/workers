@@ -5,7 +5,7 @@
 | **Type** | endpoint + Durable Object |
 | **Ships a DO?** | **yes** (challenge state) |
 | **Standard** | [WebAuthn Level 3](https://www.w3.org/TR/webauthn-3/) |
-| **Status** | implemented, unreleased — **exploratory, lowest priority** — tracked in [#64](https://github.com/davidwkeith/workers/issues/64) |
+| **Status** | implemented; no real passkey has tested it yet — tracked in [#64](https://github.com/davidwkeith/workers/issues/64) |
 
 A WebAuthn / passkeys relying party. Filed for completeness, **not** as a
 near-term recommendation: it is a technically clean Workers fit but a step *away*

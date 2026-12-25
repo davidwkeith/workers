@@ -8,13 +8,12 @@ Part of the [`@dwk` IndieWeb + Solid cohort](../../README.md). See the
 [package specification](../../spec/packages/webauthn.md) for the full
 requirements.
 
-> **Status: exploratory, lowest priority.** This package is filed for
-> completeness. A WebAuthn relying party is a clean technical fit for Workers —
-> ceremonies plus a credential store, with challenge state mapping neatly onto a
-> short-TTL Durable Object — but it is a step *away* from the "implement open
-> *web-presence* standards" thesis and *toward* generic authentication. Prefer
-> [`@dwk/indieauth`](../indieauth) as a site's primary identity mechanism; reach
-> for this only if you specifically need passkeys. Tracked in
+> **Tests:** the [W3C test vectors](https://www.w3.org/TR/webauthn-3/#sctn-test-vectors)
+> and the tests of this package check the ceremonies. No real passkey or browser
+> has tested this package yet, so test your own devices before you depend on it.
+>
+> Prefer [`@dwk/indieauth`](../indieauth) as the primary identity of a site, and
+> use this package only if you need passkeys. Background:
 > [#64](https://github.com/davidwkeith/workers/issues/64).
 
 ## What it provides
@@ -47,8 +46,9 @@ challenge or counter is a security bug (see
 Verification runs entirely on **Web Crypto**: a minimal CBOR decoder reads the
 attestation object and COSE public key, which is imported as a JWK and used to
 verify attestation/assertion signatures (ECDSA signatures are unwrapped from
-ASN.1 DER to the raw form Web Crypto expects). The only runtime dependency is
-[`@dwk/log`](../log).
+ASN.1 DER to the raw form Web Crypto expects). The runtime dependencies are
+[`@dwk/log`](../log) and [`@dwk/safe-fetch`](../safe-fetch), which limits the size
+of a request body.
 
 ### Attestation scope
 
