@@ -11,6 +11,7 @@
 
 import type { MastodonHandlerEnv } from "./config.js";
 import { IMAGE_TYPES, type CleanImage, type ImageType } from "./images.js";
+import { ensureTables } from "./schema.js";
 
 /** How long a picture that no post uses stays. Mastodon has the same time. */
 export const UNUSED_SECONDS = 24 * 60 * 60;
@@ -147,12 +148,11 @@ export function createMediaStore(env: MastodonHandlerEnv): MediaStore | null {
   const { AUTH_DB: db, MEDIA: bucket } = env;
   if (!bucket) return null;
 
-  let ready: Promise<unknown> | undefined;
   const run = async <T>(
     sql: string,
     ...values: (string | number | null)[]
   ): Promise<T[]> => {
-    await (ready ??= db.batch(SCHEMA.map((ddl) => db.prepare(ddl))));
+    await ensureTables(db, SCHEMA);
     const { results } = await db
       .prepare(sql)
       .bind(...values)

@@ -11,6 +11,7 @@ import {
 } from "cloudflare:test";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { emptyMastodonTables } from "../test/auth-db.js";
 import {
   INTERNAL_HEADERS,
   resolveConfig,
@@ -270,9 +271,7 @@ const HOME = "/api/v1/timelines/home";
 const NOTIFICATIONS = "/api/v1/notifications";
 
 beforeEach(async () => {
-  for (const table of ["apps", "codes", "tokens"]) {
-    await testEnv.AUTH_DB.exec(`DROP TABLE IF EXISTS mastodon_${table}`);
-  }
+  await emptyMastodonTables(testEnv.AUTH_DB);
 });
 
 describe("live updates", () => {

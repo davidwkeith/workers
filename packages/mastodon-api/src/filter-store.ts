@@ -6,6 +6,7 @@
  */
 
 import type { MastodonApiEnv } from "./config.js";
+import { hasTables, tablesMade } from "./schema.js";
 
 /** Where an app applies a filter. */
 export const FILTER_CONTEXTS = [
@@ -138,17 +139,19 @@ export function createFilterStore({
 }: MastodonApiEnv): FilterStore {
   /**
    * Run the statements as one transaction, and in one request to the database,
-   * together with those that make the tables. Each page of posts reads the
-   * filters, so a second request would slow all of them down.
+   * the first time together with those that make the tables. Each page of posts
+   * reads the filters, so a second request would slow all of them down.
    */
   const run = async (
     ...statements: readonly (readonly [sql: string, ...values: Value[]])[]
   ): Promise<unknown[][]> => {
+    const tables = hasTables(db, SCHEMA) ? [] : SCHEMA;
     const results = await db.batch([
-      ...SCHEMA.map((ddl) => db.prepare(ddl)),
+      ...tables.map((ddl) => db.prepare(ddl)),
       ...statements.map(([sql, ...values]) => db.prepare(sql).bind(...values)),
     ]);
-    return results.slice(SCHEMA.length).map(({ results: rows }) => rows);
+    tablesMade(db, SCHEMA);
+    return results.slice(tables.length).map(({ results: rows }) => rows);
   };
   const newId = (rows: unknown[] | undefined): number | null =>
     (rows?.[0] as { readonly id: number } | undefined)?.id ?? null;

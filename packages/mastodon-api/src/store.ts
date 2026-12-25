@@ -11,6 +11,7 @@
 import type { ClientRecord, ClientStore } from "@dwk/oauth";
 
 import type { MastodonApiEnv } from "./config.js";
+import { ensureTables } from "./schema.js";
 
 /** A stored authorization code awaiting redemption. */
 export interface MastodonCodeRecord {
@@ -280,20 +281,7 @@ export function createMastodonStore(env: MastodonApiEnv): MastodonStore {
   }
   const db = env.AUTH_DB;
 
-  // Lazy schema creation on first use, so composing against a fresh D1 needs
-  // no separate migration step (the indieauth/webmention store pattern). The
-  // cached promise is cleared on failure so a transient D1 error during the
-  // first call doesn't permanently wedge the store.
-  let ready: Promise<void> | null = null;
-  const ensureSchema = (): Promise<void> => {
-    ready ??= (async () => {
-      for (const ddl of SCHEMA) await db.prepare(ddl).run();
-    })().catch((err: unknown) => {
-      ready = null;
-      throw err;
-    });
-    return ready;
-  };
+  const ensureSchema = (): Promise<void> => ensureTables(db, SCHEMA);
 
   return {
     async init() {

@@ -25,8 +25,15 @@ export interface AuthorizationCodeRecord {
 
 /** Persistence surface for authorization codes. */
 export interface CodeStore {
-  /** Store a freshly-issued code (keyed by its hash). */
-  save(code: string, record: AuthorizationCodeRecord): Promise<void>;
+  /**
+   * Store a freshly-issued code (keyed by its hash). `now` is the time in
+   * seconds since the epoch, by default that of the clock.
+   */
+  save(
+    code: string,
+    record: AuthorizationCodeRecord,
+    now?: number,
+  ): Promise<void>;
   /**
    * Atomically redeem a code: returns its record and marks it used in one
    * step, or `null` when the code is unknown, already used, or expired.
@@ -67,7 +74,7 @@ export function createCodeStore(db: D1Database): CodeStore {
   };
 
   return {
-    async save(code, record) {
+    async save(code, record, now = Math.floor(Date.now() / 1000)) {
       await ensureSchema();
       await db
         .prepare(
@@ -87,10 +94,12 @@ export function createCodeStore(db: D1Database): CodeStore {
           record.expiresAt,
         )
         .run();
-      // Opportunistically drop expired rows so the table stays small.
+      // Opportunistically drop expired rows so the table stays small. Never
+      // compare with the new code: each older one ends before it, and other
+      // sign-ins still need theirs.
       await db
         .prepare(`DELETE FROM solid_oidc_codes WHERE expires_at < ?1`)
-        .bind(record.expiresAt - 1)
+        .bind(now)
         .run();
     },
 

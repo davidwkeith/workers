@@ -1,6 +1,13 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
-import { api, resetDb, obtainAccessToken } from "./test-harness.js";
+import {
+  api,
+  obtainAccessToken,
+  resetDb,
+  testConfig,
+  testEnv,
+} from "./test-harness.js";
+import { createMastodonStore } from "./store.js";
 import type { MastodonBackend } from "./backend.js";
 import { encodeSnowflake } from "./snowflake.js";
 
@@ -14,6 +21,59 @@ function fakeBackend(entries: unknown[]): MastodonBackend {
     entry: async () => null,
   };
 }
+
+describe("the tables of the database", () => {
+  it("are made one time, and not again for each request", async () => {
+    await resetDb();
+    const token = await obtainAccessToken();
+    const { AUTH_DB: db } = testEnv;
+    const sent: string[] = [];
+    let trips = 0;
+    // A database of its own, so that no other test made the tables in it.
+    const AUTH_DB = {
+      prepare: (sql: string) => {
+        sent.push(sql);
+        return db.prepare(sql);
+      },
+      batch: (statements: D1PreparedStatement[]) => {
+        trips += 1;
+        return db.batch(statements);
+      },
+    } as D1Database;
+    const read = async () => {
+      sent.length = trips = 0;
+      const response = await api(
+        { ...testConfig, backend: fakeBackend([]) },
+        { ...testEnv, AUTH_DB },
+      )(
+        new Request("https://owner.example/api/v1/timelines/home", {
+          headers: { authorization: `Bearer ${token}` },
+        }),
+      );
+      expect(response.status).toBe(200);
+      return sent.filter((sql) => sql.startsWith("CREATE")).length;
+    };
+    expect(await read()).toBeGreaterThan(0);
+    expect(trips).toBeLessThanOrEqual(2);
+    expect(await read()).toBe(0);
+    expect(sent.length).toBeGreaterThan(0);
+  });
+
+  it("are tried again after a failure", async () => {
+    await resetDb();
+    const { AUTH_DB: db } = testEnv;
+    const batch = vi
+      .fn<D1Database["batch"]>()
+      .mockRejectedValueOnce(new Error("D1 is busy"))
+      .mockImplementation((statements) => db.batch(statements));
+    const AUTH_DB = { prepare: db.prepare.bind(db), batch } as never;
+    const init = () => createMastodonStore({ ...testEnv, AUTH_DB }).init();
+    await expect(init()).rejects.toThrow("D1 is busy");
+    await init();
+    await init();
+    expect(batch).toHaveBeenCalledTimes(2);
+  });
+});
 
 describe("GET /api/v1/timelines/home", () => {
   it("401s without a bearer token", async () => {
