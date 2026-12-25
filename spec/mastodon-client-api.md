@@ -58,9 +58,8 @@ The owner decided these four points on 2026-12-24. Each later change to
 2. **Live updates and push are goals.** Web Push is there
    ([#685](https://github.com/davidwkeith/workers/issues/685)). Live updates come
    through the WebSocket address
-   ([#686](https://github.com/davidwkeith/workers/issues/686)). Until then the
-   instance documents MUST NOT give a streaming address, so that apps ask again at
-   intervals.
+   ([#686](https://github.com/davidwkeith/workers/issues/686), see
+   [the package spec](packages/mastodon-api.md#live-updates)).
 3. **Reported version.** The package MUST report `4.2.0` until the notification
    calls are complete
    ([#696](https://github.com/davidwkeith/workers/issues/696) and
@@ -357,6 +356,8 @@ the binding acceptance test is real clients (see Conformance).
 | `GET`/`POST /api/v1/markers` | D1 `mastodon_markers` (two rows: `home` + `notifications` read positions) |
 | `GET /api/v1/notifications` | `__client/notifications` |
 | `GET /api/v2/notifications` | `__client/notifications`, each notification as a group of one. Added for the 2026-12-24 client-QA run — the Metrics view of Ice Cubes reads only this one, and shows zeros without it. |
+| `GET /api/v1/streaming` (WebSocket) | the `streams` seam: the actor's Durable Object holds the connection (`__client/streams`) |
+| `GET /api/v1/streaming/health` | static answer |
 | `GET /api/v1/statuses/:id` | `entry(id)` |
 | `GET /api/v1/statuses/:id/context` | `__client/context` (held posts only). Added for the 2026-12-23 client-QA run — Ice Cubes closes a post again when this answers `404`. |
 | `GET /api/v1/accounts/:id/statuses` | `__client/timeline?source=1` via the `ownStatuses` seam (owner id → own outbox posts); `__client/timeline?author=<iri>` via `accountStatuses` (remote id → the posts already held; no remote history is fetched). Added for the 2026-07-23 client-QA run — Ice Cubes' profile view hard-errors on a `404` here. An app-level token gets `422`: both kinds of post can be followers-only or direct, and an app gets that token with no owner approval. |
@@ -365,9 +366,9 @@ Both instance documents ship v1 (clients still call v1 first; the WordPress
 precedent found v1 alone sufficient, but v2 is cheap from the same data).
 The `version` field reports a compatibility string in the GoToSocial style —
 `"4.2.0 (compatible; dwk-workers/<version>)"` — because clients parse it for
-feature detection (see [Full support](#full-support) for when it goes up). No
-`urls.streaming_api` is advertised until the WebSocket address is there; clients
-fall back to polling.
+feature detection (see [Full support](#full-support) for when it goes up). With a backend
+that has live updates, both give the WebSocket address. Without one they MUST NOT,
+so that apps ask again at intervals.
 
 **Valid-but-empty stubs (v1).** Clients call these at startup and several
 hard-error on `404`/`500`, so each returns `200` with an empty-but-valid

@@ -101,7 +101,8 @@ under a path prefix by including it in `baseUrl` (e.g.
   (`ActivityPubObject`). The single authoritative store for dedup, collections,
   and the delivery queue. The handler **fails loudly** at startup if it is
   missing.
-- `AUTH_DB`: the D1 database of `@dwk/mastodon-api`, only with `webPush`.
+- `AUTH_DB`: the D1 database of `@dwk/mastodon-api`, only with `webPush` or with
+  `createActivitypubMastodonApi`. The Worker that has the Durable Object needs it.
 
 No KV is used for any authoritative state, per
 [`spec/non-functional-requirements.md`](../../spec/non-functional-requirements.md):
@@ -231,6 +232,17 @@ of a Mastodon app, such as Ice Cubes. The bio is
 - Set `editableProfile: false` to go back to the configured profile.
 - Any app that you approved with the `write` scope can do this, also one that
   you approved before you set the option.
+
+## Live updates in Mastodon apps
+
+With `createActivitypubMastodonApi`, an open app such as Ice Cubes or Phanpy shows new
+posts and notifications at once. There is nothing to configure. The app keeps one
+WebSocket open to the Durable Object of the actor, which can leave memory while nothing
+happens
+([WebSocket hibernation](https://developers.cloudflare.com/durable-objects/best-practices/websockets/)).
+If the Durable Object is in another Worker than the client API, bind `AUTH_DB` there
+too. Without it, no live connection opens: the address answers `500`, and the log
+names the binding. The app still shows new posts after a refresh.
 
 ## Push notifications to Mastodon apps
 
@@ -410,6 +422,7 @@ Federation events flow through the injected `@dwk/log` `Logger`/`Metrics` seams
 `activitypub.inbox.{accepted,duplicate}`,
 `activitypub.delivery.{succeeded,failed,blocked}`,
 `activitypub.push.{sent,failed,subscription_removed}`,
+`activitypub.stream.failed`,
 `activitypub.profile.update`, `activitypub.remote_interaction`, and
 `activitypub.publish.rejected`. Per the redaction policy, only reason codes,
 activity types, and sanitized hosts are recorded — never key material, tokens,

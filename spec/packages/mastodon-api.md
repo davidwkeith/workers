@@ -123,9 +123,10 @@ routes are in the next section.
 | `filters` (v1 and v2), and each filter, keyword and post in it | `read:filters` |
 | `lists`, `lists/:id`, `lists/:id/accounts`, `accounts/:id/lists`, `timelines/list/:id` | `read:lists` |
 | `push/subscription` (all methods) | `push` |
+| `streaming` | any valid token of the owner; [each stream](#live-updates) has its scope |
 | `apps/verify_credentials`, `accounts/:id/featured_tags`, `announcements` | any valid token |
 | `accounts` (several by id) | no token, or a token with `read:accounts` |
-| `instance` (v1 and v2), `custom_emojis`, `trends/*`, `tags/:name` | no token |
+| `instance` (v1 and v2), `custom_emojis`, `trends/*`, `tags/:name`, `streaming/health` | no token |
 
 - Without the scope the answer is `403` with Mastodon's text:
   `{"error": "This action is outside the authorized scopes"}`.
@@ -571,6 +572,45 @@ must be able to read the token again. The database MUST NOT hold it as text. It 
 sealed with AES-GCM, and the key for that comes from the VAPID private key, which
 is not in the database. A copy of the database alone is thus of no use to sign in.
 
+## Live updates
+
+An app opens one WebSocket and gets new posts and notifications on it, as in
+[Mastodon's streaming API](https://docs.joinmastodon.org/methods/streaming/#websocket).
+This package has the protocol (`streaming.ts`). The backend holds the connections
+(`MastodonBackend.streams`), because it knows when something is new. Without
+`streams`, both routes answer `404` and the instance documents give no address.
+
+- `GET /api/v1/streaming` with `Upgrade: websocket` opens the connection.
+  `?stream=` subscribes at once. Without the upgrade the answer is `400`: the HTTP
+  streams are
+  [left out](../mastodon-client-api.md#calls-that-are-left-out).
+- The token comes in `Authorization`, or as the first `Sec-WebSocket-Protocol`,
+  which the answer MUST repeat, because a browser closes the connection otherwise.
+  Mastodon also takes `access_token` from the query. This package MUST NOT: an
+  address goes into logs.
+- `GET /api/v1/streaming/health` answers `OK` as text.
+
+The app sends `{"type": "subscribe", "stream": "user"}`, or `unsubscribe`. Only an
+error has an answer, for example `{"error": "Unknown stream type", "status": 400}`.
+Other messages are ignored.
+
+| Stream | Scope | Events |
+| --- | --- | --- |
+| `user` | `read:statuses` | `update`, `status.update` and `delete`; with `read:notifications` also those of the next row |
+| `user:notification` | `read:notifications` | `notification`, and `status.update` for a post that is only in a notification |
+
+- An event is `{"stream": ["user"], "event": "update", "payload": "…"}`. The payload
+  is the JSON text of the same `Status` or `Notification` that the REST route gives,
+  with the owner's [filters](#filters). For `delete` it is the id of the post.
+- An edit has the `id` that the post had when it was new.
+- The other streams of Mastodon (`public`, `hashtag`, `list`, `direct`) and the
+  events `filters_changed`, `conversation` and `notifications_merged` are not there.
+- The connection record has the hash of the token and never the token. `POST
+  /oauth/revoke` closes the connections of the token (code `1008`). Each event also
+  reads the token from the database again, and MUST NOT go to one that is revoked.
+- An event can get lost, for example while the app has no network. The lists of the
+  REST routes stay the truth, and an app reads them when it connects.
+
 ## Bio text (`markdown.ts`)
 
 `source.note` is what a client puts in its edit box, so it MUST be text and not
@@ -600,8 +640,8 @@ because other servers show it.
   configured `account` for the name, bio and fields, wherever the owner's
   account is shown.
 - **`Instance` v1**: `uri`, `title`, `short_description`, `description`,
-  `email`, `version` (`"4.2.0 (compatible; dwk-workers/<v>)"`), `urls: {}`
-  (**no streaming URL**), `stats`, `thumbnail`, `languages`,
+  `email`, `version` (`"4.2.0 (compatible; dwk-workers/<v>)"`), `urls`
+  (`{streaming_api}` with [live updates](#live-updates), else `{}`), `stats`, `thumbnail`, `languages`,
   `registrations:false`, `approval_required:true`, `invites_enabled:false`,
   `configuration` (as in v2, without `translation`), `contact_account:null`,
   `rules:[]`.
@@ -609,7 +649,8 @@ because other servers show it.
   `description`, `usage.users.active_month`, `thumbnail.url`
   (transparent-pixel data URI fallback), `languages`,
   `configuration{accounts,statuses,media_attachments,polls,translation}` (and
-  `vapid{public_key}` with `webPush`),
+  `vapid{public_key}` with `webPush`, `urls{streaming}` with
+  [live updates](#live-updates)),
   `registrations{enabled:false,approval_required,message}`,
   `contact{email,account}`, `rules:[]`. `media_attachments` has the limits for
   pictures, `0` for each video limit, and no types where nothing can be uploaded.
@@ -943,7 +984,8 @@ it builds a synthetic internal `Request` to the owning actor's Durable
 Object (`__stats`, `__client/timeline` — with `source=1` for the optional
 `ownStatuses()` method, which skips the inbox scan and pages only owner
 outbox posts — `__client/notifications`,
-`__client/entry`, carrying `INTERNAL_HEADERS.config` +
+`__client/entry`, `__client/streams`, which answers `101` with the WebSocket —
+carrying `INTERNAL_HEADERS.config` +
 `INTERNAL_HEADERS.internal`) rather than holding an in-DO closure —
 the `mcp-tools.ts`/`syndication.ts` internal-fetch pattern, not
 `createSolidPodWebdav`'s. `@dwk/mastodon-api` itself never computes a

@@ -101,7 +101,7 @@ function fieldEntity(field: BackendProfileField): Record<string, unknown> {
  * its edit screen, so its bio is Markdown and never HTML.
  */
 export function credentialAccountEntity(
-  config: MastodonApiConfig,
+  config: Pick<MastodonApiConfig, "account" | "baseUrl">,
   { counts, profile }: BackendAccount,
 ): Record<string, unknown> {
   const account = config.account;
@@ -182,13 +182,15 @@ function instanceConfiguration(uploads: boolean): Record<string, unknown> {
 }
 
 /**
- * The v1 `Instance` document. No `urls.streaming_api` is advertised —
- * clients fall back to polling (design non-goal).
+ * The v1 `Instance` document. An app with no `urls.streaming_api` asks again at
+ * intervals.
  */
 export function instanceV1Entity(
   config: MastodonApiConfig,
   host: string,
   uploads: boolean,
+  /** Where the live updates are, or `null`. */
+  streaming: string | null,
 ): Record<string, unknown> {
   const description = config.instance.description ?? "";
   return {
@@ -198,7 +200,7 @@ export function instanceV1Entity(
     description,
     email: config.instance.contactEmail ?? "",
     version: compatibilityVersion(config),
-    urls: {},
+    urls: streaming ? { streaming_api: streaming } : {},
     stats: { user_count: 1, status_count: 0, domain_count: 0 },
     thumbnail: config.instance.thumbnail ?? null,
     languages: config.instance.languages ?? ["en"],
@@ -216,6 +218,8 @@ export function instanceV2Entity(
   config: MastodonApiConfig,
   host: string,
   uploads: boolean,
+  /** Where the live updates are, or `null`. */
+  streaming: string | null,
 ): Record<string, unknown> {
   return {
     domain: host,
@@ -229,6 +233,7 @@ export function instanceV2Entity(
     languages: config.instance.languages ?? ["en"],
     configuration: {
       ...instanceConfiguration(uploads),
+      ...(streaming ? { urls: { streaming } } : {}),
       translation: { enabled: false },
       ...(config.webPush
         ? { vapid: { public_key: vapidPublicKey(config.webPush) } }

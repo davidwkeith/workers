@@ -108,6 +108,14 @@ Also contributes a read-only `@dwk/mcp` tool (`createActivitypubMcpTools` →
   again before each try. The encryption, the message and the D1 table are
   `@dwk/mastodon-api`'s (`createPushSender`). Never log a push address: it names
   the owner's device. Log only the host.
+- **Live updates.** `client-streams.ts` holds the WebSockets of the apps, with
+  hibernation: keep nothing about a connection in memory, only in its attachment.
+  `#streamRow` sends what the lists show, with their own tests (`#isInHome`,
+  `#findNotification`); do not add a second rule. Code that stores, changes or
+  removes a post must send its event too. Never `await` one in the path of a
+  request, and read or cancel the body of each answer of the object, because an
+  open one keeps it in memory. `#config` can be `null` in `#streamPublished`, as for
+  scheduled posts.
 - **Scheduled posts.** `client-scheduled.ts` has the posts from an app that go out
   later; `#publishScheduled` publishes them from the alarm with the same
   `#storePost` as `#clientPublish`. Its transaction must stay free of an `await`, or

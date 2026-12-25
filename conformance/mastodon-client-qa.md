@@ -374,6 +374,18 @@ that account follows the owner.
 - [ ] Edit the text of a poll in Ice Cubes: the poll and its votes stay.
 - [ ] No notification says that a poll ended. **Expected, not a bug**.
 
+## Live updates (not run yet)
+
+Use Ice Cubes, and Phanpy in a browser. An account that the owner follows is on a
+Mastodon server. Do not refresh the app.
+
+- [ ] Open the home timeline, and post from the Mastodon account: the post appears.
+- [ ] Edit the post there, and then delete it: the app shows each change.
+- [ ] Mention the owner: the notification appears.
+- [ ] Leave the app open for some minutes with nothing new, and post again: the post
+      still appears.
+- [ ] Mute the account and post again: nothing appears.
+
 ## Edit a post (not run yet)
 
 Use a post that you sent from an app. Another account on a Mastodon server follows
