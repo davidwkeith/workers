@@ -99,11 +99,11 @@ async function seedActivity(
 
 let counter = 0;
 /** A Create/Note timeline-shaped activity (no `inReplyTo`). */
-function createNote(config: ResolvedConfig): Record<string, unknown> {
+function createNote(_config: ResolvedConfig): Record<string, unknown> {
   counter += 1;
   return {
     "@context": "https://www.w3.org/ns/activitystreams",
-    id: `${config.iris.id}/activities/note-${counter}`,
+    id: `https://remote.example/activities/note-${counter}`,
     type: "Create",
     actor: "https://remote.example/users/bob",
     object: {
@@ -119,7 +119,7 @@ function createMention(config: ResolvedConfig): Record<string, unknown> {
   counter += 1;
   return {
     "@context": "https://www.w3.org/ns/activitystreams",
-    id: `${config.iris.id}/activities/mention-${counter}`,
+    id: `https://remote.example/activities/mention-${counter}`,
     type: "Create",
     actor: "https://remote.example/users/carol",
     object: {
@@ -136,7 +136,7 @@ function likeActivity(config: ResolvedConfig): Record<string, unknown> {
   counter += 1;
   return {
     "@context": "https://www.w3.org/ns/activitystreams",
-    id: `${config.iris.id}/activities/like-${counter}`,
+    id: `https://remote.example/activities/like-${counter}`,
     type: "Like",
     actor: "https://remote.example/users/dana",
     object: `${config.iris.id}/outbox/${counter}`,
@@ -475,7 +475,7 @@ describe("buildMastodonBackend", () => {
     const config = freshConfig();
     const timestamp = Date.now();
     const inboxActivity = {
-      id: `${config.iris.id}/activities/same-millisecond-inbox`,
+      id: `https://remote.example/activities/same-millisecond-inbox`,
       type: "Create",
       actor: "https://remote.example/users/bob",
       object: {
@@ -1089,23 +1089,23 @@ describe("buildMastodonBackend", () => {
     const target = (post["object"] as { id: string }).id;
     await seedActivity(config, post);
     await seedActivity(config, {
-      id: `${config.iris.id}/activities/like-count`,
+      id: `https://remote.example/activities/like-count`,
       type: "Like",
       actor: "https://remote.example/users/like",
       object: target,
     });
     await seedActivity(config, {
-      id: `${config.iris.id}/activities/reblog-count`,
+      id: `https://remote.example/activities/reblog-count`,
       type: "Announce",
       actor: "https://remote.example/users/reblog",
       object: target,
     });
     await seedActivity(config, {
-      id: `${config.iris.id}/activities/reply-count`,
+      id: `https://remote.example/activities/reply-count`,
       type: "Create",
       actor: "https://remote.example/users/reply",
       object: {
-        id: `${config.iris.id}/objects/reply-count`,
+        id: `https://remote.example/objects/reply-count`,
         type: "Note",
         inReplyTo: target,
       },
@@ -1201,10 +1201,16 @@ describe("buildMastodonBackend", () => {
 
       it("ignores a Create from another origin claiming the post's id", async () => {
         const config = freshConfig();
-        await seedActivity(
-          config,
-          embedding("Create", "https://evil.example/users/eve", "forged words"),
-        );
+        await expect(
+          seedActivity(
+            config,
+            embedding(
+              "Create",
+              "https://evil.example/users/eve",
+              "forged words",
+            ),
+          ),
+        ).rejects.toThrow("403");
         const post = quoting(ALICE_NOTE);
         await seedActivity(config, post);
         expect((await entryFor(config, post))?.quote).toBeUndefined();

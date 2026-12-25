@@ -446,11 +446,13 @@ describe("search of held posts", () => {
 
   it("does not show a post under an id that its author does not own", async () => {
     const { receive, statuses } = site();
-    await receive({
-      type: "Create",
-      actor: BOB,
-      object: { id: `${ANNA}/1`, type: "Note", content: "forged" },
-    });
+    await expect(
+      receive({
+        type: "Create",
+        actor: BOB,
+        object: { id: `${ANNA}/1`, type: "Note", content: "forged" },
+      }),
+    ).rejects.toThrow("403");
     expect(await statuses("forged")).toEqual([]);
   });
 

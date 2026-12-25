@@ -284,6 +284,11 @@ calls under `/api/v1/profile`, `spec/packages/mastodon-api.md`).
   (`forwarding.ts`). It stores the others, and does not forward them. Thus it does
   not forward activities with the `@context` documents of Pleroma, Akkoma, Lemmy
   or GoToSocial, or with extension names at the top level (a Misskey reaction).
+- **Ids of the sender's own server.** A `Create` or `Update` whose object has an
+  `id` on another origin than the actor is refused (`403`). An activity `id` on
+  another origin is dropped, and the activity counts without one. So a peer cannot
+  take an id that another server will use. The stored `actor` is always the address
+  of the signer.
 - **Limits of the inbox.** An activity can have 256 KB (`413`). Larger ones from
   before this limit stay stored with `removed_at = 1`, and no read shows them. Accounts that the
   owner does not follow can store 10 MB per server and 100 MB together each day;

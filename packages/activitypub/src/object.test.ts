@@ -3321,6 +3321,99 @@ describe("actor_cache first_seen_at migration", () => {
 });
 
 describe("followers.accepted_at migration (#473)", () => {
+  it("takes the ids of the sender's own server only", async () => {
+    const { username, iris, stub } = freshUser();
+    const send = (activity: Record<string, unknown>) =>
+      stub.fetch(
+        new Request(iris.inbox, {
+          method: "POST",
+          headers: {
+            [INTERNAL_HEADERS.config]: cfgHeader(username),
+            [INTERNAL_HEADERS.signedActor]: String(
+              (activity.actor as { id?: string }).id ?? activity.actor,
+            ),
+          },
+          body: JSON.stringify(activity),
+        }),
+      );
+    const alice = "https://alice.example/users/alice";
+    const mallory = "https://mallory.example/users/mallory";
+    const post = { id: `${alice}/1`, type: "Note", content: "x" };
+    // A post at the address of someone else is refused.
+    for (const type of ["Create", "Update"]) {
+      const forged = { id: `${mallory}/${type}`, type, actor: mallory };
+      expect((await send({ ...forged, object: post })).status).toBe(403);
+      const second = { ...forged, id: `${forged.id}/2`, object: [post] };
+      expect((await send(second)).status).toBe(403);
+    }
+    // An activity with the id of someone else counts, but not under that id.
+    const id = `${alice}/1#delete`;
+    await send({
+      id: `${alice}/1#create`,
+      type: "Create",
+      actor: alice,
+      object: post,
+    });
+    const like = { id, type: "Like", actor: mallory, object: post.id };
+    expect((await send(like)).status).toBe(202);
+    await runInDurableObject(stub, async (_instance, state) => {
+      const rows = state.storage.sql
+        .exec<{ id: string; type: string }>(`SELECT id, type FROM inbox`)
+        .toArray();
+      expect(rows.map((row) => row.type)).toEqual(["Create", "Like"]);
+      expect(rows[1]!.id).not.toBe(id);
+    });
+    await send({ id, type: "Delete", actor: alice, object: post.id });
+    // The stored activity names its sender by address.
+    await send({
+      id: `${mallory}/2#create`,
+      type: "Create",
+      actor: { id: mallory, name: "Alice" },
+      object: { id: `${mallory}/2`, type: "Note", content: "y" },
+    });
+    await runInDurableObject(stub, async (_instance, state) => {
+      const rows = state.storage.sql
+        .exec<{ json: string }>(`SELECT json FROM inbox WHERE type = 'Create'`)
+        .toArray();
+      expect(rows).toHaveLength(1);
+      expect((JSON.parse(rows[0]!.json) as { actor: unknown }).actor).toBe(
+        mallory,
+      );
+    });
+  });
+
+  it("finds a follower by address before a follow id", async () => {
+    const { username, stub } = freshUser();
+    const alice = "https://alice.example/users/alice";
+    const mallory = "https://mallory.example/users/mallory";
+    await runInDurableObject(stub, async (_instance, state) => {
+      for (const [actor, followId] of [
+        [mallory, alice],
+        [alice, `${alice}#follow`],
+      ]) {
+        state.storage.sql.exec(
+          `INSERT INTO followers (actor, added_at, follow_id) VALUES (?, 1, ?)`,
+          actor,
+          followId,
+        );
+      }
+    });
+    await stub.fetch(
+      outboxRequest(
+        username,
+        JSON.stringify({ type: "Accept", object: alice }),
+        true,
+      ),
+    );
+    await runInDurableObject(stub, async (_instance, state) => {
+      expect(
+        state.storage.sql
+          .exec(`SELECT actor FROM followers WHERE accepted_at IS NOT NULL`)
+          .toArray(),
+      ).toEqual([{ actor: alice }]);
+    });
+  });
+
   it("keeps large activities from before the limit, but does not show them", async () => {
     const { username, iris, stub } = freshUser();
     const store = (state: DurableObjectState, id: string, content: string) =>

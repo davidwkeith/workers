@@ -1788,6 +1788,15 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     if (!signer || author !== signer) {
       return text(403, "Activity actor does not match the signing actor");
     }
+    // From here on, `actor` is the signer's address, and `id` is one of its own
+    // server's or none: a peer cannot take an id that another server will use.
+    if (typeof activity.actor === "object") {
+      activity = { ...activity, actor: author };
+    }
+    if (typeof activity.id !== "string" || !sameOrigin(activity.id, author)) {
+      const { id: _id, ...rest } = activity;
+      activity = rest;
+    }
     // FEP-1b12 group moderation (#376): a banned member's activities are
     // rejected outright, whether or not this particular one is a repeat
     // offense — the ban itself is the enforcement point, not each activity.
@@ -1899,6 +1908,9 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         // another account's object and are exempt (handled below).
         if (!attributionMatches(activity)) {
           return text(403, "Embedded object attributedTo does not match actor");
+        }
+        if (!ownsObjects(activity)) {
+          return text(403, "Embedded object is not on the server of the actor");
         }
         if (type === "Update" && (await this.#onCollectionChange(activity))) {
           break;
@@ -3570,7 +3582,11 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       const row = this.#sql
         .exec<{
           actor: string;
-        }>(`SELECT actor FROM followers WHERE follow_id = ?`, object)
+        }>(
+          `SELECT actor FROM followers WHERE actor = ?1 OR follow_id = ?1
+             ORDER BY actor = ?1 DESC LIMIT 1`,
+          object,
+        )
         .toArray()[0];
       return row?.actor ?? object;
     }
@@ -11402,6 +11418,18 @@ function attributionMatches(activity: ActivityObject): boolean {
     }
   }
   return true;
+}
+
+/** Whether each embedded object with an `id` is on the server of the actor. */
+function ownsObjects(activity: ActivityObject): boolean {
+  const author = actorIri(activity.actor);
+  return asArray(activity.object).every((object) => {
+    if (!object || typeof object !== "object" || Array.isArray(object)) {
+      return true;
+    }
+    const { id } = object as Record<string, JsonValue>;
+    return typeof id !== "string" || sameOrigin(id, author ?? "");
+  });
 }
 
 /** Wrap a value as an array: empty for nullish, itself when already an array. */
