@@ -128,21 +128,32 @@ function handleOf(user: string, href: string, tag: unknown): string {
   );
 }
 
+/** The parts of the HTML that {@link textToHtml} makes. */
+const HTML_PART =
+  /<a href="(?<href>[^"]*)" class="u-url mention">@<span>(?<user>[^<]*)<\/span><\/a>|(?<end><\/p>\s*<p>)|(?<br><br\s*\/?>)|<[^>]*>|(?<text>[^<]+|<)/gi;
+
+const ENTITIES: Readonly<Record<string, string>> = {
+  "&amp;": "&",
+  "&lt;": "<",
+  "&gt;": ">",
+  "&quot;": '"',
+};
+
 /**
  * The text that {@link textToHtml} made `html` from, as far as the HTML and the
- * `tag` of the post still say it.
+ * `tag` of the post still say it. The result is text, for an edit box: it can
+ * have a `<`, so it MUST NOT be used as HTML.
  */
 export function htmlToText(html: string, tag?: unknown): string {
-  return html
-    .replace(
-      /<a href="([^"]*)" class="u-url mention">@<span>([^<]*)<\/span><\/a>/g,
-      (_link, href: string, user: string) => handleOf(user, href, tag),
-    )
-    .replace(/<br\s*\/?>/gi, "\n")
-    .replace(/<\/p>\s*<p>/gi, "\n\n")
-    .replace(/<[^>]*>/g, "")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&amp;/g, "&");
+  return [...html.matchAll(HTML_PART)]
+    .map(({ groups: { href, user, end, br, text } = {} }) => {
+      if (user !== undefined) return handleOf(user, href ?? "", tag);
+      if (end) return "\n\n";
+      if (br) return "\n";
+      return (text ?? "").replace(
+        /&(?:amp|lt|gt|quot);/g,
+        (entity) => ENTITIES[entity] ?? entity,
+      );
+    })
+    .join("");
 }
