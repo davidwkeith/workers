@@ -118,7 +118,7 @@ export function textToHtml(text: string, mentions: Mentions): string {
 export function withQuoteLink(html: string, url: string | undefined): string {
   if (url === undefined) return html;
   const address = escapeHtml(url);
-  return html.includes(address)
+  return html.includes(`href="${address}"`)
     ? html
     : `<p class="quote-inline">RE: <a href="${address}" rel="nofollow noopener">${address}</a></p>${html}`;
 }

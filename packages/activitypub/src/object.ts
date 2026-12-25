@@ -2193,6 +2193,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     const known = this.#quotes.of(post);
     if (known && known.actor !== actor) return;
     const before = known?.quoted === quoted ? known : undefined;
+    const isRevoked = this.#quotes.isRevoked(post, quoted);
     const isPermitted =
       before?.state === "accepted" && before.approval !== null;
     const { currentUser } = quoteApproval(this.#ownPost(quoted), iris.id, {
@@ -2201,12 +2202,11 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       isFollowed: () => this.#relationship(actor).following,
     });
     const isAccepted =
-      isPermitted ||
-      (before?.state !== "revoked" && currentUser === "automatic");
+      isPermitted || (!isRevoked && currentUser === "automatic");
     const approval = isPermitted
       ? before.approval
       : `${quoteAuthorizationsIri(iris)}/${crypto.randomUUID()}`;
-    if (!isPermitted && before?.state !== "revoked") {
+    if (!isPermitted && !isRevoked) {
       this.#quotes.put({
         post,
         actor,
@@ -2414,8 +2414,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     if (before && (isRelayed || before.actor !== actor)) return;
     const quoted = quotedObjectIri(object);
     if (!quoted) {
-      // One that the owner took back must not come back with the next edit.
-      if (before && before.state !== "revoked") this.#quotes.forget(post);
+      if (before) this.#quotes.forget(post);
       return;
     }
     const known = before?.quoted === quoted ? before : undefined;
@@ -2423,7 +2422,11 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     const quote = { post, actor, quoted, author: null, request: null };
     if (this.#isOwnPost(quoted)) {
       if (known) return;
-      const state = asksPermission(fields) ? "pending" : "accepted";
+      const state = this.#quotes.isRevoked(post, quoted)
+        ? "revoked"
+        : asksPermission(fields)
+          ? "pending"
+          : "accepted";
       this.#quotes.put({ ...quote, state, approval: null });
       return;
     }
@@ -2575,6 +2578,21 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     return due.length;
   }
 
+  /**
+   * The state of a quote that `quote` has no row for. A post from the site has none.
+   * For a post of someone else, the row can be about another quote, or gone, because
+   * the post changed: then nothing says that this one is permitted.
+   */
+  #unkeptQuote(
+    object: JsonValue | undefined,
+    quoted: string,
+  ): StoredQuoteState {
+    const post = objectId(object);
+    if (post && this.#quotes.isRevoked(post, quoted)) return "revoked";
+    const asks = asksPermission((object ?? {}) as Record<string, JsonValue>);
+    return asks && !this.#isOwnPost(post) ? "pending" : "accepted";
+  }
+
   /** What an app shows of the quote in a post (`object`). */
   #quoteState(
     object: JsonValue | undefined,
@@ -2582,8 +2600,10 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     author: string | null | undefined,
   ): QuoteState {
     const quote = this.#quotes.of(objectId(object) ?? "");
-    // One that no row knows is in a post from the site.
-    const state = quote?.quoted === quoted ? quote.state : "accepted";
+    const state =
+      quote?.quoted === quoted
+        ? quote.state
+        : this.#unkeptQuote(object, quoted);
     if (state !== "accepted") return state;
     if (!author) return this.#ownPostDeleted(quoted) ? "deleted" : state;
     if (this.#isAccountBlocked(author)) return "blocked_account";
@@ -2714,7 +2734,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
           : "The other server does not know the permission to quote, so nobody can take this quote back";
       return json(422, { error: `Validation failed: ${reason}` } as JsonValue);
     }
-    this.#quotes.settle(quote, "revoked", approval);
+    this.#quotes.revoke(quote);
     this.#deliverAddressed(
       withQuoteTerms({
         "@context": AS2_NS,
@@ -5238,7 +5258,8 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
 
   /**
    * `__client/typed?received_at=…&seq_low=…&source=1` — the {@link AppText} of a
-   * post that came from an app, as it is now. Refused as `#appPost` says.
+   * post that came from an app, as it is now, with the web address of the held post
+   * that it quotes. Refused as `#appPost` says.
    */
   #clientTyped(request: Request): Response {
     const found = this.#appPost(new URL(request.url));
@@ -5253,13 +5274,18 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       )
       .toArray();
     const typed = JSON.parse(last?.app_text ?? "{}") as AppText;
-    const { content, summary, tag } = this.#lastOwnVersion(found.object) ?? {};
+    const post = this.#lastOwnVersion(found.object) ?? {};
+    const { content, summary, tag } = post;
+    const quoted = quotedObjectIri(post);
+    const { url: quotedUrl } = (this.#resolveLocalObject(quoted ?? "")
+      ?.object ?? {}) as Record<string, JsonValue>;
     const html = (value: JsonValue | undefined) =>
       typeof value === "string" ? htmlToText(value, tag) : "";
     return json(200, {
       // Nobody kept the text of an older post, so it comes from the HTML.
       text: typed.text ?? html(content),
       spoilerText: typed.spoilerText ?? (typed.text ? "" : html(summary)),
+      ...(quotedUrl === undefined ? {} : { quotedUrl }),
     });
   }
 

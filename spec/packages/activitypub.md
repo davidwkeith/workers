@@ -1140,7 +1140,10 @@ makes the rows of the posts that are stored already.
 - `GET <actor>/quote_authorizations/<id>` gives the `QuoteAuthorization` to anyone, as
   long as the quote is permitted and the quoted post is public. Else it is `404`.
 - The same request again gets the same answer. A quote that the owner took back is
-  always refused.
+  always refused: the table `quote_revoked` keeps the two addresses, also when the post
+  quotes something else for a while, or is deleted and sent again.
+- A quote with a `quote` field in a post of someone else is `pending` when the table has
+  no row for it, or a row about another quote.
 - When the owner takes the permission back (`__client/quote_revoke`), the address
   above answers `404`, and a `Delete` of the `QuoteAuthorization` goes to the public, to
   the followers and to the author of the quote. Mastodon then hides the quoted post.
@@ -1153,7 +1156,8 @@ makes the rows of the posts that are stored already.
 
 - The post has `quote`, and for other servers `quoteUri` and `_misskey_quote`. Its
   `content` starts with a paragraph `RE: <address>` of the class `quote-inline`, for
-  readers that know no quotes; an edit keeps it.
+  readers that know no quotes; an edit keeps it. The paragraph is left out when the text
+  links to the same address.
 - A quote of the owner's own post needs no permission. For any other, the author gets a
   `QuoteRequest` with the post in it, and the state is `pending`.
 - An `Accept` counts only from the author of the quoted post, for a request that was

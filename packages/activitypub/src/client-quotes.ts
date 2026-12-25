@@ -225,6 +225,13 @@ export class ClientQuotes {
          state TEXT NOT NULL, request TEXT, approval TEXT,
          attempts INTEGER NOT NULL DEFAULT 0, next_at INTEGER)`,
     );
+    // What the owner took back. The row in `quote` follows the post, which can
+    // quote something else for a while, or be deleted and sent again.
+    sql.exec(
+      `CREATE TABLE IF NOT EXISTS quote_revoked (
+         post TEXT NOT NULL, quoted TEXT NOT NULL,
+         PRIMARY KEY (post, quoted)) WITHOUT ROWID`,
+    );
     sql.exec(`CREATE INDEX IF NOT EXISTS idx_quote_quoted ON quote (quoted)`);
     sql.exec(
       `CREATE INDEX IF NOT EXISTS idx_quote_approval ON quote (approval)
@@ -298,6 +305,30 @@ export class ClientQuotes {
       state,
       approval,
       post,
+    );
+  }
+
+  /** The owner takes the permission for this quote back, for ever. */
+  revoke(quote: QuoteRow): void {
+    this.settle(quote, "revoked", quote.approval);
+    this.#sql.exec(
+      `INSERT OR IGNORE INTO quote_revoked (post, quoted) VALUES (?, ?)`,
+      quote.post,
+      quote.quoted,
+    );
+  }
+
+  /** Whether the owner took the permission for this quote back. */
+  isRevoked(post: string, quoted: string): boolean {
+    return (
+      this.#sql
+        .exec<{ n: number }>(
+          `SELECT EXISTS (SELECT 1 FROM quote_revoked
+             WHERE post = ? AND quoted = ?) AS n`,
+          post,
+          quoted,
+        )
+        .one().n > 0
     );
   }
 

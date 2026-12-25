@@ -48,11 +48,12 @@ async function makeQuoter() {
     expect(response.ok, await response.text()).toBe(true);
   };
   const home = async () => (await backend.timeline({ limit: 40 })).entries;
-  /** The entry of a post by its address, wherever it is. */
-  const find = async (iri: string) => {
+  /** The entry of a post by its address, wherever it is; an edit has its own. */
+  const find = async (iri: string, version: "first" | "last" = "first") => {
     const [row] = await owner.sql<{ seq: number; received_at: number }>(
       `SELECT seq, received_at FROM inbox
-         WHERE json_extract(json, '$.object.id') = ? ORDER BY seq LIMIT 1`,
+         WHERE json_extract(json, '$.object.id') = ? 
+         ORDER BY seq ${version === "first" ? "ASC" : "DESC"} LIMIT 1`,
       iri,
     );
     return row
@@ -361,6 +362,61 @@ describe("a quote that the owner takes back", () => {
     expect(quoteIn(await owner.find(quote.iri))[0]).toBe("revoked");
   });
 
+  it("stays away when the post quotes something else for a while", async () => {
+    const owner = await makeQuoter();
+    const { id, iri } = await owner.post();
+    const other = await owner.post();
+    const { post, iri: quoting, ...quote } = await owner.ask(ALICE, iri);
+    await owner.backend.revokeQuote!(id, quote.id);
+    await owner.deliver();
+    const request = async (quoted: string) => {
+      await owner.arrive("QuoteRequest", ALICE, {
+        object: quoted,
+        instrument: quoting,
+      });
+      const [sent] = await owner.deliver();
+      return sent!.activity.type;
+    };
+    const state = async () => quoteIn(await owner.find(quoting, "last"));
+    const edit = (type: string, content: string, fields: Json) =>
+      owner.arrive(type, ALICE, {
+        object: { ...post, quote: undefined, content, ...fields },
+      });
+
+    expect(await request(other.iri)).toBe("Accept");
+    // The post still quotes the first one, and only the other one is permitted.
+    expect(await state()).toEqual(["revoked", undefined]);
+    expect(await request(iri)).toBe("Reject");
+
+    await edit("Update", "<p>1</p>", { quote: other.iri });
+    expect(await state()).toEqual(["accepted", other.iri]);
+    await edit("Update", "<p>2</p>", { quote: iri });
+    expect(await state()).toEqual(["revoked", undefined]);
+    // Also in the form that asks nobody, and after an edit with no quote.
+    await edit("Update", "<p>3</p>", { quoteUri: undefined });
+    await edit("Update", "<p>4</p>", { quoteUri: iri });
+    expect(await state()).toEqual(["revoked", undefined]);
+
+    await owner.arrive("Delete", ALICE, { object: quoting });
+    expect(await request(iri)).toBe("Reject");
+    await edit("Create", "<p>5</p>", { quote: iri });
+    expect(await state()).toEqual(["revoked", undefined]);
+    const page = await owner.backend.quotes!(id, { limit: 20 });
+    expect(page!.entries).toEqual([]);
+  });
+
+  it("does not permit one quote with the permission for another one", async () => {
+    const owner = await makeQuoter();
+    const closed = await owner.post({ quotePolicy: "nobody" });
+    const open = await owner.post();
+    const { iri } = await owner.ask(ALICE, closed.iri);
+    await owner.arrive("QuoteRequest", ALICE, {
+      object: open.iri,
+      instrument: iri,
+    });
+    expect(quoteIn(await owner.find(iri))).toEqual(["pending", undefined]);
+  });
+
   it("must be a quote of that post, with a permission", async () => {
     const owner = await makeQuoter();
     const { id, iri } = await owner.post();
@@ -624,6 +680,37 @@ describe("the owner quotes a post", () => {
     });
     // The text can go, because the quote stays.
     expect((await editTo("")).content).toMatch(link);
+  });
+
+  it("has one link to the quoted post, also when the text has it", async () => {
+    const owner = await makeQuoter();
+    const theirs = await owner.hold(ALICE, {
+      ...canQuote(PUBLIC),
+      url: "https://a.friend.example/@alice/1",
+    });
+    const url = "https://a.friend.example/@alice/1";
+    const contentOf = (entry: BackendEntry | BackendRefusal | null) =>
+      objectOf(posted(entry)).content as string;
+    const { id, entry } = await owner.post({
+      status: `See ${url}`,
+      quotedStatusId: theirs.status,
+    });
+    expect(contentOf(entry)).not.toContain("RE:");
+    const editTo = async (status: string) =>
+      contentOf(await owner.backend.editStatus!(id, { status }));
+    expect(await editTo(`Now see ${url}`)).not.toContain("RE:");
+    expect(await owner.backend.statusSource!(id)).toEqual({
+      text: `Now see ${url}`,
+      spoilerText: "",
+    });
+    // A longer address is another post.
+    const link = `RE: <a href="${url}"`;
+    expect(await editTo(`See ${url}2`)).toContain(link);
+    const longer = await owner.post({
+      status: `See ${url}2`,
+      quotedStatusId: theirs.status,
+    });
+    expect(contentOf(longer.entry)).toContain(link);
   });
 
   it("needs no question for the owner's own post", async () => {

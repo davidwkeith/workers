@@ -1075,14 +1075,20 @@ export function buildMastodonBackend(options: {
   /** What the owner typed in the app, or why an app cannot change the post. */
   const typedText = async (
     id: string,
-  ): Promise<BackendStatusSource | BackendRefusal | null> => {
+  ): Promise<
+    | (BackendStatusSource & { readonly quotedUrl?: unknown })
+    | BackendRefusal
+    | null
+  > => {
     const url = entryUrl("typed", id);
     if (!url) return null;
     const response = await stub().fetch(
       new Request(url.toString(), { headers: internalHeaders() }),
     );
     return response.ok
-      ? ((await response.json()) as BackendStatusSource)
+      ? ((await response.json()) as BackendStatusSource & {
+          readonly quotedUrl?: unknown;
+        })
       : refusalOf("typed", response);
   };
 
@@ -1607,7 +1613,10 @@ export function buildMastodonBackend(options: {
             ...postBody(
               input,
               mentions,
-              quoted && (quoteLink(content) ?? quoted),
+              // The post has no link of its own when the text had the address.
+              quoted &&
+                (quoteLink(content) ??
+                  (isWebAddress(typed.quotedUrl) ? typed.quotedUrl : quoted)),
             ),
             lost: named.filter((h) => !mentions.has(h) && !isOwnHandle(h)),
           }),
@@ -1618,7 +1627,12 @@ export function buildMastodonBackend(options: {
         : refusalOf("edit", response);
     },
 
-    statusSource: typedText,
+    async statusSource(id: string) {
+      const typed = await typedText(id);
+      if (!typed || "refused" in typed) return typed;
+      const { text, spoilerText } = typed;
+      return { text, spoilerText };
+    },
 
     async statusHistory(id: string): Promise<readonly BackendEntry[] | null> {
       const url = entryUrl("versions", id);
