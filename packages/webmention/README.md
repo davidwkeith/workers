@@ -70,6 +70,12 @@ the queue has a
 That one keeps the message for 4 days. The free plan
 [keeps a message for 24 hours](https://developers.cloudflare.com/queues/platform/limits/).
 
+One retry has another delay. When the inbox is full for the day (`dailyLimit`), the
+next try is 9 hours later, so 3 retries are 27 hours and 10 are 90 hours. Both are
+longer than the 24 hours of the limit and shorter than the 4 days that a queue on the
+paid plan keeps a message by default. On the free plan the queue can delete such a
+mention before the inbox takes it.
+
 ## Sender
 
 ```ts

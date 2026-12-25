@@ -238,7 +238,9 @@ written to tolerate both. The consumers compute their retry delay from
 `attempts`, but they do not stop by themselves, so a host SHOULD apply a bounded
 redelivery cap, of at least 10 retries: the delays of `webmention`
 and `websub` (30 seconds, doubled up to one hour) then cover about 4 hours. On
-Cloudflare the cap is the `max_retries` of the queue consumer, 3 by default.
+Cloudflare the cap is the `max_retries` of the queue consumer, 3 by default. The
+caps of `cf-shims` (`maxRetries`) and `deno-host` (`maxAttempts`) also count the
+first delivery, so 10 retries are 11 there.
 A message over the cap is lost unless the host has a dead-letter queue. The
 consumers never rely on one.
 

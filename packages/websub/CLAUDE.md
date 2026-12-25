@@ -30,7 +30,7 @@ publish-ping entry point for atomicity with Anglesite site builds.
   `distribute` job. The consumer (`createWebSubQueueConsumer`) treats that as a
   fan-out _planner_: it fetches the topic snapshot once and enqueues one
   `deliver` job **per active subscriber**, so each subscriber retries on its own
-  queue checkpoint (a callback down for a while no longer misses the update, a
+  queue checkpoint (a callback that is down for a short time gets it later, a
   large subscriber set no longer blows the per-invocation subrequest ceiling, and
   a single failure no longer re-delivers to everyone). Small snapshots ride
   inline in each `deliver` message; a body too large to inline is staged once in
