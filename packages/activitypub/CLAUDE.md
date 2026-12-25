@@ -112,10 +112,18 @@ Also contributes a read-only `@dwk/mcp` tool (`createActivitypubMcpTools` →
   its key, and stores nothing. Apps keep the keys, so never change how one is made.
   Read `inbox` there through `INBOX`, which names the index: without it, SQLite
   reads the whole table for each group.
+- **Scheduled posts.** `client-scheduled.ts` has the posts from an app that go out
+  later; `#publishScheduled` publishes them from the alarm with the same
+  `#storePost` as `#clientPublish`. Its transaction must stay free of an `await`, or
+  a post can go out twice or not at all. `#config` can be `null` there: use
+  `#iris()` in `#storePost` and in what it calls.
 - **Lists of accounts.** `client-lists.ts` has the owner's lists. A member must be
   followed: the trigger `client_list_unfollow` removes it with its `following` row,
   so never replace that `DELETE` with an update of the row. Code that follows a new
   address in place of an old one calls `#lists.move` first.
+- **Conversations.** `client_direct` is an index of the direct posts, and
+  `#keepDirectPost` alone decides what gets there: call it wherever a `Create` is
+  stored. Triggers delete its rows with the post.
 - **Public and hashtag timelines.** `post_tag` is an index of the hashtags of all
   stored posts, private ones too. Never answer from it alone: `#publicPost` decides
   what is public. Write to it wherever a `Create` or `Update` is stored

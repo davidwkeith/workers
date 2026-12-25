@@ -33,7 +33,7 @@ removed from `conformance/mastodon-client-api/calls.json`; else CI fails. Run
 - **Read-only by default; opt-in owner-scoped write surface.** With
   `config.allowWrites` absent/`false`, every write route answers `404` and
   the bearer-token exception stays strictly read-only. When enabled, a
-  `write`-scoped, owner-bound bearer may post, reply, edit and
+  `write`-scoped, owner-bound bearer may post, now or later, reply, edit and
   delete (`POST /api/v1/statuses`, `PUT`/`DELETE /api/v1/statuses/:id`; never a
   post that came from the site), like,
   boost and bookmark (`POST /api/v1/statuses/:id/favourite`/`reblog`/`bookmark`
@@ -74,8 +74,15 @@ removed from `conformance/mastodon-client-api/calls.json`; else CI fails. Run
   Cubes, which decodes all or nothing: see `pushMessage` before you change it.
   Tests use the fake push service in `test/push-app.ts` at the root, never a real
   one, and make a new key for each run: no key goes into the repository.
+- **Scheduled posts (`scheduled-statuses.ts`).** A new one comes from
+  `handleCreateStatus`, so that all checks of a post apply. A field that a post gets
+  must also come back in `params`, or it is lost when the owner changes the post in
+  an app. Do not check the 5 minutes here: a repeat of a request can be late, and
+  only the backend knows that it is one.
 - **Lists (`lists.ts`).** Read each parameter of a write from the body and from the
   query: Ice Cubes sends no body. The backend decides who can be in a list.
+- **Conversations (`conversations.ts`) are private.** Each route starts with
+  `refuseUnlessOwner`: an app-level token must never get a direct post.
 - **Public and hashtag timelines are for the owner alone**, unlike Mastodon's:
   they show whom the owner reads. The backend decides what is public; never add a
   post there that it did not give. `GET /api/v1/tags/:name` is public, so it must

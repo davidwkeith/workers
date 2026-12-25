@@ -21,7 +21,13 @@ import {
 } from "./accounts-more.js";
 import { handleCreateApp, handleVerifyAppCredentials } from "./apps.js";
 import type { MastodonApiConfig, MastodonHandlerEnv } from "./config.js";
+import {
+  handleConversations,
+  handleReadConversation,
+  handleRemoveConversation,
+} from "./conversations.js";
 import { mastodonError, recordNotFound } from "./errors.js";
+import { FILTER_V1_ID_ROUTES, FILTER_V1_ROUTES } from "./filters-v1.js";
 import { FILTER_ID_ROUTES, FILTER_ROUTES } from "./filters.js";
 import {
   handleFollowRequestRespond,
@@ -69,6 +75,12 @@ import {
   handleGetPush,
   handleUpdatePush,
 } from "./push.js";
+import {
+  handleCancelScheduled,
+  handleGetScheduledStatus,
+  handleReschedule,
+  handleScheduledStatuses,
+} from "./scheduled-statuses.js";
 import { handleAccountSearch, handleSearch } from "./search.js";
 import { handleGetStatus, handleGetStatusContext } from "./statuses.js";
 import {
@@ -90,6 +102,7 @@ import {
   handleSetTagFollowing,
 } from "./tags.js";
 import {
+  handleDirectTimeline,
   handleHomeTimeline,
   handleListTimeline,
   handlePublicTimeline,
@@ -128,10 +141,14 @@ const ROUTES: ReadonlyMap<string, RouteHandler> = new Map<string, RouteHandler>(
     ["POST /api/v1/markers", handleSaveMarkers],
     ["GET /api/v1/timelines/home", handleHomeTimeline],
     ["GET /api/v1/timelines/public", handlePublicTimeline],
+    ["GET /api/v1/timelines/direct", handleDirectTimeline],
+    ["GET /api/v1/conversations", handleConversations],
     ["GET /api/v1/followed_tags", handleFollowedTags],
+    ...FILTER_V1_ROUTES,
     ["GET /api/v1/statuses", handleStatuses],
     ...FILTER_ROUTES,
     ["POST /api/v1/statuses", handleCreateStatus],
+    ["GET /api/v1/scheduled_statuses", handleScheduledStatuses],
     ["POST /api/v1/media", handleUploadMedia],
     ["POST /api/v2/media", handleUploadMedia],
     ["GET /api/v1/notifications", handleNotifications],
@@ -174,6 +191,9 @@ const DYNAMIC_ROUTES: readonly [string, RegExp, DynamicRouteHandler][] = [
   ["PUT", /^\/api\/v1\/statuses\/([^/]+)$/, handleEditStatus],
   ["GET", /^\/api\/v1\/statuses\/([^/]+)\/source$/, handleStatusSource],
   ["GET", /^\/api\/v1\/statuses\/([^/]+)\/history$/, handleStatusHistory],
+  ["GET", /^\/api\/v1\/scheduled_statuses\/([^/]+)$/, handleGetScheduledStatus],
+  ["PUT", /^\/api\/v1\/scheduled_statuses\/([^/]+)$/, handleReschedule],
+  ["DELETE", /^\/api\/v1\/scheduled_statuses\/([^/]+)$/, handleCancelScheduled],
   ...(["favourite", "reblog", "bookmark"] as const).flatMap((kind) =>
     [true, false].map((active): (typeof DYNAMIC_ROUTES)[number] => [
       "POST",
@@ -277,6 +297,8 @@ const DYNAMIC_ROUTES: readonly [string, RegExp, DynamicRouteHandler][] = [
   ["POST", /^\/api\/v1\/lists\/([^/]+)\/accounts$/, handleAddToList],
   ["DELETE", /^\/api\/v1\/lists\/([^/]+)\/accounts$/, handleRemoveFromList],
   ["GET", /^\/api\/v1\/accounts\/([^/]+)\/lists$/, handleAccountLists],
+  ["POST", /^\/api\/v1\/conversations\/([^/]+)\/read$/, handleReadConversation],
+  ["DELETE", /^\/api\/v1\/conversations\/([^/]+)$/, handleRemoveConversation],
   // Ice Cubes asks for `/api/v1/tags/<name>/`.
   ["GET", /^\/api\/v1\/tags\/([^/]+)\/?$/, handleGetTag],
   ...[true, false].map((following): (typeof DYNAMIC_ROUTES)[number] => [
@@ -310,6 +332,7 @@ const DYNAMIC_ROUTES: readonly [string, RegExp, DynamicRouteHandler][] = [
     /^\/api\/v1\/follow_requests\/([^/]+)\/reject$/,
     (ctx, id) => handleFollowRequestRespond(ctx, id, "reject"),
   ],
+  ...FILTER_V1_ID_ROUTES,
   ...FILTER_ID_ROUTES,
 ];
 

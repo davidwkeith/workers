@@ -68,10 +68,21 @@ export type {
 } from "./backend.js";
 export { MAX_PINNED_STATUSES, repeatSeconds } from "./backend.js";
 export type {
+  BackendConversation,
+  BackendConversations,
+} from "./backend-conversations.js";
+export type {
   BackendList,
   BackendLists,
   BackendListSettings,
 } from "./backend-lists.js";
+export {
+  MAX_SCHEDULED_STATUSES,
+  MIN_SCHEDULE_MS,
+  SCHEDULED_TOO_SOON,
+  type BackendScheduled,
+  type BackendScheduledStatus,
+} from "./backend-scheduled.js";
 export { htmlToMarkdown, markdownToHtml } from "./markdown.js";
 export { assertWebPushConfig, type WebPushConfig } from "./web-push.js";
 export {

@@ -240,6 +240,41 @@ In Ice Cubes, and then in Tusky, with `allowWrites` on:
       timeline either.
 - [ ] Delete the list. The accounts are in the home timeline again.
 
+## Direct messages (not run yet)
+
+In Ice Cubes (Messages), and then in Tusky (Direct messages), with `allowWrites`
+on and a second account on another server:
+
+- [ ] After the upgrade, the direct messages from before are there, and none is
+      marked as new.
+- [ ] Send yourself a direct message from the other account: it is at the top, and
+      marked as new. Open it: the mark goes, and does not come back after you start
+      the app again.
+- [ ] Answer in the app: the answer is in the same conversation.
+- [ ] Send a direct message that names a third account too: it is a conversation of
+      its own, with both accounts.
+- [ ] Remove a conversation. Its posts are still in the thread. Send another message
+      in it: a new conversation shows, with only that message.
+- [ ] Mute the other account: its conversation goes. End the mute: it is there again.
+- [ ] A public reply and a followers-only post do not show here.
+- [ ] A new message shows only after you load the list again. **Expected, not a
+      bug**: live updates are a separate task.
+
+## Scheduled posts (not run yet)
+
+In Tusky and then in Phanpy, with `allowWrites` on. Ice Cubes cannot schedule a post
+on the server. Another account on a Mastodon server follows the owner.
+
+- [ ] Write a post with a picture, and schedule it for 10 minutes from now. It is in
+      the list of scheduled posts, and not on the profile.
+- [ ] After that time it is in the home timeline of the other account, one time, with
+      the picture. It is no longer in the list of scheduled posts.
+- [ ] Schedule a post, and change its text and its time in the app: only the new one
+      is in the list, and only that one goes out.
+- [ ] Schedule a post for 6 minutes from now, and delete it: it never goes out.
+- [ ] Schedule a post for 2 minutes from now: the app does not permit it, or shows
+      "The scheduled date must be in the future".
+
 ## Profile editing (not run yet)
 
 `conformance.dwk.io` sets `editableProfile`, so this can be tested there before

@@ -69,7 +69,9 @@ import {
 } from "./config.js";
 import { lookupHandle } from "./discovery.js";
 import { currentProfile, forwardedConfig, readProfileEdit } from "./handler.js";
+import { createConversations } from "./mastodon-conversations.js";
 import { createLists } from "./mastodon-lists.js";
+import { createScheduled } from "./mastodon-scheduled.js";
 import type { ActivityPubObject } from "./object.js";
 import { classifyActivity } from "./objects.js";
 import {
@@ -621,8 +623,9 @@ export function buildMastodonBackend(options: {
     }
     const { items, first, last } = (await response.json()) as {
       items: Item[];
-      first: number | null;
-      last: number | null;
+      // A string where the number is too large for JavaScript.
+      first: number | string | null;
+      last: number | string | null;
     };
     return {
       entries: items.map(render),
@@ -631,25 +634,32 @@ export function buildMastodonBackend(options: {
     };
   }
 
+  /** Send to `__client/<route>`; a `method` makes it a write. */
+  const call = (
+    route: string,
+    params: Readonly<Record<string, string>>,
+    write?: { readonly method: string; readonly body?: unknown },
+  ): Promise<Response> => {
+    const url = new URL(`${config.iris.id}/__client/${route}`);
+    for (const [name, value] of Object.entries(params)) {
+      url.searchParams.set(name, value);
+    }
+    return stub().fetch(
+      new Request(
+        url.toString(),
+        write
+          ? {
+              method: write.method,
+              headers: publishHeaders(),
+              body: JSON.stringify(write.body ?? null),
+            }
+          : { headers: internalHeaders() },
+      ),
+    );
+  };
+
   const lists = createLists({
-    call: (route, params, write) => {
-      const url = new URL(`${config.iris.id}/__client/${route}`);
-      for (const [name, value] of Object.entries(params)) {
-        url.searchParams.set(name, value);
-      }
-      return stub().fetch(
-        new Request(
-          url.toString(),
-          write
-            ? {
-                method: write.method,
-                headers: publishHeaders(),
-                body: JSON.stringify(write.body ?? null),
-              }
-            : { headers: internalHeaders() },
-        ),
-      );
-    },
+    call,
     members: (id, query, render) =>
       cursorPage(
         "list_members",
@@ -659,6 +669,18 @@ export function buildMastodonBackend(options: {
         render,
       ),
     timeline: (id, query) => listEntries("timeline", query, { list: id }),
+  });
+
+  const conversations = createConversations({
+    write: (id, method) => {
+      const url = new URL(`${config.iris.id}/__client/conversations`);
+      url.searchParams.set("id", id);
+      return stub().fetch(
+        new Request(url.toString(), { method, headers: publishHeaders() }),
+      );
+    },
+    page: (route, query, render) => cursorPage(route, "", query, render),
+    toEntry: toBackendEntry,
   });
 
   /** Read a hashtag, or first follow it or end that. */
@@ -884,12 +906,15 @@ export function buildMastodonBackend(options: {
       : refusalOf("typed", response);
   };
 
-  /** Publish a post. `known` are handles that need no lookup. */
-  const publish = async (
+  /**
+   * The body of `__client/publish` for a new post, or why it is refused. `known`
+   * are handles that need no lookup.
+   */
+  const compose = async (
     input: BackendPublishInput,
     parent?: ReplyTarget,
     known?: ReadonlyMap<string, Mention>,
-  ): Promise<BackendEntry | BackendRefusal> => {
+  ): Promise<{ readonly body: unknown } | BackendRefusal> => {
     const { visibility = "public" } = input;
     // Whether anyone who has the address can read the post.
     const isOpen = visibility === "public" || visibility === "unlisted";
@@ -915,27 +940,57 @@ export function buildMastodonBackend(options: {
         message: "Validation failed: Mention who gets this direct post",
       };
     }
-    const body = {
-      ...postBody(input, mentions),
-      visibility,
-      ...(parent ? { inReplyTo: parent.object } : {}),
-      // As in Mastodon, the author gets a reply that does not name them too.
-      ...(parent?.author && isOpen ? { cc: [parent.author] } : {}),
-      ...(parent?.audience && isOpen ? { audience: parent.audience } : {}),
+    return {
+      body: {
+        ...postBody(input, mentions),
+        visibility,
+        ...(parent ? { inReplyTo: parent.object } : {}),
+        // As in Mastodon, the author gets a reply that does not name them too.
+        ...(parent?.author && isOpen ? { cc: [parent.author] } : {}),
+        ...(parent?.audience && isOpen ? { audience: parent.audience } : {}),
+      },
     };
+  };
+
+  /** The same, with the post that `in_reply_to_id` names. */
+  const composeStatus = async (
+    input: BackendPublishInput,
+  ): Promise<{ readonly body: unknown } | BackendRefusal> => {
+    const parent = input.inReplyToId
+      ? await replyTarget(input.inReplyToId)
+      : undefined;
+    return parent === null
+      ? {
+          refused: 404,
+          message:
+            "The post you are trying to reply to does not appear to exist.",
+        }
+      : compose(input, parent);
+  };
+
+  /** What names a request, so that a repeat of it posts nothing. */
+  const requestKey = async (
+    input: unknown,
+    idempotencyKey?: string,
+  ): Promise<string> =>
+    idempotencyKey
+      ? `app:${idempotencyKey}`
+      : `post:${await sha256Hex(JSON.stringify(input))}`;
+
+  /** Publish a composed post. */
+  const publish = async (
+    input: BackendPublishInput,
+    composed: { readonly body: unknown } | BackendRefusal,
+  ): Promise<BackendEntry | BackendRefusal> => {
+    if ("refused" in composed) return composed;
     const url = new URL(`${config.iris.id}/__client/publish`);
-    url.searchParams.set(
-      "key",
-      input.idempotencyKey
-        ? `app:${input.idempotencyKey}`
-        : `post:${await sha256Hex(JSON.stringify(input))}`,
-    );
+    url.searchParams.set("key", await requestKey(input, input.idempotencyKey));
     url.searchParams.set("key_ttl", String(repeatSeconds(input) * 1000));
     const response = await stub().fetch(
       new Request(url.toString(), {
         method: "POST",
         headers: publishHeaders(),
-        body: JSON.stringify(body),
+        body: JSON.stringify(composed.body),
       }),
     );
     if (!response.ok) {
@@ -1017,6 +1072,7 @@ export function buildMastodonBackend(options: {
     followedHashtags: (query) =>
       cursorPage("followed_tags", "", query, (item: BackendHashtag) => item),
     lists,
+    conversations,
     notifications: ({ types, ...query }) =>
       listEntries("notifications", query, types && { types: types.join(",") }),
     notification: (id) => readEntry("notification", id),
@@ -1231,21 +1287,14 @@ export function buildMastodonBackend(options: {
       return relationship(actorIri);
     },
 
-    async publishStatus(
-      input: BackendPublishInput,
-    ): Promise<BackendEntry | BackendRefusal> {
-      const parent = input.inReplyToId
-        ? await replyTarget(input.inReplyToId)
-        : undefined;
-      if (parent === null) {
-        return {
-          refused: 404,
-          message:
-            "The post you are trying to reply to does not appear to exist.",
-        };
-      }
-      return publish(input, parent);
-    },
+    publishStatus: async (input) => publish(input, await composeStatus(input)),
+
+    scheduled: createScheduled({
+      call: (params, write) => call("scheduled", params, write),
+      page: (query, render) => cursorPage("scheduled", "", query, render),
+      compose: composeStatus,
+      requestKey,
+    }),
 
     async editStatus(
       id: string,
@@ -1366,14 +1415,17 @@ export function buildMastodonBackend(options: {
         return response.ok;
       },
 
-      reply: ({ author, ...post }, input) =>
-        author === config.iris.id
-          ? publish(input, post)
-          : publish(
-              input,
-              { ...post, author },
-              new Map([[post.handle, { actor: author, url: post.page }]]),
-            ),
+      reply: async ({ author, ...post }, input) =>
+        publish(
+          input,
+          author === config.iris.id
+            ? await compose(input, post)
+            : await compose(
+                input,
+                { ...post, author },
+                new Map([[post.handle, { actor: author, url: post.page }]]),
+              ),
+        ),
     },
 
     async setInteraction(

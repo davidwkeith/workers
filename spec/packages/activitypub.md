@@ -1034,6 +1034,55 @@ in the DO, with no fetch, and nothing is sent to anyone.
   its own, or what it relayed as a group. The profile of the account, the
   notifications and the public timelines do not change.
 
+## Conversations
+
+The owner's direct messages in the Mastodon client API (`client-conversations.ts`).
+All of it is SQL in the DO, with no fetch, and nothing is sent to anyone.
+
+- **`client_direct`** has a row for each stored `Create` of a direct post. It is
+  written with the post. A direct post names readers, and neither the Public
+  collection nor a followers collection, in the activity and in the object, `bto`,
+  `bcc` and `audience` included. One in
+  the `inbox` MUST also name the owner, or answer a post of the owner. What a group
+  relayed is never direct.
+- **`client_conversation`** has a row for each thread and set of participants. The
+  thread is the address of the first post in it that is known, found through the
+  held posts above (at most 40). When a post arrives after its replies, their
+  conversations join its thread.
+- **Triggers delete the row of a post** with its `inbox` row, or when a `Delete` by
+  the owner goes into the `outbox`. A conversation goes with its last post.
+- To remove a conversation deletes its row, and `client_direct.conversation` becomes
+  `NULL`. The row of the post stays, so that the next reply finds the thread.
+- `__client/conversations` lists them, marks one as read (`POST`) or removes it
+  (`DELETE`), and `__client/direct` lists the posts. A write needs the publish
+  marker, like the other client writes. The order and the cursors are status ids.
+- The first request after the upgrade fills both tables once from the stored posts.
+  All of those count as read, because nothing says which ones the owner read.
+
+## Scheduled posts
+
+A post from a Mastodon app that goes out later
+([`@dwk/mastodon-api`](mastodon-api.md#scheduled-posts)) is a row of
+`scheduled_post` until then (`client-scheduled.ts`). It is in no other table, so no
+collection, count, search or timeline can show it.
+
+- `__client/scheduled` lists, makes, moves and drops them. A write needs the publish
+  marker, like the other client writes.
+- The row has the whole body of `__client/publish`. The adapter makes it when the
+  post is scheduled: it looks up the handles and the post that a reply answers. Thus
+  the alarm needs no other server to publish.
+- The table is one of the queues that arm the alarm. When the time comes, one
+  transaction deletes the row, inserts the `Create` in the outbox and queues its
+  deliveries. So a second alarm finds nothing to do, and a run that dies halfway
+  publishes nothing. The id of the activity is chosen when the post is scheduled,
+  and the outbox has each id one time.
+- `published` is the time when the post went out, not the time that the owner chose.
+  An alarm can be some seconds late.
+- A post that cannot be stored waits 5 minutes and is tried again. It does not hold
+  up the others. The log event is `activitypub.scheduled_post.failed`.
+- The addresses of the actor are kept in `kv` (`iris`), because an alarm can start
+  with no request and thus no config.
+
 ## Multi-platform interop (design)
 
 v1 interop targets Mastodon. The approved design for interoperating with

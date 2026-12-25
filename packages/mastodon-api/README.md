@@ -20,8 +20,8 @@ profile: see `editableProfile` in `@dwk/activitypub`).
 - `GET /api/v1/accounts/verify_credentials` — the owner account (live counts
   arrive with the phase-2 backend; zeros until then).
 - `GET`/`POST /api/v1/markers` — saved read positions, persisted in D1.
-- A data-driven roster of valid-but-empty stubs (`conversations`,
-  `custom_emojis`, …) that real clients call at startup.
+- A data-driven roster of valid-but-empty stubs (`custom_emojis`,
+  `announcements`, …) that real clients call at startup.
 
 The read surface (timelines, notifications, statuses) arrives in phase 2 via
 the `MastodonBackend` seam, implemented by `@dwk/activitypub`'s
@@ -90,6 +90,10 @@ With `allowWrites: true` in the config, an app that the owner approved with the
   position and other data about the owner are taken out before a file is stored.
   Anyone who has the address of a picture can see it, also when the post is
   private, as in Mastodon
+- write a post now that goes out later: `scheduled_at` in `POST /api/v1/statuses`,
+  at least 5 minutes ahead. `GET /api/v1/scheduled_statuses` lists the posts that
+  wait, `PUT /api/v1/scheduled_statuses/:id` changes the time and `DELETE` cancels
+  the post. Nobody else can see the post before its time
 - edit a post that came from an app: `PUT /api/v1/statuses/:id`. It cannot change
   who sees the post
 - delete a post that came from an app: `DELETE /api/v1/statuses/:id`. An app can
@@ -110,13 +114,17 @@ With `allowWrites: true` in the config, an app that the owner approved with the
   `POST /api/v1/lists/:id/accounts` to add accounts. A list has a timeline of its
   own, and with `exclusive` its accounts are not in the home timeline. Nobody else
   knows about it
+- mark a direct conversation as read, or take it out of the list:
+  `POST /api/v1/conversations/:id/read` and `DELETE /api/v1/conversations/:id`. The
+  posts stay
 - remove a follower: `POST /api/v1/accounts/:id/remove_from_followers`
 - keep a private note about an account: `POST /api/v1/accounts/:id/note`
 - answer follow requests: `POST /api/v1/follow_requests/:id/authorize` and
   `/reject`
 - filter posts by a keyword, or one by one: the calls under
   [`/api/v2/filters`](https://docs.joinmastodon.org/methods/filters/). Your server
-  marks a post that matches, and the app hides it. Nothing is sent to anyone
+  marks a post that matches, and the app hides it. Nothing is sent to anyone.
+  Older apps can use `/api/v1/filters` for the same filters
 - dismiss notifications: `POST /api/v1/notifications/:id/dismiss`,
   `POST /api/v1/notifications/clear`, and `POST
   /api/v2/notifications/:group_key/dismiss` for a group. The replies, likes and

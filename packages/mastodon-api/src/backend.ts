@@ -4,7 +4,9 @@
  * protocol core stays free of Durable Object knowledge.
  */
 
+import type { BackendConversations } from "./backend-conversations.js";
 import type { BackendLists } from "./backend-lists.js";
+import type { BackendScheduled } from "./backend-scheduled.js";
 
 /** Live collection counts for the owner actor. */
 export interface BackendAccountCounts {
@@ -585,6 +587,12 @@ export interface MastodonBackend {
    * answers `[]`, and the other routes for lists answer `404`.
    */
   readonly lists?: BackendLists;
+  /**
+   * The owner's direct posts and their conversations. Optional: without it
+   * `GET /api/v1/conversations` and `GET /api/v1/timelines/direct` answer `[]`,
+   * and the writes answer `404`.
+   */
+  readonly conversations?: BackendConversations;
   /** Newest-first page of notification entries. */
   notifications(
     query: BackendNotificationQuery,
@@ -657,6 +665,12 @@ export interface MastodonBackend {
   publishStatus?(
     input: BackendPublishInput,
   ): Promise<BackendEntry | BackendRefusal>;
+  /**
+   * The owner's posts that go out later. Optional: without it
+   * `GET /api/v1/scheduled_statuses` answers `[]`, and a new post with a time is
+   * refused.
+   */
+  readonly scheduled?: BackendScheduled;
   /**
    * Change one of the owner's own statuses, here and on the servers that got
    * it, and return it with the same id. It MUST reach the same people as before;

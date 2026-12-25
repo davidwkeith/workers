@@ -39,11 +39,6 @@
       "PATCH /api/v1/collections/{id}": "planned (new in 4.6.0)",
       "DELETE /api/v1/collections/{id}": "planned (new in 4.6.0)"
     },
-    "conversations": {
-      "GET /api/v1/conversations": "stub",
-      "DELETE /api/v1/conversations/{id}": "planned",
-      "POST /api/v1/conversations/{id}/read": "planned"
-    },
     "custom_emojis": {
       "GET /api/v1/custom_emojis": "stub"
     },
@@ -66,13 +61,6 @@
       "POST /api/v1/featured_tags": "planned",
       "DELETE /api/v1/featured_tags/{id}": "planned",
       "GET /api/v1/featured_tags/suggestions": "planned"
-    },
-    "filters": {
-      "GET /api/v1/filters": "stub",
-      "POST /api/v1/filters": "planned",
-      "GET /api/v1/filters/{id}": "planned",
-      "PUT /api/v1/filters/{id}": "planned",
-      "DELETE /api/v1/filters/{id}": "planned"
     },
     "health": {
       "GET /health": "left out: no app that we examined uses it"
@@ -122,12 +110,6 @@
     "reports": {
       "POST /api/v1/reports": "planned"
     },
-    "scheduled_statuses": {
-      "GET /api/v1/scheduled_statuses": "planned",
-      "GET /api/v1/scheduled_statuses/{id}": "planned",
-      "PUT /api/v1/scheduled_statuses/{id}": "planned",
-      "DELETE /api/v1/scheduled_statuses/{id}": "planned"
-    },
     "statuses": {
       "PUT /api/v1/statuses/{id}/interaction_policy": "planned (new in 4.5.0)",
       "GET /api/v1/statuses/{id}/quotes": "planned (new in 4.5.0)",
@@ -156,7 +138,6 @@
       "POST /api/v1/tags/{id}/unfeature": "planned (new in 4.4.0)"
     },
     "timelines": {
-      "GET /api/v1/timelines/direct": "planned",
       "GET /api/v1/timelines/link": "planned (new in 4.3.0)"
     },
     "trends": {

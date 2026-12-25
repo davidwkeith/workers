@@ -36,6 +36,7 @@ import {
   createPushSender,
   encodeSnowflake,
   MAX_PINNED_STATUSES,
+  MAX_SCHEDULED_STATUSES,
   type PushNotification,
   type PushPolicy,
   type PushSender,
@@ -56,11 +57,24 @@ import {
   type PendingMetric,
 } from "./log.js";
 import {
+  ClientConversations,
+  type ConversationRow,
+  type DirectQuery,
+  type DirectRow,
+} from "./client-conversations.js";
+import {
   ClientLists,
   listedRows,
   notExclusive,
   type ListRefusal,
 } from "./client-lists.js";
+import {
+  ClientScheduled,
+  refusedTime,
+  toScheduledPost,
+  type ScheduledRow,
+  type ScheduleRequest,
+} from "./client-scheduled.js";
 import {
   postMatches,
   queryWords,
@@ -130,6 +144,7 @@ export const ALARM_QUEUES = [
   "profile_update",
   "rejected_follow",
   "push_queue",
+  "scheduled_post",
 ] as const;
 
 /** How long the owner can see that a follow was rejected (30 days, #646). */
@@ -362,6 +377,13 @@ const POST_SHAPES: readonly (string | undefined)[] = [
   "Page",
   "Video",
 ];
+/**
+ * The address of a list of followers, by its name: the author's document is not at
+ * hand. Friendica has the account after it.
+ */
+const FOLLOWERS_LIST = /\/followers(\/|$)/;
+/** Most participants of a conversation that an app gets. */
+const MAX_SHOWN_PARTICIPANTS = 20;
 /** The days in the usage of a hashtag, and the most posts that one count reads. */
 const HASHTAG_HISTORY_DAYS = 7;
 const MAX_COUNTED_POSTS = 500;
@@ -517,7 +539,13 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
   readonly #sql: SqlStorage;
   /** The lists of accounts that the owner made in an app. */
   readonly #lists: ClientLists;
+  /** The owner's direct posts, and the conversations that they make. */
+  readonly #conversations: ClientConversations;
+  /** The posts from an app that go out later. */
+  readonly #scheduled: ClientScheduled;
   #config: ForwardedConfig | null = null;
+  /** Whether this isolate made sure of `#indexStoredDirectPosts`. */
+  #directPostsIndexed = false;
   /** The imported FEP-8b32 signer, keyed by the persisted actor + JWK it came from. */
   #integrityCache: { key: string; signer: IntegritySigner | null } | null =
     null;
@@ -996,6 +1024,8 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       );
     }
     this.#lists = new ClientLists(this.#sql);
+    this.#conversations = new ClientConversations(this.#sql);
+    this.#scheduled = new ClientScheduled(this.#sql);
   }
 
   /**
@@ -1024,6 +1054,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     if (!config) return text(500, "missing internal config");
     this.#config = config;
     this.#persistDeliveryConfig(config);
+    this.#indexStoredDirectPosts();
 
     const response = await this.#route(request, config);
     // Alarm-driven work (delivery retries) has no request of its own, so its
@@ -1058,6 +1089,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     if (path === `${pathOf(iris.id)}/__deliver`) {
       // Resolve due auto-Accepts first so a newly-resolved inbox is attempted
       // in this same pass (see `alarm()`).
+      const published = await this.#publishScheduled();
       const resolved = await this.#processPendingAccepts();
       this.#processProfileUpdate();
       const due = await this.#processDeliveries();
@@ -1065,7 +1097,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       const profiles = await this.#processActorProfiles();
       const pushes = await this.#processPushes();
       return json(200, {
-        processed: due + resolved + verified + profiles + pushes,
+        processed: published + due + resolved + verified + profiles + pushes,
       });
     }
     // The front door's report that a signer's actor document answered `410`
@@ -1225,6 +1257,12 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       }
       return this.#clientPublish(request);
     }
+    if (path === `${pathOf(iris.id)}/__client/scheduled`) {
+      if (request.headers.get(INTERNAL_HEADERS.internal) !== "1") {
+        return text(404, "not found");
+      }
+      return this.#clientScheduled(request);
+    }
     if (path === `${pathOf(iris.id)}/__client/delete`) {
       if (request.headers.get(INTERNAL_HEADERS.internal) !== "1") {
         return text(404, "not found");
@@ -1346,6 +1384,18 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         return text(404, "not found");
       }
       return this.#clientListMembers(request);
+    }
+    if (path === `${pathOf(iris.id)}/__client/conversations`) {
+      if (request.headers.get(INTERNAL_HEADERS.internal) !== "1") {
+        return text(404, "not found");
+      }
+      return this.#clientConversations(request);
+    }
+    if (path === `${pathOf(iris.id)}/__client/direct`) {
+      if (request.headers.get(INTERNAL_HEADERS.internal) !== "1") {
+        return text(404, "not found");
+      }
+      return this.#clientDirect(request);
     }
     if (path === `${pathOf(iris.id)}/__client/handles`) {
       if (request.headers.get(INTERNAL_HEADERS.internal) !== "1") {
@@ -2286,6 +2336,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       .toArray();
     if (stored) {
       this.#indexHashtags(0, stored.seq, receivedAt, activity);
+      if (!relay) this.#keepDirectPost(0, stored.seq, receivedAt, activity);
       this.#queuePush(stored.seq, activity);
     }
     const actor = actorIri(activity.actor);
@@ -3517,7 +3568,8 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
 
     const skipDelivery =
       request.headers.get(INTERNAL_HEADERS.skipDelivery) === "1";
-    const stored = await this.#storePost(parsed.input, { skipDelivery });
+    const stored = this.#storePost(parsed.input, { skipDelivery });
+    if (!skipDelivery) await this.#armAlarm();
     return json(201, stored.activity as JsonValue, {
       location: stored.activityId,
     });
@@ -3525,21 +3577,21 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
 
   /**
    * Build a `Create(Note|Article|Page)` from a parsed {@link PostInput}, store
-   * it to the outbox, and deliver it to everyone it is addressed to. The insert
-   * comes before the first `await`. Shared by `#publishPost` and
-   * `#clientPublish`.
+   * it to the outbox, and queue it for everyone it is addressed to. The caller
+   * arms the alarm. Shared by `#publishPost`, `#clientPublish` and
+   * `#publishScheduled`.
    */
-  async #storePost(
+  #storePost(
     input: PostInput,
     opts: { skipDelivery?: boolean; activityId?: string } = {},
-  ): Promise<{ activityId: string; activity: Record<string, JsonValue> }> {
-    const config = this.#config!;
+  ): { activityId: string; activity: Record<string, JsonValue> } {
+    const iris = this.#iris();
     const activityId =
-      opts.activityId ?? `${config.iris.outbox}/${crypto.randomUUID()}`;
+      opts.activityId ?? `${iris.outbox}/${crypto.randomUUID()}`;
     const published = isValidPublished(input.published)
       ? new Date(input.published).toISOString()
       : new Date().toISOString();
-    const activity = buildPostActivity(input, config.iris, {
+    const activity = buildPostActivity(input, iris, {
       activityId,
       objectId: `${activityId}/object`,
       published,
@@ -3551,14 +3603,19 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     // Quiet-insert mode (#451, backfill): store the row and stop — no
     // follower fan-out, no community delivery, no alarm. `#clientPublish`
     // never sets this, so its live-posting behavior is unchanged.
-    if (!opts.skipDelivery) {
-      this.#deliverAddressed(activity, input.audience);
-      await this.#armAlarm();
-    }
+    if (!opts.skipDelivery) this.#deliverAddressed(activity, input.audience);
     return { activityId, activity };
   }
 
-  /** Store what the owner published, once, and index the hashtags of a post. */
+  /** The actor's addresses, also in an alarm on a cold isolate (`#config`). */
+  #iris(): ForwardedConfig["iris"] {
+    return (
+      this.#config?.iris ??
+      (JSON.parse(this.#kvGet("iris")!) as ForwardedConfig["iris"])
+    );
+  }
+
+  /** Store what the owner published, once, and index a post. */
   #insertOwnActivity(
     id: string,
     activity: Record<string, JsonValue>,
@@ -3575,7 +3632,10 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         restricted ? 1 : 0,
       )
       .toArray();
-    if (stored) this.#indexHashtags(1, stored.seq, publishedAt, activity);
+    if (stored) {
+      this.#indexHashtags(1, stored.seq, publishedAt, activity);
+      this.#keepDirectPost(1, stored.seq, publishedAt, activity);
+    }
   }
 
   /** Whether this is an `Update` or `Delete` of a post that anyone can read. */
@@ -3629,7 +3689,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     activity: Record<string, JsonValue>,
     community?: string,
   ): void {
-    const { iris } = this.#config!;
+    const iris = this.#iris();
     const audience = isForEveryone(activity) ? community : undefined;
     const toFollowers = isPubliclyAddressed(activity, iris);
     this.#deliverOwnerActivity(
@@ -3697,7 +3757,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     const key = params.get("key");
     const now = Date.now();
     this.#sql.exec(`DELETE FROM client_post WHERE until <= ?`, now);
-    // No `await` from here to the insert in `#storePost`, so two requests that
+    // No `await` from here to the insert of the post, so two requests that
     // arrive together cannot both pass the check.
     const known = this.#sql
       .exec<{ outbox_id: string }>(
@@ -3716,16 +3776,150 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
           now + Number(params.get("key_ttl")),
         );
       }
-      const stored = this.#storePost(parsed.input, { activityId });
-      // The row is there already: `#storePost` inserts it before its first
-      // `await`. So no post from an app is ever without its mark.
+      this.#storePost(parsed.input, { activityId });
+      // Before the first `await`, so no post from an app is without its mark.
       this.#keepTyped(activityId, body);
-      await stored;
+      await this.#armAlarm();
     }
     const { seq } = this.#sql
       .exec<{ seq: number }>(`SELECT seq FROM outbox WHERE id = ?`, activityId)
       .one();
     return json(200, this.#renderClientRow(this.#clientRowBySeq(1, seq)!));
+  }
+
+  /**
+   * `__client/scheduled` — the posts from an app that go out later: the one with
+   * `id`, or a page with the cursors of `__client/interacted`. `POST` with a
+   * {@link ScheduleRequest} keeps one, with `key` and `key_ttl` as for
+   * `__client/publish`. With `id`, `PUT` gives it another time and `DELETE` drops
+   * it. Nothing is sent to anyone before `#publishScheduled`.
+   */
+  async #clientScheduled(request: Request): Promise<Response> {
+    const { searchParams } = new URL(request.url);
+    const id = searchParams.get("id");
+    const answer = (row: ScheduledRow | null): Response =>
+      row
+        ? json(200, toScheduledPost(row) as unknown as JsonValue)
+        : text(404, "Record not found");
+    if (request.method === "GET") {
+      if (id !== null) return answer(this.#scheduled.get(id));
+      const rows = this.#cursorPage<ScheduledRow>(
+        "scheduled_post",
+        searchParams,
+      );
+      return json(200, {
+        items: rows.map(toScheduledPost),
+        first: rows[0]?.seq ?? null,
+        last: rows.at(-1)?.seq ?? null,
+      } as unknown as JsonValue);
+    }
+    if (request.headers.get(INTERNAL_HEADERS.publish) !== "1") {
+      return text(403, "Publishing is not enabled");
+    }
+    if (request.method === "POST") {
+      return this.#schedulePost(
+        (await request.json()) as ScheduleRequest,
+        searchParams,
+      );
+    }
+    const change = (await request.json()) as { at: number } | null;
+    // No `await` from here to the write: the alarm could publish the post.
+    const row = this.#scheduled.get(id ?? "");
+    if (!row) return answer(null);
+    if (request.method === "DELETE") {
+      this.#scheduled.remove(row.seq);
+      // The owner can schedule the same post again at once.
+      this.#sql.exec(
+        `DELETE FROM client_post WHERE outbox_id = ?`,
+        row.activity_id,
+      );
+      return answer(row);
+    }
+    const { at } = change!;
+    const refused = refusedTime(at, Date.now());
+    if (refused) return text(422, refused);
+    this.#scheduled.move(row.seq, at);
+    await this.#armAlarm();
+    return answer({ ...row, next_at: at });
+  }
+
+  async #schedulePost(
+    body: ScheduleRequest,
+    params: URLSearchParams,
+  ): Promise<Response> {
+    // The same check as in `#clientPublish`: the alarm has nobody to tell.
+    const parsed = parsePostInput(body.post);
+    if (!parsed.ok) return text(400, parsed.error);
+    const key = params.get("key") ?? "";
+    const now = Date.now();
+    this.#sql.exec(`DELETE FROM client_post WHERE until <= ?`, now);
+    // No `await` from here to the insert, as in `#clientPublish`.
+    const [known] = this.#sql
+      .exec<{ outbox_id: string }>(
+        `SELECT outbox_id FROM client_post WHERE key = ?`,
+        key,
+      )
+      .toArray();
+    if (known) {
+      const waiting = this.#scheduled.byActivity(known.outbox_id);
+      return waiting
+        ? json(200, toScheduledPost(waiting) as unknown as JsonValue)
+        : text(422, "Validation failed: This scheduled post is already out");
+    }
+    const refused =
+      refusedTime(body.at, now) ??
+      (this.#scheduled.isFull()
+        ? `Validation failed: You have exceeded the limit of ${MAX_SCHEDULED_STATUSES} scheduled posts`
+        : null);
+    if (refused) return text(422, refused);
+
+    const { iris } = this.#config!;
+    const activityId = `${iris.outbox}/${crypto.randomUUID()}`;
+    this.#sql.exec(
+      `INSERT INTO client_post (key, outbox_id, until) VALUES (?, ?, ?)`,
+      key,
+      activityId,
+      now + Number(params.get("key_ttl")),
+    );
+    this.#scheduled.add(activityId, body);
+    this.#kvPut("iris", JSON.stringify(iris));
+    await this.#armAlarm();
+    return json(
+      200,
+      toScheduledPost(
+        this.#scheduled.byActivity(activityId)!,
+      ) as unknown as JsonValue,
+    );
+  }
+
+  /**
+   * Publish the scheduled posts whose time has come, exactly as `#clientPublish`
+   * would. The post leaves the table and reaches the outbox and the delivery
+   * queues in one transaction, so a second alarm finds nothing, and a run that
+   * dies halfway publishes nothing. `published` is the time now.
+   */
+  async #publishScheduled(): Promise<number> {
+    const due = this.#scheduled.due(Date.now());
+    for (const { seq, activity_id: activityId, post } of due) {
+      try {
+        this.ctx.storage.transactionSync(() => {
+          const body = JSON.parse(post) as unknown;
+          const parsed = parsePostInput(body);
+          if (!parsed.ok) throw new Error(parsed.error);
+          this.#scheduled.remove(seq);
+          this.#storePost(parsed.input, { activityId });
+          this.#keepTyped(activityId, body);
+        });
+      } catch (error) {
+        // One post must not hold up the others, nor the rest of the alarm.
+        this.#scheduled.retry(seq, Date.now());
+        this.#logDelivery(ActivityPubLogEvent.ScheduledPostFailed, {
+          errorName: error instanceof Error ? error.name : "unknown",
+        });
+      }
+    }
+    if (due.length > 0) await this.#armAlarm();
+    return due.length;
   }
 
   /**
@@ -4791,6 +4985,220 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         ? this.#lists.add(id, addresses)
         : { refused: 404, message: "Record not found" };
     return refusal ? text(refusal.refused, refusal.message) : json(200, {});
+  }
+
+  /**
+   * Put a post that was just stored in its conversation, when it is direct: it
+   * names its readers, and neither the public nor a list of followers. One from
+   * another account must name the owner, as for the notification of a mention.
+   * What a group relayed is not for the owner alone, so it never gets here.
+   */
+  #keepDirectPost(
+    source: 0 | 1,
+    seq: number,
+    at: number,
+    activity: Readonly<Record<string, JsonValue>> | ActivityObject,
+    isOld = false,
+  ): void {
+    const { type, object } = activity;
+    if (type !== "Create" || !POST_SHAPES.includes(objectType(object))) return;
+    // The alarm publishes scheduled posts, perhaps with no config.
+    const iris = this.#iris();
+    const { id: me, followers } = iris;
+    const id = objectId(object);
+    const author = actorIri(activity.actor);
+    if (!id || !author || (author === me) !== (source === 1)) return;
+    // As in `#resolveLocalObject`: a peer cannot write under another origin.
+    if (source === 0 && !sameOrigin(author, id)) return;
+
+    const record = activity as Record<string, JsonValue>;
+    const named = addressingSources(record).flatMap((level) =>
+      [...ADDRESSING, "audience" as const].flatMap((field) =>
+        audienceValues(level[field]),
+      ),
+    );
+    if (
+      named.some(
+        (iri) =>
+          iri === PUBLIC_AUDIENCE ||
+          iri === followers ||
+          FOLLOWERS_LIST.test(iri),
+      )
+    ) {
+      return;
+    }
+    const readers = addressees(record);
+    if (source === 1) {
+      for (const reader of blindRecipients(record, iris)) {
+        readers.add(reader);
+      }
+      if (readers.size === 0) return;
+    } else if (
+      !readers.has(me) &&
+      this.#classifyClientEntry(activity as ActivityObject) === "timeline"
+    ) {
+      return;
+    }
+
+    const parentOf = (post: JsonValue | undefined): string | null => {
+      const parent = parentIri(post);
+      return parent && this.#ownActivityPost(parent);
+    };
+    // As in Mastodon, neither a muted account nor a muted thread asks for a look.
+    const isQuiet = () => this.#isHidden(author) || this.#isThreadMuted(id);
+    this.#conversations.add(
+      {
+        object: id,
+        parent: parentOf(object),
+        author,
+        participants: [author, ...readers].filter((iri) => iri !== me),
+        source,
+        seq,
+        at,
+        unread: source === 1 || isOld ? false : isQuiet() ? null : true,
+      },
+      (iri) => parentOf(this.#resolveLocalObject(iri)?.object),
+    );
+  }
+
+  /**
+   * Find the direct posts that an older version stored. Once. All of them count as
+   * read, because nothing says which ones the owner read.
+   */
+  #indexStoredDirectPosts(): void {
+    if (this.#directPostsIndexed) return;
+    this.#directPostsIndexed = true;
+    if (this.#kvGet("directPostsIndexed") !== null) return;
+    const { id: me } = this.#config!.iris;
+    for (const [source, rows] of [
+      [
+        0,
+        `SELECT seq, received_at AS at, json FROM inbox
+           WHERE relayed_by IS NULL AND removed_at IS NULL
+             AND ${INBOX_TYPE} = 'Create' AND instr(json, ?) > 0`,
+      ],
+      [
+        1,
+        `SELECT seq, published_at AS at, json FROM outbox
+           WHERE restricted = 1 AND json_extract(json, '$.type') = 'Create'
+             AND instr(json, ?) > 0`,
+      ],
+    ] as const) {
+      // In parts, so that a large inbox is not in memory at once.
+      let part: { seq: number; at: number; json: string }[] = [];
+      do {
+        part = this.#sql
+          .exec<{ seq: number; at: number; json: string }>(
+            `${rows} AND seq > ? ORDER BY seq LIMIT 200`,
+            me,
+            part.at(-1)?.seq ?? 0,
+          )
+          .toArray();
+        for (const { seq, at, json } of part) {
+          const activity = JSON.parse(json) as ActivityObject;
+          if (
+            source === 1 &&
+            this.#ownPostDeleted(objectId(activity.object) ?? "")
+          ) {
+            continue;
+          }
+          this.#keepDirectPost(source, seq, at, activity, true);
+        }
+      } while (part.length > 0);
+    }
+    this.#kvPut("directPostsIndexed", "1");
+  }
+
+  /**
+   * `__client/conversations` — the owner's conversations, the one with the latest
+   * post first, with the cursors of `__client/interacted`; here they are status
+   * ids. `POST` with `id` marks one as read, and `DELETE` removes it from the
+   * list. Nothing is sent to anyone.
+   */
+  async #clientConversations(request: Request): Promise<Response> {
+    const { searchParams } = new URL(request.url);
+    if (request.method === "GET") {
+      const rows = this.#conversations.list(directQuery(searchParams));
+      const items = rows.map((row) => this.#renderConversation(row));
+      await this.#armAlarm();
+      return json(200, {
+        items,
+        first: rows[0]?.cursor ?? null,
+        last: rows.at(-1)?.cursor ?? null,
+      } as unknown as JsonValue);
+    }
+    if (request.headers.get(INTERNAL_HEADERS.publish) !== "1") {
+      return text(403, "Publishing is not enabled");
+    }
+    const id = Number(searchParams.get("id"));
+    const row = this.#conversations.get(id);
+    if (!row) return text(404, "Record not found");
+    if (request.method === "DELETE") {
+      this.#conversations.remove(id);
+      return json(200, {});
+    }
+    this.#conversations.markRead(id);
+    return json(200, this.#renderConversation({ ...row, unread: false }));
+  }
+
+  /** A profile that is not cached is queued for the alarm. */
+  #renderConversation(row: ConversationRow): JsonValue {
+    const participants = row.participants
+      .slice(0, MAX_SHOWN_PARTICIPANTS)
+      .map((actor) => {
+        const profile = this.#cachedActorProfile(actor);
+        if (!profile && isSafeTarget(actor)) this.#queueActorProfile(actor);
+        return profile ?? this.#actorProfile(actor);
+      });
+    return {
+      id: row.id,
+      unread: row.unread,
+      participants,
+      lastPost: this.#renderDirectPost(row),
+    } as unknown as JsonValue;
+  }
+
+  /**
+   * `__client/direct` — the direct posts one by one, newest first, with the
+   * cursors of `__client/conversations`.
+   */
+  #clientDirect(request: Request): Response {
+    const { searchParams } = new URL(request.url);
+    const rows = this.#conversations.posts(directQuery(searchParams));
+    return json(200, {
+      items: rows.map((row) => this.#renderDirectPost(row)),
+      first: rows[0]?.cursor ?? null,
+      last: rows.at(-1)?.cursor ?? null,
+    });
+  }
+
+  /**
+   * A direct post with the text of its last edit, under the id of the row that
+   * published it, so that an edit does not change its place. The readers are those
+   * of the first version too: an edit must not make the post look public. Only the
+   * author's own edits count, and not those of another account on the same server.
+   */
+  #renderDirectPost({ source, seq }: DirectRow): JsonValue {
+    // The triggers of `client_direct` delete its row with the post.
+    const row = this.#clientRowBySeq(source, seq)!;
+    const activity = JSON.parse(row.json) as Record<string, JsonValue>;
+    const object = activity.object as Record<string, JsonValue>;
+    const last = this.#resolveLocalObject(
+      object.id as string,
+      // An edit that a group relayed must not show while it is in doubt.
+      this.#trustedRow(),
+      actorIri(activity.actor),
+    )?.object as Record<string, JsonValue> | null | undefined;
+    return this.#renderClientEntry({
+      seq,
+      receivedAt: row.received_at,
+      activity: {
+        ...activity,
+        object: { ...(last ?? object), to: object.to, cc: object.cc },
+      } as unknown as JsonValue,
+      relayedBy: null,
+      source,
+    });
   }
 
   /** The address under which we follow an account that perhaps moved. */
@@ -6634,11 +7042,13 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
    * (source 1) first, then the inbox (source 0) — returning the row's
    * snowflake coordinates, its author IRI, and the embedded object JSON.
    * `null` when we hold no copy. Pure SQL; the caller never fetches the IRI.
-   * `inboxRow` is SQL for the inbox rows that count.
+   * `inboxRow` is SQL for the inbox rows that count, and with `author`, only those
+   * by that actor do.
    */
   #resolveLocalObject(
     iri: string,
     inboxRow = READABLE_ROW,
+    author?: string,
   ): {
     receivedAt: number;
     seq: number;
@@ -6670,7 +7080,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         receivedAt: outboxRow.published_at,
         seq: outboxRow.seq,
         source: 1,
-        authorIri: this.#config!.iris.id,
+        authorIri: this.#iris().id,
         // The id is that of the first row, and the text that of the last edit.
         object: this.#lastOwnVersion(iri) ?? parseObject(outboxRow.json),
       };
@@ -6688,8 +7098,10 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
            WHERE json_extract(json, '$.object.id') = ?
              AND COALESCE(type, json_extract(json, '$.type')) IN ('Create', 'Update')
              AND ${inboxRow}
+             ${author === undefined ? "" : `AND ${INBOX_ACTOR} = ?`}
            ORDER BY seq DESC LIMIT 5`,
         iri,
+        ...(author === undefined ? [] : [author]),
       )
       .toArray();
     for (const inboxRow of inboxRows) {
@@ -6699,13 +7111,13 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       } catch {
         continue;
       }
-      const author = actorIri(activity.actor);
-      if (!author || !sameOrigin(author, iri)) continue;
+      const authorIri = actorIri(activity.actor);
+      if (!authorIri || !sameOrigin(authorIri, iri)) continue;
       return {
         receivedAt: inboxRow.received_at,
         seq: inboxRow.seq,
         source: 0,
-        authorIri: author,
+        authorIri,
         object: activity.object ?? null,
       };
     }
@@ -8820,6 +9232,8 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       `DELETE FROM rejected_follow WHERE next_at <= ?`,
       Date.now(),
     );
+    // First, so that a post goes out in this same pass.
+    await this.#publishScheduled();
     // Resolve any due auto-Accepts first so a newly-resolved inbox is attempted
     // in this same pass, not deferred to the next wake.
     await this.#processPendingAccepts();
@@ -9177,6 +9591,16 @@ function clientStatusFilter(
     return attachments.some((item) =>
       ["Document", "Image", "Video", "Audio"].includes(objectType(item) ?? ""),
     );
+  };
+}
+
+/** The page that `__client/conversations` and `__client/direct` are asked for. */
+function directQuery(params: URLSearchParams): DirectQuery {
+  return {
+    limit: Number(params.get("limit")) || 20,
+    before: params.get("before"),
+    after: params.get("after"),
+    nextAfter: params.get("next_after"),
   };
 }
 
