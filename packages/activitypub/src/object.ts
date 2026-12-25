@@ -8843,12 +8843,28 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
             : {}),
         }),
       },
-      (error) =>
-        this.#logDelivery(ActivityPubLogEvent.StreamFailed, {
-          type: event.event,
-          errorName: error instanceof Error ? error.name : "unknown",
-        }),
+      (error) => this.#logStreamFailure(event.event, error),
     );
+  }
+
+  #logStreamFailure(type: string, error: unknown): void {
+    this.#logDelivery(ActivityPubLogEvent.StreamFailed, {
+      type,
+      errorName: error instanceof Error ? error.name : "unknown",
+    });
+  }
+
+  /**
+   * Prepare the events of something that is stored. A fault here loses them, and
+   * MUST NOT fail the request or the transaction that stored it.
+   */
+  #tellApps(prepare: () => void): void {
+    if (!this.#streams.isOpen) return;
+    try {
+      prepare();
+    } catch (error) {
+      this.#logStreamFailure("unknown", error);
+    }
   }
 
   #streamEntry(row: JsonValue): BackendEntry {
@@ -8864,11 +8880,12 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     seq: number,
     from: readonly (string | null | undefined)[],
   ): void {
-    if (!this.#streams.isOpen) return;
     const actors = from.filter((actor) => typeof actor === "string");
-    if (actors.some((actor) => this.#isProfileComing(actor))) {
-      this.#unnamed.push({ seq, actors });
-    } else this.#streamRow(seq);
+    this.#tellApps(() => {
+      if (actors.some((actor) => this.#isProfileComing(actor))) {
+        this.#unnamed.push({ seq, actors });
+      } else this.#streamRow(seq);
+    });
   }
 
   /** Send the events that waited for a profile that is there now, or failed. */
@@ -8999,18 +9016,23 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
   #streamGone(
     rows: readonly { readonly seq: number; readonly received_at: number }[],
   ): void {
-    if (!this.#streams.isOpen) return;
-    for (const { seq, received_at: receivedAt } of rows) {
-      this.#stream({
-        event: "delete",
-        id: encodeSnowflake(receivedAt, seq, 0),
-      });
-    }
+    this.#tellApps(() => {
+      for (const { seq, received_at: receivedAt } of rows) {
+        this.#stream({
+          event: "delete",
+          id: encodeSnowflake(receivedAt, seq, 0),
+        });
+      }
+    });
   }
 
   /** Tell the open apps about a post of the owner, an edit of one or a delete. */
   #streamPublished(activity: Readonly<Record<string, JsonValue>>): void {
-    if (!this.#streams.isOpen || !CONTENT_TYPES.has(activity.type)) return;
+    if (!CONTENT_TYPES.has(activity.type)) return;
+    this.#tellApps(() => this.#streamOwnPost(activity));
+  }
+
+  #streamOwnPost(activity: Readonly<Record<string, JsonValue>>): void {
     const [first] = this.#sql
       .exec<{ seq: number }>(
         `SELECT seq FROM outbox

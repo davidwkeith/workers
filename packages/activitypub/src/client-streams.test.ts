@@ -483,6 +483,13 @@ describe("live updates", () => {
     await vi.waitFor(() => expect(app.closed?.code).toBe(1008));
   });
 
+  it("keeps a post whose event cannot be prepared", async () => {
+    const { site, token } = await start();
+    await site.sql(`UPDATE kv SET v = 'not JSON' WHERE k = 'streams'`);
+    await site.receive({ type: "Create", object: note() });
+    expect(await site.list(HOME, token)).toHaveLength(1);
+  });
+
   it("opens no connection when the object has no AUTH_DB", async () => {
     const { site, token } = await start();
     await runInDurableObject(site.stub, (object) => {
