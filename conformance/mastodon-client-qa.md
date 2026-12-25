@@ -347,6 +347,21 @@ Tusky:
 - [ ] Clear all notifications. They do not come back after a restart of the app,
       and the replies are still in the threads.
 
+## Notification policy and requests (not run yet)
+
+In Ice Cubes, open the filter settings in the notifications. An app can show them only
+from version 4.3.0 on
+([#698](https://github.com/davidwkeith/workers/issues/698)).
+
+- [ ] All settings are on "accept", and the list is the same as before the upgrade.
+- [ ] Set the accounts that you do not follow to "filter". Like a post from such an
+      account: it is not in the list, there is no alert, and the app shows one request.
+- [ ] Open the request: the like shows.
+- [ ] Accept it: the like is in the list. A second like goes there at once.
+- [ ] Dismiss the request of another account: it goes away. The likes stay on the post.
+- [ ] Set the policy to "drop" and like a post from a third account: it shows nowhere.
+- [ ] Set all settings back to "accept".
+
 ## Grouped notifications (not run yet)
 
 Ice Cubes and Phanpy use the groups for their list only from version 4.3.0 on
