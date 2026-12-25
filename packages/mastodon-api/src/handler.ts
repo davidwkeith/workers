@@ -68,6 +68,14 @@ import {
   handleNotifications,
   handleUnreadCount,
 } from "./notifications.js";
+import {
+  handleAnswerRequests,
+  handleGetPolicy,
+  handleRequest,
+  handleRequests,
+  handleRequestsMerged,
+  handleUpdatePolicy,
+} from "./notification-policy.js";
 import { handleAuthorize, handleRevoke, handleToken } from "./oauth-flow.js";
 import { handleGetPoll, handleVote } from "./polls.js";
 import {
@@ -107,6 +115,7 @@ import {
 import {
   handleDirectTimeline,
   handleHomeTimeline,
+  handleLinkTimeline,
   handleListTimeline,
   handlePublicTimeline,
   handleTagTimeline,
@@ -144,6 +153,7 @@ const ROUTES: ReadonlyMap<string, RouteHandler> = new Map<string, RouteHandler>(
     ["POST /api/v1/markers", handleSaveMarkers],
     ["GET /api/v1/timelines/home", handleHomeTimeline],
     ["GET /api/v1/timelines/public", handlePublicTimeline],
+    ["GET /api/v1/timelines/link", handleLinkTimeline],
     ["GET /api/v1/timelines/direct", handleDirectTimeline],
     ["GET /api/v1/conversations", handleConversations],
     ["GET /api/v1/followed_tags", handleFollowedTags],
@@ -159,6 +169,17 @@ const ROUTES: ReadonlyMap<string, RouteHandler> = new Map<string, RouteHandler>(
     ["GET /api/v1/notifications/unread_count", handleUnreadCount],
     ["GET /api/v2/notifications/unread_count", handleUnreadGroupCount],
     ["POST /api/v1/notifications/clear", handleClearNotifications],
+    ["GET /api/v2/notifications/policy", handleGetPolicy],
+    ["PATCH /api/v2/notifications/policy", handleUpdatePolicy],
+    ["PUT /api/v2/notifications/policy", handleUpdatePolicy],
+    ["GET /api/v1/notifications/requests", handleRequests],
+    ["GET /api/v1/notifications/requests/merged", handleRequestsMerged],
+    ...(["accept", "dismiss"] as const).map(
+      (answer): [string, RouteHandler] => [
+        `POST /api/v1/notifications/requests/${answer}`,
+        (ctx) => handleAnswerRequests(ctx, answer),
+      ],
+    ),
     ["GET /api/v1/follow_requests", handleFollowRequests],
     ["GET /api/v1/favourites", (ctx) => handleInteractedWith(ctx, "favourite")],
     ["GET /api/v1/bookmarks", (ctx) => handleInteractedWith(ctx, "bookmark")],
@@ -330,6 +351,14 @@ const DYNAMIC_ROUTES: readonly [string, RegExp, DynamicRouteHandler][] = [
     /^\/api\/v1\/media\/files\/([^/]+)$/,
     handleMediaFile,
   ]),
+  ["GET", /^\/api\/v1\/notifications\/requests\/([^/]+)$/, handleRequest],
+  ...(["accept", "dismiss"] as const).map(
+    (answer): (typeof DYNAMIC_ROUTES)[number] => [
+      "POST",
+      new RegExp(`^/api/v1/notifications/requests/([^/]+)/${answer}$`),
+      (ctx, id) => handleAnswerRequests(ctx, answer, id),
+    ],
+  ),
   [
     "POST",
     /^\/api\/v1\/follow_requests\/([^/]+)\/authorize$/,

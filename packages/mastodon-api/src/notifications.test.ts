@@ -681,8 +681,8 @@ describe("one notification, and the calls that change the list", () => {
     expect((await send("GET", "notifications/123")).status).toBe(404);
     expect((await send("POST", "notifications/123/dismiss")).status).toBe(404);
     expect(calls).toEqual(["123", "123"]);
-    // Other calls in Mastodon, and not ids.
-    for (const path of ["requests", "policy", "-1", "1.5"]) {
+    // Not ids.
+    for (const path of ["policy", "-1", "1.5"]) {
       const response = await send("GET", `notifications/${path}`);
       expect(response.status, path).toBe(404);
     }

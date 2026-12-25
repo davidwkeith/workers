@@ -418,6 +418,40 @@ describe("Web Push", () => {
     expect(await site.queue()).toEqual([]);
   });
 
+  it("sends nothing for what the notification policy keeps back", async () => {
+    const site = new Site(freshConfig());
+    await site.subscribe();
+    const requests = relay();
+    const setPolicy = (policy: Record<string, string>) =>
+      site.sql(
+        `INSERT OR REPLACE INTO kv (k, v) VALUES ('notificationPolicy', ?)`,
+        JSON.stringify(policy),
+      );
+    const like = { type: "Like", object: `${site.iri}/outbox/1` };
+    for (const notFollowing of ["filter", "drop"]) {
+      await setPolicy({ notFollowing });
+      await site.receive(like);
+      await site.work();
+      expect(await site.queue()).toEqual([]);
+    }
+    expect(requests).toEqual([]);
+
+    // The age of the account decides, so this one waits for its profile.
+    await setPolicy({ newAccounts: "filter" });
+    await site.receive(like);
+    await site.work();
+    expect(requests).toEqual([]);
+    expect(await site.queue()).toHaveLength(1);
+    await site.sql(
+      `INSERT INTO actor_cache (actor, json, fetched_at) VALUES (?, ?, 1)`,
+      ALICE,
+      JSON.stringify({ name: "Alice", published: "2020-01-01T00:00:00Z" }),
+    );
+    await site.sql(`DELETE FROM actor_profile_queue`);
+    await site.work();
+    expect(requests).toHaveLength(1);
+  });
+
   it("sends nothing for a follow that ended before the push", async () => {
     const site = new Site(freshConfig());
     await site.subscribe();

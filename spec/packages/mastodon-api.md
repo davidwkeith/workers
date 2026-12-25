@@ -111,11 +111,12 @@ routes are in the next section.
 | --- | --- |
 | `accounts/verify_credentials` | `read:accounts` or `profile` |
 | `accounts/:id`, `accounts/:id/followers`, `accounts/:id/following`, `accounts/search`, `accounts/lookup`, `preferences`, `suggestions` (v1 and v2) | `read:accounts` |
-| `timelines/home`, `timelines/public`, `timelines/tag/:hashtag`, `timelines/direct`, `statuses` (several by id), `statuses/:id`, `statuses/:id/context`, `statuses/:id/source`, `statuses/:id/history`, `statuses/:id/favourited_by`, `statuses/:id/reblogged_by`, `polls/:id`, `accounts/:id/statuses`, `scheduled_statuses`, `scheduled_statuses/:id`, `conversations`, `markers` | `read:statuses` |
+| `timelines/home`, `timelines/public`, `timelines/tag/:hashtag`, `timelines/direct`, `timelines/link`, `statuses` (several by id), `statuses/:id`, `statuses/:id/context`, `statuses/:id/source`, `statuses/:id/history`, `statuses/:id/favourited_by`, `statuses/:id/reblogged_by`, `polls/:id`, `accounts/:id/statuses`, `scheduled_statuses`, `scheduled_statuses/:id`, `conversations`, `markers` | `read:statuses` |
 | `POST markers` | `write:statuses` |
 | `notifications` (v1 and v2), `notifications/:id`, `notifications/:group_key` (v2), `notifications/unread_count` (v1 and v2) | `read:notifications` |
 | `notifications/:group_key/accounts` (v2) | `read:notifications` or `write:notifications`: [Mastodon's documentation](https://docs.joinmastodon.org/methods/grouped_notifications/#get-group-accounts) has the second one, and [its code](https://github.com/mastodon/mastodon/blob/v4.3.0/app/controllers/api/v2/notifications/accounts_controller.rb) the first |
 | `search` (v2) | `read:search` |
+| `notifications/policy` (v2), `notifications/requests`, `notifications/requests/:id`, `notifications/requests/merged` | `read:notifications` |
 | `accounts/relationships`, `accounts/familiar_followers`, `follow_requests`, `followed_tags` | `read:follows` or `follow` |
 | `blocks` | `read:blocks` or `follow` |
 | `mutes` | `read:mutes` or `follow` |
@@ -272,6 +273,11 @@ That extension is therefore **opt-in and owner-scoped**, not on by default:
   same rules, for each notification that is in the group at that time
   (`MastodonBackend.dismissNotificationGroup?`). A new one makes the group again,
   without the old ones. A key that names no group is no error, as in Mastodon.
+- **`PATCH /api/v2/notifications/policy`** and the four `POST` calls under
+  **`/api/v1/notifications/requests`**, with the scope `write:notifications`
+  (`MastodonBackend.notificationFilter?`; see
+  [Notification policy](#notification-policy)). They check in the same order as the
+  calls that dismiss a notification.
 - **`POST`, `PUT` and `DELETE` under `/api/v2/filters` and `/api/v1/filters`**, with the scope
   `write:filters`: see [Filters](#filters). They need no backend method.
 - **Backend seam:** `MastodonBackend.publishStatus?`, `.editStatus?`,
@@ -691,6 +697,11 @@ entry endpoints) rather than erroring.
 | Endpoint | Auth | Backing |
 | --- | --- | --- |
 | `GET /api/v1/timelines/home` | account token | `MastodonBackend.timeline()` |
+| `GET /api/v1/timelines/link` | account token | `MastodonBackend.publicTimeline()` with a `link`: the posts in the public timelines that have a link to `url`. `404` for a `url` that is no web address |
+| `GET /api/v2/notifications/policy` | account token | `MastodonBackend.notificationFilter.policy()`; without it everything is `accept` (see [Notification policy](#notification-policy)) |
+| `GET /api/v1/notifications/requests` | account token | `MastodonBackend.notificationFilter.requests()`, the latest first, with `Link` cursors that belong to the list; without it `[]` |
+| `GET /api/v1/notifications/requests/:id` | account token | `MastodonBackend.notificationFilter.request()`: one of them, or `404` |
+| `GET /api/v1/notifications/requests/merged` | account token | `{ "merged": true }`: the accept call is done when it answers |
 | `GET /api/v1/timelines/public`, `GET /api/v1/timelines/tag/:hashtag` | account token | `MastodonBackend.publicTimeline()`; without it `[]` (see [Public and hashtag timelines](#public-and-hashtag-timelines)) |
 | `GET /api/v1/tags/:name` | none | `MastodonBackend.hashtag()` for the owner; others get only the name and the address |
 | `GET /api/v1/followed_tags` | account token | `MastodonBackend.followedHashtags()`, the latest first, with `Link` cursors that belong to the list; without it `[]` |
@@ -783,13 +794,52 @@ new followers as one. A mention stands alone, with the key `ungrouped-{id}`.
   nothing else.
 - `unread_count` counts the groups that have a notification after the
   `notifications` marker.
-- **The reported version stays below `4.3`** until `policy` and `requests` are there
-  too ([#697](https://github.com/davidwkeith/workers/issues/697)). From that version
+- **The reported version stays below `4.3`** until
+  [#698](https://github.com/davidwkeith/workers/issues/698). From that version
   on, apps use all of these routes in place of the v1 list. The Metrics view of Ice
   Cubes uses the grouped list with each version.
 
 [`@dwk/activitypub`](activitypub.md#grouped-notifications) decides what is in one
 group.
+
+### Notification policy
+
+The owner decides in an app which notifications the list shows
+([Mastodon's documentation](https://docs.joinmastodon.org/methods/notifications/#get-policy)).
+The backend decides about each one when it arrives, so a change is for the next ones.
+
+| Field | Is about |
+| --- | --- |
+| `for_not_following` | accounts that the owner does not follow |
+| `for_not_followers` | accounts that do not follow the owner, or for less than 3 days |
+| `for_new_accounts` | accounts that are less than 30 days old, when the owner does not follow them |
+| `for_private_mentions` | direct mentions by accounts that the owner does not follow, but not an answer to a direct post of the owner |
+| `for_limited_accounts` | accounts that a moderator limited. This site has none: the value is kept, and changes nothing |
+
+- **Each is `accept` until the owner changes it**, so an upgrade changes nothing.
+  `filter` puts the notification in the request of its account, and `drop` shows it
+  nowhere. When more than one field fits, `drop` wins. The reply, like or boost
+  itself stays: it is in its thread and in the counts.
+- `PATCH` changes the fields that the app sends. Another value than the three is
+  `422`, and nothing changes. An unknown field is ignored. **`PUT` does the same**,
+  because Ice Cubes sends it, with the whole entity.
+- `summary` counts the requests and their notifications, up to 100 for each request
+  and 100 requests, as Mastodon does.
+- **There is a request for each account with a filtered notification of any type.**
+  Mastodon makes one only for a mention. A filtered like or follow would then be
+  gone for the owner, with no word about it. `last_status` is the last mention, and
+  `null` when there is none.
+- Accept shows the notifications of the account, and also each later one, whatever
+  the policy says. Dismiss takes them away for good; a later one makes a new request.
+- `POST /api/v1/notifications/requests/accept` and `/dismiss` take `id[]`, 100 at
+  most, from the body or from the query, where Ice Cubes puts it. An id that names no
+  request is no error there, and `404` with the id in the path.
+- **The list leaves filtered notifications out**, and so do the unread count and the
+  push alerts. `include_filtered=true` shows them. So does `account_id`, because apps
+  read the notifications of a request that way. `GET /api/v1/notifications/:id` finds
+  them too. The calls for one group do not.
+
+[`@dwk/activitypub`](activitypub.md#notification-policy) keeps the policy.
 
 ### Public and hashtag timelines
 
@@ -820,6 +870,10 @@ sent to it.
   in its list. It is sent to nobody. A relay or a search on other servers would be
   necessary for more posts.
 - A name with a space or a `#` in it is `404`.
+- **`GET /api/v1/timelines/link?url=`** has the same posts and the same rules, only
+  those with a link to that address, in the text or attached as a `Link`. Mastodon
+  answers it only for a link in its trends. Here there are no trends, so each address
+  works, and one that no post has gives `[]`. `#` and what comes after it do not count.
 
 ### Lists
 

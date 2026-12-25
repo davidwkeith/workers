@@ -216,6 +216,37 @@ const hashtag = (name, following) => ({
   ],
 });
 
+const policyState = {
+  policy: {
+    notFollowing: "filter",
+    notFollowers: "accept",
+    newAccounts: "drop",
+    privateMentions: "filter",
+    limitedAccounts: "accept",
+  },
+  pendingRequests: 2,
+  pendingNotifications: 4,
+};
+
+/** One account that sent a mention, and one that did not. */
+const notificationRequests = [
+  {
+    id: "7",
+    profile: actorProfiles[REMOTE],
+    count: 3,
+    firstAt: Date.parse("2026-07-01T00:00:00Z"),
+    lastAt: Date.parse("2026-07-02T00:00:00Z"),
+    post: timeline[2],
+  },
+  {
+    id: "4",
+    profile: { actor: "https://other.example/users/new" },
+    count: 1,
+    firstAt: Date.parse("2026-07-01T00:00:00Z"),
+    lastAt: Date.parse("2026-07-01T00:00:00Z"),
+  },
+];
+
 const list = {
   id: "1",
   title: "Friends",
@@ -292,6 +323,14 @@ const backend = {
   ownStatuses: page([ownerPost]),
   accountStatuses: page([timeline[1]]),
   publicTimeline: page([ownerPost, timeline[1]]),
+  notificationFilter: {
+    policy: async () => policyState,
+    setPolicy: async () => policyState,
+    requests: page(notificationRequests),
+    request: async (id) =>
+      notificationRequests.find((request) => request.id === id) ?? null,
+    answer: async (ids) => ids.length,
+  },
   hashtag: async (name) => hashtag(name, true),
   setHashtagFollowing: async (name, following) => hashtag(name, following),
   followedHashtags: page([hashtag("web", true)]),
@@ -672,6 +711,10 @@ export const SAMPLES = [
   get("GET /api/v1/timelines/home"),
   get("GET /api/v1/timelines/public"),
   get("GET /api/v1/timelines/tag/{hashtag}", "/api/v1/timelines/tag/web"),
+  get(
+    "GET /api/v1/timelines/link",
+    "/api/v1/timelines/link?url=https://a.example/preview",
+  ),
   get("GET /api/v1/tags/{name}", "/api/v1/tags/web"),
   ...["follow", "unfollow"].map((action) => ({
     call: `POST /api/v1/tags/{name}/${action}`,
@@ -695,6 +738,35 @@ export const SAMPLES = [
     path: "/api/v1/notifications/clear",
     init: { method: "POST" },
   },
+  get("GET /api/v2/notifications/policy"),
+  {
+    call: "PATCH /api/v2/notifications/policy",
+    path: "/api/v2/notifications/policy",
+    init: {
+      method: "PATCH",
+      body: new URLSearchParams({ for_not_following: "filter" }),
+    },
+  },
+  get("GET /api/v1/notifications/requests"),
+  ...notificationRequests.map(({ id }) =>
+    get(
+      "GET /api/v1/notifications/requests/{id}",
+      `/api/v1/notifications/requests/${id}`,
+    ),
+  ),
+  get("GET /api/v1/notifications/requests/merged"),
+  ...["accept", "dismiss"].flatMap((answer) => [
+    {
+      call: `POST /api/v1/notifications/requests/{id}/${answer}`,
+      path: `/api/v1/notifications/requests/7/${answer}`,
+      init: { method: "POST" },
+    },
+    {
+      call: `POST /api/v1/notifications/requests/${answer}`,
+      path: `/api/v1/notifications/requests/${answer}`,
+      init: { method: "POST", body: new URLSearchParams({ "id[]": "7" }) },
+    },
+  ]),
   ...notificationGroups.map(({ key }) =>
     get(
       "GET /api/v2/notifications/{group_key}",
@@ -969,6 +1041,12 @@ export const ANSWER_SCHEMAS = {
     maxProperties: 0,
   },
   "POST /api/v1/notifications/clear": { type: "object", maxProperties: 0 },
+  ...Object.fromEntries(
+    ["accept", "dismiss", "{id}/accept", "{id}/dismiss"].map((call) => [
+      `POST /api/v1/notifications/requests/${call}`,
+      { type: "object", maxProperties: 0 },
+    ]),
+  ),
   "POST /api/v2/notifications/{group_key}/dismiss": {
     type: "object",
     maxProperties: 0,
