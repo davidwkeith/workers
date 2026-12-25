@@ -108,6 +108,73 @@ export interface BackendNotificationQuery extends BackendPageQuery {
    * leave the others out in any case. Absent: all types.
    */
   readonly types?: readonly (typeof NOTIFICATION_TYPES)[number][];
+  /**
+   * Only those that this actor IRI caused. A backend that can, fills the page
+   * with them, as with `types`.
+   */
+  readonly actor?: string;
+  /** Also those that wait in a {@link BackendNotificationRequest}. */
+  readonly includeFiltered?: boolean;
+}
+
+/** What to do with a notification: show it, put it in a request, or neither. */
+export type BackendPolicyValue = "accept" | "filter" | "drop";
+
+/**
+ * What to do with the notifications of each kind of account, when they arrive.
+ * More than one kind can fit; then `drop` wins over `filter`. An account that the
+ * owner follows is only ever a `notFollowers`.
+ */
+export interface BackendNotificationPolicy {
+  readonly notFollowing: BackendPolicyValue;
+  /** Accounts that do not follow the owner, or for less than 3 days. */
+  readonly notFollowers: BackendPolicyValue;
+  /** Accounts that are less than 30 days old. */
+  readonly newAccounts: BackendPolicyValue;
+  /** Direct mentions that answer no direct post of the owner to the account. */
+  readonly privateMentions: BackendPolicyValue;
+  /** Accounts that a moderator limited. */
+  readonly limitedAccounts: BackendPolicyValue;
+}
+
+export interface BackendPolicyState {
+  readonly policy: BackendNotificationPolicy;
+  readonly pendingRequests: number;
+  /** The notifications in all of the requests. */
+  readonly pendingNotifications: number;
+}
+
+/** The notifications of one account that the policy keeps out of the list. */
+export interface BackendNotificationRequest {
+  /** Digits, larger for a later request. */
+  readonly id: string;
+  readonly profile: BackendActorProfile;
+  readonly count: number;
+  /** When its first and its last notification arrived, in ms since the epoch. */
+  readonly firstAt: number;
+  readonly lastAt: number;
+  /** Its last mention, when it has one. */
+  readonly post?: BackendEntry;
+}
+
+/** The notification policy of the owner, and what it keeps out of the list. */
+export interface BackendNotificationFilter {
+  policy(): Promise<BackendPolicyState>;
+  /** Change what is given, for the notifications that arrive from now on. */
+  setPolicy(
+    change: Partial<BackendNotificationPolicy>,
+  ): Promise<BackendPolicyState>;
+  /** The latest first. */
+  requests(
+    query: BackendPageQuery,
+  ): Promise<BackendCursorPage<BackendNotificationRequest>>;
+  request(id: string): Promise<BackendNotificationRequest | null>;
+  /**
+   * `accept` puts the notifications in the list, and also each later one of the
+   * account, whatever the policy says. `dismiss` takes them away for good. Both
+   * are done when this resolves with the number of the requests that it found.
+   */
+  answer(ids: readonly string[], answer: "accept" | "dismiss"): Promise<number>;
 }
 
 /** Which notifications `GET /api/v1/notifications/unread_count` counts. */
@@ -127,8 +194,6 @@ export const GROUPED_TYPES = ["favourite", "reblog", "follow"] as const;
 
 /** One page of groups, or what `v2/notifications/unread_count` counts. */
 export interface BackendGroupQuery extends BackendNotificationQuery {
-  /** Only what this actor IRI caused. It also makes the counts smaller. */
-  readonly actor?: string;
   /** Make groups of these types alone. Absent: of all {@link GROUPED_TYPES}. */
   readonly groupedTypes?: readonly (typeof GROUPED_TYPES)[number][];
 }
@@ -319,6 +384,8 @@ export interface BackendPublicFilter {
     readonly all: readonly string[];
     readonly none: readonly string[];
   };
+  /** Only posts with a link to this address. */
+  readonly link?: string;
 }
 
 /** A hashtag, as the owner sees it. */
@@ -659,6 +726,11 @@ export interface MastodonBackend {
   dismissNotification?(id: string): Promise<boolean>;
   /** The same for every entry that is there now. */
   clearNotifications?(): Promise<void>;
+  /**
+   * The notification policy. Optional: without it the policy shows everything
+   * and cannot be changed. What it writes is `allowWrites`-gated.
+   */
+  readonly notificationFilter?: BackendNotificationFilter;
   /**
    * Newest-first page of the {@link notifications} in groups. A group is in the
    * list once, where its newest entry is, with the count of all its entries.

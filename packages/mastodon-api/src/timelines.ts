@@ -104,6 +104,18 @@ export function handlePublicTimeline(ctx: RouteContext): Promise<Response> {
   );
 }
 
+/**
+ * `GET /api/v1/timelines/link?url=…` — those of them with a link to an address.
+ * Mastodon answers `404` for one that is not in its trends, which are not here.
+ */
+export async function handleLinkTimeline(ctx: RouteContext): Promise<Response> {
+  const link = ctx.url.searchParams.get("url") ?? "";
+  if (!/^https?:/i.test(link) || !URL.canParse(link)) return recordNotFound();
+  return timeline(ctx, (backend, query) =>
+    backend.publicTimeline?.(query, { link }),
+  );
+}
+
 /** `GET /api/v1/timelines/tag/:hashtag` — those of them with a hashtag. */
 export async function handleTagTimeline(
   ctx: RouteContext,

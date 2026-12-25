@@ -108,6 +108,10 @@ Also contributes a read-only `@dwk/mcp` tool (`createActivitypubMcpTools` →
   again before each try. The encryption, the message and the D1 table are
   `@dwk/mastodon-api`'s (`createPushSender`). Never log a push address: it names
   the owner's device. Log only the host.
+- **Notification policy.** `notification-policy.ts` decides when an activity arrives,
+  and keeps the result in `inbox.filtered`. A new read of notifications MUST go
+  through `#shownNotifications`, which leaves the filtered ones out. In the alarm
+  `#config` can be `null`: the held ones are decided there, so do not read it.
 - **Grouped notifications.** `notification-groups.ts` finds the rows of a group from
   its key, and stores nothing. Apps keep the keys, so never change how one is made.
   Read `inbox` there through `INBOX`, which names the index: without it, SQLite

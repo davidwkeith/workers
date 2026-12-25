@@ -23,6 +23,7 @@ import {
   renderNotifications,
   unreadQuery,
   wantedTypes,
+  wantsFiltered,
 } from "./notifications.js";
 import { buildLinkHeader, pageQuery } from "./pagination.js";
 
@@ -152,6 +153,7 @@ export async function handleGroupedNotifications(
       ...pageQuery(ctx.url, LIMITS, ctx.config.pageSize?.max),
       types,
       actor,
+      ...(wantsFiltered(params) ? { includeFiltered: true } : {}),
       groupedTypes: groupedTypes(params),
     },
   );

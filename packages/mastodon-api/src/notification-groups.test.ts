@@ -177,6 +177,7 @@ describe("GET /api/v2/notifications, with groups", () => {
           sinceId: "1",
           types: ["reblog"],
           actor: BOB,
+          includeFiltered: true,
           groupedTypes: ["reblog"],
         },
       ],
