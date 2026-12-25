@@ -168,9 +168,9 @@
       "standard": "WebSub",
       "suites": {
         "websub.rocks/hub": {
-          "status": "pending",
+          "status": "passing",
           "report": null,
-          "lastRun": null,
+          "lastRun": "2026-12-25T04:10:44Z",
           "targets": {
             "node": {
               "status": "pending",

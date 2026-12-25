@@ -177,6 +177,28 @@ const list = {
   exclusive: false,
 };
 
+const scheduledStatus = {
+  id: "1",
+  scheduledAt: AT,
+  input: {
+    status: "Later",
+    visibility: "private",
+    inReplyToId: "100",
+    spoilerText: "Content warning",
+    sensitive: true,
+    pictures: [
+      {
+        url: `${ORIGIN}/api/v1/media/files/${"0".repeat(32)}.png`,
+        mediaType: "image/png",
+        width: 4,
+        height: 2,
+        description: "Alternative text",
+        focus: [0, 0.5],
+      },
+    ],
+  },
+};
+
 const page = (entries) => async () => ({ entries });
 
 /** @type {import("../../packages/mastodon-api/src/backend.js").MastodonBackend} */
@@ -211,6 +233,16 @@ const backend = {
     add: async () => null,
     remove: async () => {},
     timeline: page([timeline[1]]),
+  },
+  scheduled: {
+    create: async (input, scheduledAt) => ({ id: "1", scheduledAt, input }),
+    page: page([scheduledStatus]),
+    get: async () => scheduledStatus,
+    reschedule: async (_id, scheduledAt) => ({
+      ...scheduledStatus,
+      scheduledAt,
+    }),
+    cancel: async () => scheduledStatus,
   },
   notifications: page(notifications),
   notification: async (id) =>
@@ -460,6 +492,8 @@ const FILTER = "/api/v2/filters";
 const filterPath = (answers) => `${FILTER}/${answers[`POST ${FILTER}`].id}`;
 const filterPartPath = (part) => (answers) =>
   `${FILTER}/${part}/${answers[`POST ${FILTER}/{filter_id}/${part}`].id}`;
+const olderFilterPath = (answers) =>
+  `/api/v1/filters/${answers["POST /api/v1/filters"].id}`;
 
 /** @type {Sample[]} */
 export const SAMPLES = [
@@ -656,7 +690,27 @@ export const SAMPLES = [
     path: `/api/v1/follow_requests/${REMOTE_ACCOUNT_ID}/reject`,
     init: { method: "POST" },
   },
+  // One keyword of the filter is one filter here.
   get("GET /api/v1/filters"),
+  {
+    call: "POST /api/v1/filters",
+    path: "/api/v1/filters",
+    init: json({ phrase: "old", context: ["home"], expires_in: 3600 }),
+  },
+  { call: "GET /api/v1/filters/{id}", path: olderFilterPath },
+  {
+    call: "PUT /api/v1/filters/{id}",
+    path: olderFilterPath,
+    init: {
+      ...json({ phrase: "older", context: ["home"], irreversible: true }),
+      method: "PUT",
+    },
+  },
+  {
+    call: "DELETE /api/v1/filters/{id}",
+    path: olderFilterPath,
+    init: { method: "DELETE" },
+  },
   get("GET /api/v2/filters"),
   { call: `GET ${FILTER}/{id}`, path: filterPath },
   ...["keywords", "statuses"].flatMap((part) => [
@@ -684,6 +738,21 @@ export const SAMPLES = [
   {
     call: `DELETE ${FILTER}/{id}`,
     path: filterPath,
+    init: { method: "DELETE" },
+  },
+  get("GET /api/v1/scheduled_statuses"),
+  get("GET /api/v1/scheduled_statuses/{id}", "/api/v1/scheduled_statuses/1"),
+  {
+    call: "PUT /api/v1/scheduled_statuses/{id}",
+    path: "/api/v1/scheduled_statuses/1",
+    init: {
+      ...json({ scheduled_at: "2030-01-01T00:00:00.000Z" }),
+      method: "PUT",
+    },
+  },
+  {
+    call: "DELETE /api/v1/scheduled_statuses/{id}",
+    path: "/api/v1/scheduled_statuses/1",
     init: { method: "DELETE" },
   },
   get("GET /api/v1/lists"),
@@ -758,7 +827,12 @@ export const ANSWER_SCHEMAS = {
   "DELETE /api/v1/domain_blocks": { type: "object", maxProperties: 0 },
   "POST /api/v1/lists/{id}/accounts": { type: "object", maxProperties: 0 },
   "DELETE /api/v1/lists/{id}/accounts": { type: "object", maxProperties: 0 },
-  // The schema also permits a ScheduledStatus, which no sample asks for.
+  "DELETE /api/v1/scheduled_statuses/{id}": {
+    type: "object",
+    maxProperties: 0,
+  },
+  // The schema also permits a ScheduledStatus, which no sample asks for here:
+  // the samples of `scheduled_statuses` have its shape.
   "POST /api/v1/statuses": ref("Status"),
   // The schema gives no shape; the documentation says an empty object.
   "DELETE /api/v1/push/subscription": { type: "object", maxProperties: 0 },
@@ -767,6 +841,7 @@ export const ANSWER_SCHEMAS = {
     maxProperties: 0,
   },
   "POST /api/v1/notifications/clear": { type: "object", maxProperties: 0 },
+  "DELETE /api/v1/filters/{id}": { type: "object", maxProperties: 0 },
   [`DELETE ${FILTER}/{id}`]: { type: "object", maxProperties: 0 },
   [`DELETE ${FILTER}/keywords/{id}`]: { type: "object", maxProperties: 0 },
   [`DELETE ${FILTER}/statuses/{id}`]: { type: "object", maxProperties: 0 },

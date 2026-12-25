@@ -240,6 +240,21 @@ In Ice Cubes, and then in Tusky, with `allowWrites` on:
       timeline either.
 - [ ] Delete the list. The accounts are in the home timeline again.
 
+## Scheduled posts (not run yet)
+
+In Tusky and then in Phanpy, with `allowWrites` on. Ice Cubes cannot schedule a post
+on the server. Another account on a Mastodon server follows the owner.
+
+- [ ] Write a post with a picture, and schedule it for 10 minutes from now. It is in
+      the list of scheduled posts, and not on the profile.
+- [ ] After that time it is in the home timeline of the other account, one time, with
+      the picture. It is no longer in the list of scheduled posts.
+- [ ] Schedule a post, and change its text and its time in the app: only the new one
+      is in the list, and only that one goes out.
+- [ ] Schedule a post for 6 minutes from now, and delete it: it never goes out.
+- [ ] Schedule a post for 2 minutes from now: the app does not permit it, or shows
+      "The scheduled date must be in the future".
+
 ## Block a server (not run yet)
 
 With `allowWrites` on, in Tusky (**Mute** and the name of the server, in the menu of
