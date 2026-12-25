@@ -1,7 +1,6 @@
 {
   "name": "@dwk/atproto-oauth",
   "version": "0.0.0",
-  "private": true,
   "description": "Sign in to a site with an Atmosphere (Bluesky) handle: an AT Protocol OAuth client with PAR, PKCE, and DPoP.",
   "keywords": [
     "atproto",
