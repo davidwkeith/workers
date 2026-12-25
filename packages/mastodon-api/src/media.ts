@@ -14,7 +14,11 @@
  * @see spec/packages/mastodon-api.md § Pictures
  */
 
-import type { BackendEntry, BackendPicture } from "./backend.js";
+import type {
+  BackendEntry,
+  BackendPicture,
+  BackendPublishInput,
+} from "./backend.js";
 import type { MastodonApiConfig } from "./config.js";
 import { attachmentList, mediaAttachmentEntity } from "./entities.js";
 import { recordNotFound, unprocessable } from "./errors.js";
@@ -83,15 +87,23 @@ export function ownPictureIds(
   );
 }
 
-function pictureEntity(
-  config: MastodonApiConfig,
-  picture: StoredPicture,
+/** The pictures from here in a post that is not out yet, with their ids. */
+export function inputPictures(
+  { baseUrl }: MastodonApiConfig,
+  { pictures = [] }: BackendPublishInput,
+): { readonly id: string; readonly picture: BackendPicture }[] {
+  return pictures.flatMap((picture) => {
+    const id = pictureId(picture.url, baseUrl);
+    return id ? [{ id, picture }] : [];
+  });
+}
+
+/** The `MediaAttachment` of a picture from here. */
+export function pictureEntity(
+  id: string,
+  { url, mediaType, width, height, description, focus }: BackendPicture,
 ): Record<string, unknown> {
-  const { url, mediaType, width, height, description, focus } = backendPicture(
-    config,
-    picture,
-  );
-  return mediaAttachmentEntity(picture.id, url, {
+  return mediaAttachmentEntity(id, url, {
     type: "Image",
     mediaType,
     width,
@@ -209,7 +221,9 @@ export async function handleUploadMedia(ctx: RouteContext): Promise<Response> {
   });
   if (typeof picture === "string") return invalid(picture);
   await sweep(store);
-  return Response.json(pictureEntity(ctx.config, picture));
+  return Response.json(
+    pictureEntity(picture.id, backendPicture(ctx.config, picture)),
+  );
 }
 
 /** Delete old files on the side. The request that does it must not fail. */
@@ -245,7 +259,9 @@ export async function handleMedia(
     picture = await store.get(id, nowSeconds());
   }
   return picture
-    ? Response.json(pictureEntity(ctx.config, picture))
+    ? Response.json(
+        pictureEntity(picture.id, backendPicture(ctx.config, picture)),
+      )
     : recordNotFound();
 }
 

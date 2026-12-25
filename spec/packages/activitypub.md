@@ -1013,6 +1013,30 @@ in the DO, with no fetch, and nothing is sent to anyone.
   its own, or what it relayed as a group. The profile of the account, the
   notifications and the public timelines do not change.
 
+## Scheduled posts
+
+A post from a Mastodon app that goes out later
+([`@dwk/mastodon-api`](mastodon-api.md#scheduled-posts)) is a row of
+`scheduled_post` until then (`client-scheduled.ts`). It is in no other table, so no
+collection, count, search or timeline can show it.
+
+- `__client/scheduled` lists, makes, moves and drops them. A write needs the publish
+  marker, like the other client writes.
+- The row has the whole body of `__client/publish`. The adapter makes it when the
+  post is scheduled: it looks up the handles and the post that a reply answers. Thus
+  the alarm needs no other server to publish.
+- The table is one of the queues that arm the alarm. When the time comes, one
+  transaction deletes the row, inserts the `Create` in the outbox and queues its
+  deliveries. So a second alarm finds nothing to do, and a run that dies halfway
+  publishes nothing. The id of the activity is chosen when the post is scheduled,
+  and the outbox has each id one time.
+- `published` is the time when the post went out, not the time that the owner chose.
+  An alarm can be some seconds late.
+- A post that cannot be stored waits 5 minutes and is tried again. It does not hold
+  up the others. The log event is `activitypub.scheduled_post.failed`.
+- The addresses of the actor are kept in `kv` (`iris`), because an alarm can start
+  with no request and thus no config.
+
 ## Multi-platform interop (design)
 
 v1 interop targets Mastodon. The approved design for interoperating with

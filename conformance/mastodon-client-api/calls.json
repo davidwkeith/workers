@@ -128,12 +128,6 @@
     "reports": {
       "POST /api/v1/reports": "planned"
     },
-    "scheduled_statuses": {
-      "GET /api/v1/scheduled_statuses": "planned",
-      "GET /api/v1/scheduled_statuses/{id}": "planned",
-      "PUT /api/v1/scheduled_statuses/{id}": "planned",
-      "DELETE /api/v1/scheduled_statuses/{id}": "planned"
-    },
     "statuses": {
       "PUT /api/v1/statuses/{id}/interaction_policy": "planned (new in 4.5.0)",
       "GET /api/v1/statuses/{id}/quotes": "planned (new in 4.5.0)",
