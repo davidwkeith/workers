@@ -14,6 +14,7 @@
 
 import { htmlToMarkdown, markdownToHtml } from "@dwk/mastodon-api";
 import type {
+  BackendAccountSettings,
   BackendOwnerProfile,
   BackendProfileUpdate,
 } from "@dwk/mastodon-api";
@@ -193,9 +194,10 @@ export function profileEditChange(
     ...(fields !== undefined
       ? { fields: unlessSame(fields, configured.fields) }
       : {}),
-    // A client sends a picture only when the owner chose a new one.
-    ...(avatar ? { icon: image(avatar) } : {}),
-    ...(header ? { image: image(header) } : {}),
+    // A client sends a picture only when the owner chose a new one, and `null`
+    // when the owner takes it away.
+    ...(avatar !== undefined ? { icon: avatar && image(avatar) } : {}),
+    ...(header !== undefined ? { image: header && image(header) } : {}),
   };
 }
 
@@ -250,6 +252,20 @@ export function ownerProfile(
     ...(edit?.icon ? { avatar: edit.icon.url } : {}),
     ...(edit?.image ? { header: edit.image.url } : {}),
     source: { note: edit?.note ?? configured.note, fields },
+  };
+}
+
+/** What the actor document says about the account, as the client API needs it. */
+export function accountSettings(actor: ActorProfile): BackendAccountSettings {
+  const { showFeatured, showMedia, showRepliesInMedia } = actor;
+  return {
+    locked: actor.manuallyApprovesFollowers ?? false,
+    discoverable: actor.discoverable ?? true,
+    ...(showFeatured !== undefined ? { showFeatured } : {}),
+    ...(showMedia !== undefined ? { showMedia } : {}),
+    ...(showRepliesInMedia !== undefined
+      ? { showMediaReplies: showRepliesInMedia }
+      : {}),
   };
 }
 

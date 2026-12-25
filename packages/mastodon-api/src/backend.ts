@@ -61,8 +61,9 @@ export interface BackendOwnerProfile {
 }
 
 /**
- * What the owner changed in `PATCH /api/v1/accounts/update_credentials`, as
- * typed. An absent member stays as it is; `fields` replaces all of them.
+ * What the owner changed with `PATCH /api/v1/accounts/update_credentials` or the
+ * calls under `/api/v1/profile`, as typed. An absent member stays as it is;
+ * `fields` replaces all of them.
  */
 export interface BackendProfileUpdate {
   /** Empty for none, which shows the username. */
@@ -70,8 +71,22 @@ export interface BackendProfileUpdate {
   /** Markdown. */
   readonly note?: string;
   readonly fields?: readonly BackendProfileField[];
-  readonly avatar?: BackendPicture;
-  readonly header?: BackendPicture;
+  /** `null` takes the uploaded one away, so that the configured one shows. */
+  readonly avatar?: BackendPicture | null;
+  /** As {@link avatar}. */
+  readonly header?: BackendPicture | null;
+}
+
+/** What the account publishes about itself. An app cannot change it here. */
+export interface BackendAccountSettings {
+  /** Whether the owner approves each follower. Default: no. */
+  readonly locked?: boolean;
+  /** Whether the account wants to be found. Default: yes. */
+  readonly discoverable?: boolean;
+  /** Which tabs the profile has. Default: all, with replies. */
+  readonly showFeatured?: boolean;
+  readonly showMedia?: boolean;
+  readonly showMediaReplies?: boolean;
 }
 
 /** Actor profile + live counts. */
@@ -82,6 +97,7 @@ export interface BackendAccount {
    * the backend has none of its own.
    */
   readonly profile?: BackendOwnerProfile;
+  readonly settings?: BackendAccountSettings;
 }
 
 export interface BackendPageQuery {

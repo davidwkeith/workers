@@ -157,6 +157,26 @@ With `allowWrites: true` in the config, an app that the owner approved with the
 Without it, each of these answers `404`. A stolen token can then do these things
 too, until you revoke it.
 
+## Profile edits (opt-in)
+
+With a backend that has `updateProfile`, an app with the `write` scope can change
+your profile. For `@dwk/activitypub`, that is
+[`editableProfile`](../activitypub/README.md#edit-the-profile-from-an-app), and
+`allowWrites` is not necessary.
+
+- `PATCH /api/v1/accounts/update_credentials`, or the newer
+  [`PATCH /api/v1/profile`](https://docs.joinmastodon.org/methods/profile/):
+  the display name, the bio, the profile fields, the avatar and the header. Both
+  change the same profile
+- `DELETE /api/v1/profile/avatar` and `DELETE /api/v1/profile/header`: take away the
+  picture that you uploaded. The one in your configuration then shows again. To have
+  no picture at all, take it out of the configuration too
+
+An app cannot change the other settings, such as follower approval, or the
+alternative text of the two pictures. It gets no error for them, and the answer shows
+the values that apply. `GET /api/v1/profile` gives the current values, also without
+the opt-in.
+
 ## Push notifications (opt-in)
 
 With `webPush` in the config, an app can subscribe to

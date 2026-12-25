@@ -1,14 +1,16 @@
 /**
- * `PATCH /api/v1/accounts/update_credentials` — the owner edits the profile.
+ * The owner edits the profile: `PATCH /api/v1/accounts/update_credentials`, and
+ * the newer `PATCH /api/v1/profile` and `DELETE /api/v1/profile/avatar` and
+ * `/header`. All of them change the one profile that the backend stores.
  *
- * Opt-in: the route exists only when the backend has `updateProfile`. It needs
+ * Opt-in: the routes exist only when the backend has `updateProfile`. They need
  * the owner's own token with the `write:accounts` scope, like the other writes.
  *
- * It changes the display name, the bio (Markdown) and the profile fields. A
+ * An edit changes the display name, the bio (Markdown) and the profile fields. A
  * client sends every setting of its edit screen in one request (Ice Cubes does),
- * so the settings this deployment does not have (`locked`, `bot`,
- * `discoverable`, `source[…]`) are left out and not refused: the answer shows
- * what they really are.
+ * so the settings that an app cannot change here (`locked`, `bot`,
+ * `discoverable`, `avatar_description`, `source[…]`) are left out and not
+ * refused: the answer shows what they really are.
  *
  * A new avatar or header needs the `MEDIA` bucket. Without it a picture is
  * refused, because a client sends one alone, and a `200` would say that it was
@@ -17,7 +19,7 @@
  * @see spec/packages/mastodon-api.md § Write surface
  */
 
-import { ownerCredentialAccount } from "./accounts.js";
+import { ownerCredentialAccount, ownerProfile } from "./accounts.js";
 import { authenticateBearer, tokenHasScope } from "./auth.js";
 import type {
   BackendPicture,
@@ -61,6 +63,7 @@ const FIELD_KEY = /^fields_attributes\[(\d{1,4})\]\[(name|value)\]$/;
 
 /** The pictures of a profile, by the name of their parameter. */
 const PICTURES = ["avatar", "header"] as const;
+type PictureName = (typeof PICTURES)[number];
 
 /**
  * The body as JSON would have it: a form's field keys become an object. Else
@@ -168,19 +171,19 @@ function readUpdate(
   };
 }
 
+/** What to store, and the pictures that were saved for it. */
+interface ProfileChange {
+  readonly update: BackendProfileUpdate;
+  readonly pictureIds: readonly string[];
+}
+
 /** Store the new avatar and header, or answer why they are refused. */
 async function savePictures(
   { config }: RouteContext,
   store: MediaStore | null,
   body: Record<string, unknown>,
-): Promise<
-  | {
-      readonly update: Pick<BackendProfileUpdate, "avatar" | "header">;
-      readonly ids: readonly string[];
-    }
-  | string
-> {
-  const saved: [(typeof PICTURES)[number], StoredPicture][] = [];
+): Promise<ProfileChange | string> {
+  const saved: [PictureName, StoredPicture][] = [];
   for (const name of PICTURES) {
     const file = body[name];
     if (!file) continue;
@@ -197,17 +200,36 @@ async function savePictures(
   }
   // Only now: when the second one is refused, the first one stays unused and is
   // deleted like any other.
-  const update: Partial<Record<(typeof PICTURES)[number], BackendPicture>> = {};
+  const update: Partial<Record<PictureName, BackendPicture>> = {};
   for (const [name, picture] of saved) {
     await store?.claim([picture.id], name, nowSeconds());
     update[name] = backendPicture(config, picture);
   }
-  return { update, ids: saved.map(([, { id }]) => id) };
+  return { update, pictureIds: saved.map(([, { id }]) => id) };
 }
 
-/** `PATCH /api/v1/accounts/update_credentials`. */
-export async function handleUpdateCredentials(
+/** The change that the body asks for, or why it is refused. */
+async function readChange(
   ctx: RouteContext,
+  store: MediaStore | null,
+): Promise<ProfileChange | string> {
+  const body = await readBody(ctx.request);
+  if (typeof body === "string") return body;
+  const text = readUpdate(body);
+  if (typeof text === "string") return text;
+  const pictures = await savePictures(ctx, store, body);
+  if (typeof pictures === "string") return pictures;
+  return { ...pictures, update: { ...text, ...pictures.update } };
+}
+
+/**
+ * What all these calls do: check the token, let `read` say what to change, store
+ * it, and answer with what `entity` then shows.
+ */
+async function changeProfile(
+  ctx: RouteContext,
+  read: typeof readChange,
+  entity: (ctx: RouteContext) => Promise<Record<string, unknown>>,
 ): Promise<Response> {
   const { backend } = ctx.config;
   if (!backend?.updateProfile) return recordNotFound();
@@ -221,38 +243,63 @@ export async function handleUpdateCredentials(
     return insufficientScope();
   }
 
-  const body = await readBody(ctx.request);
-  if (typeof body === "string") {
-    return unprocessable(`Validation failed: ${body}`);
-  }
-  const text = readUpdate(body);
-  if (typeof text === "string") {
-    return unprocessable(`Validation failed: ${text}`);
-  }
   const store = createMediaStore(ctx.env);
-  const pictures = await savePictures(ctx, store, body);
-  if (typeof pictures === "string") {
-    return unprocessable(`Validation failed: ${pictures}`);
+  const change = await read(ctx, store);
+  if (typeof change === "string") {
+    return unprocessable(`Validation failed: ${change}`);
   }
-  const update = { ...text, ...pictures.update };
+  const { update, pictureIds } = change;
   if (Object.keys(update).length > 0) {
+    // Read before the save: a picture that another request stores after this one
+    // must stay.
+    const replaced: string[] = [];
+    for (const name of PICTURES) {
+      if (update[name] === undefined) continue;
+      replaced.push(...((await store?.claimed(name)) ?? []));
+    }
     try {
       await backend.updateProfile(update);
     } catch (error) {
       if (error instanceof RetryLaterError) {
         // Nothing was stored, and the client sends the pictures again.
-        await store?.release(pictures.ids, nowSeconds());
+        await store?.release(pictureIds, nowSeconds());
         return mastodonError(503, error.message);
       }
       throw error;
     }
-    // The profile has the new pictures, so nothing needs the ones before them.
-    for (const name of PICTURES) {
-      if (update[name]) {
-        await store?.releaseClaim(name, nowSeconds(), pictures.ids);
-      }
+    // The profile has the new pictures or none, so nothing needs the ones before.
+    if (store && (update.avatar !== undefined || update.header !== undefined)) {
+      await store.release(
+        replaced.filter((id) => !pictureIds.includes(id)),
+        nowSeconds(),
+      );
+      await sweep(store);
     }
-    if (store && pictures.ids.length > 0) await sweep(store);
   }
-  return Response.json(await ownerCredentialAccount(ctx));
+  return Response.json(await entity(ctx));
+}
+
+/** `PATCH /api/v1/accounts/update_credentials`. */
+export function handleUpdateCredentials(ctx: RouteContext): Promise<Response> {
+  return changeProfile(ctx, readChange, ownerCredentialAccount);
+}
+
+/** `PATCH /api/v1/profile`: the same change with a different answer. */
+export function handleUpdateProfile(ctx: RouteContext): Promise<Response> {
+  return changeProfile(ctx, readChange, ownerProfile);
+}
+
+/**
+ * `DELETE /api/v1/profile/avatar` and `/header`: the configured picture shows
+ * again, or none. Also fine when the owner uploaded none, as in Mastodon.
+ */
+export function handleRemovePicture(
+  ctx: RouteContext,
+  name: PictureName,
+): Promise<Response> {
+  return changeProfile(
+    ctx,
+    async () => ({ update: { [name]: null }, pictureIds: [] }),
+    ownerCredentialAccount,
+  );
 }

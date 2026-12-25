@@ -242,8 +242,8 @@ week for Mastodon).
 
 With `editableProfile` (default `false`), `createActivitypubMastodonApi` lets the
 owner change the display name, the bio, the profile fields, the avatar and the
-header from a client app (`PATCH /api/v1/accounts/update_credentials`,
-`spec/packages/mastodon-api.md`).
+header from a client app (`PATCH /api/v1/accounts/update_credentials` and the
+calls under `/api/v1/profile`, `spec/packages/mastodon-api.md`).
 
 - The DO stores the edit (`kv` `profileEdit`: `name`, `note` as Markdown,
   `fields`, and `icon` and `image` as `{url, mediaType}`) behind an
@@ -252,8 +252,9 @@ header from a client app (`PATCH /api/v1/accounts/update_credentials`,
 - **The edit wins over the config, part by part.** Only a part that differs
   from the config is stored; the others follow later changes of the config. A
   part saved with the config's own text is removed from the edit. A picture
-  stays until another one replaces it. With the option off, the config is
-  served, and the edit is kept but not used.
+  stays until another one replaces it, or until the owner takes it away: then
+  the config's own picture shows again, or none. With the option off, the config
+  is served, and the edit is kept but not used.
 - The actor document, the client API and the `Update` MUST show the same
   profile. The front door reads the edit from the DO for each request of the
   actor document, and answers `503` when it cannot: the configured profile in
@@ -264,6 +265,9 @@ header from a client app (`PATCH /api/v1/accounts/update_credentials`,
   was on in the last report it accepted, so an isolate of a previous deploy, with
   the option on or off, MUST NOT undo the edit or bring it back. A save that such
   an isolate makes is refused, and the client API answers `503`.
+- With or without the option, the client API gets `manuallyApprovesFollowers`,
+  `discoverable` and the profile-preference flags of the actor document
+  (`BackendAccount.settings`), so that an app shows what other servers see.
 - While no edit is stored, the recorded profile MUST be the same as without the
   option, so that turning it on sends nothing.
 
@@ -1151,10 +1155,12 @@ sent to anyone: the actor document does not have them, and neither has the outbo
 - **`client_featured_tag`** has the `hashtagKey` and the name as the owner gave it.
   `__client/featured_tags` reads and changes them. The count of each one passes the
   owner's rows of `post_tag` through `#publicPost`, so it has only what anyone can read.
-  With `suggested=1` it has hashtags to feature, by the same rule.
+  Any app can ask for it, so the object keeps the counts in memory until the outbox has
+  a new row. With `suggested=1` it has hashtags to feature, by the same rule.
 - `__client/timeline` with `tagged` selects by hashtag in SQL, for the owner's own posts
   (`source=1`) or those of one `author`. A row without a hashtag, as a boost, is not in
-  it. It says nothing about who may see the post: these pages are for the owner alone.
+  it, and neither is a version that an edit replaced. It says nothing about who may see the
+  post: these pages are for the owner alone.
 
 ## Blocked servers
 

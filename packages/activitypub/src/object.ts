@@ -597,6 +597,16 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
   readonly #lists: ClientLists;
   /** The accounts and hashtags on the owner's profile. */
   readonly #featured: ClientFeatured;
+  /**
+   * The use of the featured hashtags in the owner's public posts, while the last
+   * outbox row is `version`: a new, edited or deleted post is always a new row.
+   * Any app can ask for these numbers, and to count them reads many posts.
+   */
+  #featuredUse = {
+    version: -1,
+    isPublic: new Map<number, boolean>(),
+    byTag: new Map<string, { posts: number; lastPostAt?: number }>(),
+  };
   /** The votes in polls. */
   readonly #polls: ClientPolls;
   readonly #streams: ClientStreams;
@@ -6075,16 +6085,49 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
 
   /** A featured hashtag, with its use in the owner's public posts. */
   #featuredTag({ id, tag, name }: FeaturedTagRow): BackendFeaturedHashtag {
-    const posts = this.#ownTaggedPosts(
-      `seq IN (SELECT seq FROM post_tag WHERE tag = ? AND source = 1)`,
-      tag,
+    const { version } = this.#sql
+      .exec<{ version: number }>(
+        `SELECT COALESCE(MAX(seq), 0) AS version FROM outbox`,
+      )
+      .one();
+    if (version !== this.#featuredUse.version) {
+      this.#featuredUse = { version, isPublic: new Map(), byTag: new Map() };
+    }
+    const { isPublic, byTag } = this.#featuredUse;
+    let use = byTag.get(tag);
+    if (!use) {
+      // One post can have more than one of the hashtags.
+      const rows = this.#sql
+        .exec<{ seq: number; at: number }>(
+          `SELECT seq, at FROM post_tag WHERE tag = ? AND source = 1
+             ORDER BY at DESC, seq DESC LIMIT ?`,
+          tag,
+          MAX_COUNTED_POSTS,
+        )
+        .toArray()
+        .filter(({ seq }) => {
+          const known = isPublic.get(seq) ?? this.#isPublicOwnRow(seq);
+          isPublic.set(seq, known);
+          return known;
+        });
+      use = { posts: rows.length, lastPostAt: rows[0]?.at };
+      byTag.set(tag, use);
+    }
+    return { id: String(id), name, ...use };
+  }
+
+  /** Whether an outbox row published a post that is public now. */
+  #isPublicOwnRow(seq: number): boolean {
+    const [row] = this.#sql
+      .exec<{ json: string }>(`SELECT json FROM outbox WHERE seq = ?`, seq)
+      .toArray();
+    return (
+      !!row &&
+      this.#publicPost(
+        { source: 1, seq },
+        JSON.parse(row.json) as ActivityObject,
+      ) !== null
     );
-    return {
-      id: String(id),
-      name,
-      posts: posts.length,
-      lastPostAt: posts[0]?.at,
-    };
   }
 
   /**
@@ -6093,12 +6136,19 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
    */
   #suggestedHashtags(): BackendHashtag[] {
     const uses = new Map<string, { name: string; posts: number }>();
-    const posts = this.#ownTaggedPosts(
-      `seq IN (SELECT seq FROM post_tag WHERE source = 1 AND at >= ?)`,
-      Date.now() - SUGGESTED_TAG_AGE_MS,
-    );
-    for (const { object } of posts) {
-      for (const [tag, name] of hashtagNames(object)) {
+    const rows = this.#sql
+      .exec<{ seq: number; json: string }>(
+        `SELECT seq, json FROM outbox
+           WHERE seq IN (SELECT seq FROM post_tag WHERE source = 1 AND at >= ?)
+           ORDER BY published_at DESC, seq DESC LIMIT ?`,
+        Date.now() - SUGGESTED_TAG_AGE_MS,
+        MAX_COUNTED_POSTS,
+      )
+      .toArray();
+    for (const { seq, json } of rows) {
+      const activity = JSON.parse(json) as ActivityObject;
+      const post = this.#publicPost({ source: 1, seq }, activity);
+      for (const [tag, name] of hashtagNames(post?.object)) {
         const use = uses.get(tag);
         // The latest spelling.
         uses.set(tag, {
@@ -6120,29 +6170,6 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         featuring: false,
         history: this.#hashtagHistory(tag),
       }));
-  }
-
-  /**
-   * The public posts of the owner among the `outbox` rows that `where` selects, the
-   * latest first. It reads a limited number of rows.
-   */
-  #ownTaggedPosts(
-    where: string,
-    value: string | number,
-  ): { at: number; object: JsonValue | undefined }[] {
-    return this.#sql
-      .exec<{ seq: number; at: number; json: string }>(
-        `SELECT seq, published_at AS at, json FROM outbox WHERE ${where}
-           ORDER BY published_at DESC, seq DESC LIMIT ?`,
-        value,
-        MAX_COUNTED_POSTS,
-      )
-      .toArray()
-      .flatMap(({ seq, at, json }) => {
-        const activity = JSON.parse(json) as ActivityObject;
-        const post = this.#publicPost({ source: 1, seq }, activity);
-        return post ? [{ at, object: post.object }] : [];
-      });
   }
 
   /**
@@ -6220,9 +6247,17 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       return post && isListedPublicly(current) ? post : null;
     }
     if (!isListedPublicly(activity as Record<string, JsonValue>)) return null;
+    return this.#isLastVersion(seq, activity) ? activity : null;
+  }
+
+  /** Whether no later inbox row has an edit of the post that this one has. */
+  #isLastVersion(seq: number, { object }: ActivityObject): boolean {
     // An edit that a group relayed must not hide the post while it is in doubt.
-    const held = this.#resolveLocalObject(id, this.#trustedRow());
-    return held?.source === 0 && held.seq === seq ? activity : null;
+    const held = this.#resolveLocalObject(
+      objectId(object) ?? "",
+      this.#trustedRow(),
+    );
+    return held?.source === 0 && held.seq === seq;
   }
 
   /**
@@ -7718,6 +7753,8 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
           };
           wanted =
             passesFilter(activity, isRelayer) &&
+            (!url.searchParams.has("tagged") ||
+              this.#isLastVersion(row.seq, activity)) &&
             !(isRelayer && this.#isBlocked(actorIri(activity.actor) ?? "")) &&
             (classification === "timeline" ||
               classification === "mention" ||
@@ -10255,7 +10292,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
   #stream(event: StreamEvent): void {
     const stored = this.#kvGet("streams");
     if (!stored) return;
-    const { actor, ...config } = JSON.parse(stored) as StreamSettings;
+    const { actor, settings, ...config } = JSON.parse(stored) as StreamSettings;
     this.#streams.emit(
       event,
       {
@@ -10268,6 +10305,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
             following: this.#count("following"),
             statuses: this.#countPosts(),
           },
+          ...(settings ? { settings } : {}),
           // `actor` is there only with `editableProfile`. The config is not, when
           // the alarm publishes a scheduled post.
           ...(actor

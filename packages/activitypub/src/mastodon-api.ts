@@ -19,6 +19,7 @@ import {
   RetryLaterError,
   MAX_PINNED_STATUSES,
   type BackendAccount,
+  type BackendAccountSettings,
   type BackendActorProfile,
   type BackendContext,
   type BackendEditInput,
@@ -84,6 +85,7 @@ import { createServerBlocks } from "./mastodon-server-blocks.js";
 import type { ActivityPubObject } from "./object.js";
 import { classifyActivity } from "./objects.js";
 import {
+  accountSettings,
   ownerProfile,
   profileEditChange,
   type ProfileEditRequest,
@@ -139,6 +141,8 @@ export interface StreamSettings extends Pick<
 > {
   /** Set while the owner can edit the profile: it then comes from here. */
   readonly actor?: ActorProfile;
+  /** Absent only when an earlier version stored this. */
+  readonly settings?: BackendAccountSettings;
 }
 
 /** What the owner did with a post (`#clientViewer`). */
@@ -1146,6 +1150,7 @@ export function buildMastodonBackend(options: {
           following: stats.following ?? 0,
           statuses: stats.statuses ?? 0,
         },
+        settings: accountSettings(config.actor),
         // While the owner cannot edit it here, the profile stays the one that
         // `mastodonConfig.account` gives.
         ...(config.editableProfile
@@ -1862,6 +1867,7 @@ function createStreams({
   const settings: StreamSettings = {
     account,
     baseUrl,
+    settings: accountSettings(config.actor),
     ...(config.editableProfile ? { actor: config.actor } : {}),
   };
   const call = async (

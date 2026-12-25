@@ -188,6 +188,39 @@ describe("featured hashtags", () => {
     expect((await tags())[1]).toEqual(["Web", 1]);
   });
 
+  it("counts again only after the owner's posts changed", async () => {
+    const owner = await makeAuthor();
+    const { featured, post, tags } = owner;
+    await featured.addHashtag("web");
+    await featured.addHashtag("fig");
+    const first = await post("one #web #fig");
+    const once = [
+      ["web", 1],
+      ["fig", 1],
+    ];
+    expect(await tags()).toEqual(once);
+    // Behind the back of the object, to see that it does not read the posts again.
+    const index = await owner.sql<Json>(`SELECT * FROM post_tag`);
+    await owner.sql(`DELETE FROM post_tag`);
+    expect(await tags()).toEqual(once);
+    for (const { source, seq, tag, at } of index) {
+      await owner.sql(
+        `INSERT INTO post_tag (source, seq, tag, at) VALUES (?, ?, ?, ?)`,
+        ...[source, seq, tag, at],
+      );
+    }
+    await post("two #web");
+    expect(await tags()).toEqual([
+      ["web", 2],
+      ["fig", 1],
+    ]);
+    await owner.backend.deleteStatus!(first);
+    expect(await tags()).toEqual([
+      ["web", 1],
+      ["fig", 0],
+    ]);
+  });
+
   it("counts an edited post by the hashtags that it has now", async () => {
     const owner = await makeAuthor();
     const id = await owner.post("before #web");
@@ -214,12 +247,15 @@ describe("featured hashtags", () => {
     const edited = await post("two #web");
     await post("three #fig", { visibility: "private" });
     await backend.editStatus!(edited, { status: "now #fig" });
-    const send = async (content: string, tag: string) => {
-      const id = `${ALICE}/${content}`;
+    const send = async (
+      content: string,
+      tag: string,
+      { id = `${ALICE}/${content}`, type = "Create" } = {},
+    ) => {
       const to = ["https://www.w3.org/ns/activitystreams#Public"];
       await owner.receive({
-        id: `${id}/activity`,
-        type: "Create",
+        id: `${id}/${type}`,
+        type,
         actor: ALICE,
         to,
         object: {
@@ -235,6 +271,8 @@ describe("featured hashtags", () => {
     };
     const object = await send("hers", "#FIG");
     await send("other", "#jam");
+    await send("before", "#jam", { id: `${ALICE}/edited` });
+    await send("after", "#tea", { id: `${ALICE}/edited`, type: "Update" });
     const held = await backend.accountStatuses!(ALICE, { limit: 20 });
     await backend.setInteraction!(held.entries.at(-1)!.id, "reblog", true);
     await owner.receive({
@@ -249,6 +287,8 @@ describe("featured hashtags", () => {
     expect(mine.map(String).join()).toContain("now #fig");
     expect(await texts("web")).toEqual([]);
     expect(await texts("fig", ALICE)).toEqual(["hers"]);
+    expect(await texts("jam", ALICE)).toEqual(["other"]);
+    expect(await texts("tea", ALICE)).toEqual(["after"]);
     expect(await texts("nothing", ALICE)).toEqual([]);
   });
 
