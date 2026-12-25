@@ -15,6 +15,7 @@ import {
   vi,
 } from "vitest";
 
+import { emptyMastodonTables } from "../test/auth-db.js";
 import { objectId, type JsonValue } from "./as2.js";
 import {
   INTERNAL_HEADERS,
@@ -260,14 +261,7 @@ async function obtainAccessToken(
 }
 
 async function resetAuthDb(): Promise<void> {
-  for (const table of [
-    "mastodon_apps",
-    "mastodon_codes",
-    "mastodon_tokens",
-    "mastodon_markers",
-  ]) {
-    await testEnv.AUTH_DB.exec(`DROP TABLE IF EXISTS ${table}`);
-  }
+  await emptyMastodonTables(testEnv.AUTH_DB);
 }
 
 describe("createActivitypubMastodonApi", () => {

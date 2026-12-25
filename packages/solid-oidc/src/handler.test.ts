@@ -10,6 +10,7 @@ import {
   textToBase64url,
 } from "./encoding.js";
 import { SolidOidcLogEvent } from "./log.js";
+import { createCodeStore } from "./store.js";
 import type { SolidOidcConfig, SolidOidcEnv } from "./index.js";
 
 const testEnv = env as unknown as SolidOidcEnv;
@@ -319,6 +320,46 @@ describe("createSolidOidc — authorization-code + PKCE + DPoP flow", () => {
     expect(((await second.json()) as { error: string }).error).toBe(
       "invalid_grant",
     );
+  });
+
+  it("keeps a valid code when another sign-in gets its own", async () => {
+    let now = Date.now();
+    const handler = await makeHandler({ now: () => now });
+    const { verifier, challenge } = await pkce();
+    const first = await getCode(handler, challenge);
+    now += 31_000;
+    await getCode(handler, challenge);
+    const redeem = async (code: string) => {
+      const { proof } = await dpopProof("POST", `${ISSUER}/token`);
+      const response = await handler(
+        new Request(`${ISSUER}/token`, {
+          method: "POST",
+          headers: {
+            "content-type": "application/x-www-form-urlencoded",
+            DPoP: proof,
+          },
+          body: new URLSearchParams({
+            grant_type: "authorization_code",
+            code,
+            redirect_uri: REDIRECT,
+            client_id: CLIENT_ID,
+            code_verifier: verifier,
+          }),
+        }),
+        testEnv,
+        ctx,
+      );
+      return response.status;
+    };
+    expect(await redeem(first)).toBe(200);
+
+    // A code that expired goes when the next one is stored.
+    now += 24 * 60 * 60 * 1000;
+    await getCode(handler, challenge);
+    const rows = await testEnv.AUTH_DB.prepare(
+      "SELECT COUNT(*) AS n FROM solid_oidc_codes",
+    ).first<{ n: number }>();
+    expect(rows?.n).toBe(1);
   });
 
   it("requires a DPoP proof at the token endpoint", async () => {
@@ -662,6 +703,20 @@ describe("createSolidOidc — logger/metrics on token-endpoint rejections", () =
 
 describe("createSolidOidc — performance (CodeStore memoization)", () => {
   beforeEach(resetDb);
+
+  it("makes the table at the next request after a failure", async () => {
+    const { AUTH_DB: db } = testEnv;
+    let failures = 1;
+    const prepare = (sql: string) => {
+      if (sql.startsWith("CREATE") && failures-- > 0) {
+        throw new Error("D1 is busy");
+      }
+      return db.prepare(sql);
+    };
+    const store = createCodeStore({ prepare } as never);
+    await expect(store.redeem("none", 0)).rejects.toThrow("D1 is busy");
+    expect(await store.redeem("none", 0)).toBeNull();
+  });
 
   it("does not rebuild CodeStore's D1 schema check on every /authorize request", async () => {
     let schemaCheckCalls = 0;

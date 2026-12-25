@@ -23,6 +23,7 @@ import {
   type PushApp,
   type PushedRequest,
 } from "../../../test/push-app.js";
+import { emptyMastodonTables } from "../test/auth-db.js";
 import {
   INTERNAL_HEADERS,
   resolveConfig,
@@ -55,9 +56,7 @@ afterEach(() => {
 });
 
 beforeEach(async () => {
-  for (const table of ["apps", "codes", "tokens", "push_subscriptions"]) {
-    await testEnv.AUTH_DB.exec(`DROP TABLE IF EXISTS mastodon_${table}`);
-  }
+  await emptyMastodonTables(testEnv.AUTH_DB);
 });
 
 function freshConfig(
