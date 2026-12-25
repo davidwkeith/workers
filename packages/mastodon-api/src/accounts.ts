@@ -184,9 +184,9 @@ function flag(url: URL, name: string): boolean {
  * rows the home timeline already merges), or the posts by a remote account
  * that the backend already holds, newest-first with the standard `Link`
  * pagination. A remote account's older posts stay on its own server: nothing
- * is fetched here (spec/mastodon-client-api.md: "No enumeration"). Pinned
- * posts are not tracked, so `pinned=true` answers an empty page, not every
- * post.
+ * is fetched here (spec/mastodon-client-api.md: "No enumeration").
+ * `pinned=true` gives all of the owner's pinned posts at once, and none for a
+ * remote account, whose pins are not known.
  */
 export async function handleAccountStatuses(
   ctx: RouteContext,
@@ -203,9 +203,7 @@ export async function handleAccountStatuses(
   const actorIri = isOwner ? null : decodeRemoteAccountId(id);
   if (!isOwner && !actorIri) return recordNotFound();
   const backend = ctx.config.backend;
-  if (!backend || flag(ctx.url, "pinned")) {
-    return Response.json([]);
-  }
+  if (!backend) return Response.json([]);
 
   const query = pageQuery(
     ctx.url,
@@ -217,9 +215,14 @@ export async function handleAccountStatuses(
     excludeReblogs: flag(ctx.url, "exclude_reblogs"),
     onlyMedia: flag(ctx.url, "only_media"),
   };
-  const page: BackendPage<BackendEntry> = (actorIri
-    ? await backend.accountStatuses?.(actorIri, query, filter)
-    : await backend.ownStatuses?.(query, filter)) ?? { entries: [] };
+  const isFirstPage = !query.maxId && !query.sinceId && !query.minId;
+  const page: BackendPage<BackendEntry> = (flag(ctx.url, "pinned")
+    ? isOwner && isFirstPage
+      ? { entries: (await backend.pinnedStatuses?.()) ?? [] }
+      : undefined
+    : actorIri
+      ? await backend.accountStatuses?.(actorIri, query, filter)
+      : await backend.ownStatuses?.(query, filter)) ?? { entries: [] };
   const ownerAccount =
     isOwner || page.entries.some(entryNeedsOwnerAccount)
       ? credentialAccountEntity(ctx.config, await backend.account())

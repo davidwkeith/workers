@@ -36,7 +36,8 @@ removed from `conformance/mastodon-client-api/calls.json`; else CI fails. Run
   `write`-scoped, owner-bound bearer may post, reply and delete
   (`POST /api/v1/statuses`, `DELETE /api/v1/statuses/:id`), like,
   boost and bookmark (`POST /api/v1/statuses/:id/favourite`/`reblog`/`bookmark`
-  and their undos), block and mute (`POST /api/v1/accounts/:id/block`/`mute` and
+  and their undos), pin a post and mute a thread
+  (`POST /api/v1/statuses/:id/pin`/`mute` and their undos), block and mute (`POST /api/v1/accounts/:id/block`/`mute` and
   their undos), dismiss notifications (`POST /api/v1/notifications/:id/dismiss`
   and `/clear`),
   follow and unfollow (`POST /api/v1/accounts/:id/follow`/`unfollow`) and

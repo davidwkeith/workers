@@ -62,7 +62,7 @@ export type {
   BackendRefusal,
   Visibility,
 } from "./backend.js";
-export { repeatSeconds } from "./backend.js";
+export { MAX_PINNED_STATUSES, repeatSeconds } from "./backend.js";
 export { htmlToMarkdown, markdownToHtml } from "./markdown.js";
 export { assertWebPushConfig, type WebPushConfig } from "./web-push.js";
 export {

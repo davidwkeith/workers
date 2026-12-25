@@ -21,7 +21,8 @@ This is the second `@dwk` package to ship a Durable Object.
 - **Actor document** (`Person`) served as `application/activity+json`, with the
   public key embedded inline so peers can verify this actor's signatures.
 - **Collections** — `outbox`, `followers`, `following` as paged
-  `OrderedCollection`s; `inbox` is write-only to peers.
+  `OrderedCollection`s; `inbox` is write-only to peers. `featured` has the posts
+  that the owner pinned from a Mastodon app.
 - **Server-to-server (inbound)** `POST /inbox`: HTTP-signature verification at
   the edge, dedup by activity `id`, and handling of `Follow` / `Undo` /
   `Accept` / `Create` / `Update` / `Like` / `EmojiReact` / `Announce` /

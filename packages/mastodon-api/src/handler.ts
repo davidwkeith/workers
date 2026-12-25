@@ -53,6 +53,12 @@ import {
 } from "./push.js";
 import { handleAccountSearch, handleSearch } from "./search.js";
 import { handleGetStatus, handleGetStatusContext } from "./statuses.js";
+import {
+  handleInteractedBy,
+  handleSetPinned,
+  handleSetThreadMuted,
+  handleStatuses,
+} from "./statuses-more.js";
 import { handleCreateStatus, handleDeleteStatus } from "./statuses-write.js";
 import { stubRouteEntries } from "./stubs.js";
 import {
@@ -99,6 +105,7 @@ const ROUTES: ReadonlyMap<string, RouteHandler> = new Map<string, RouteHandler>(
     ["GET /api/v1/timelines/home", handleHomeTimeline],
     ["GET /api/v1/timelines/public", handlePublicTimeline],
     ["GET /api/v1/followed_tags", handleFollowedTags],
+    ["GET /api/v1/statuses", handleStatuses],
     ["POST /api/v1/statuses", handleCreateStatus],
     ["POST /api/v1/media", handleUploadMedia],
     ["POST /api/v2/media", handleUploadMedia],
@@ -148,6 +155,27 @@ const DYNAMIC_ROUTES: readonly [string, RegExp, DynamicRouteHandler][] = [
     /^\/api\/v1\/statuses\/([^/]+)\/context$/,
     (ctx, id) => handleGetStatusContext(ctx, id),
   ],
+  ...(["favourite", "reblog"] as const).map(
+    (kind): (typeof DYNAMIC_ROUTES)[number] => [
+      "GET",
+      new RegExp(
+        `^/api/v1/statuses/([^/]+)/${kind === "reblog" ? "reblogged" : "favourited"}_by$`,
+      ),
+      (ctx, id) => handleInteractedBy(ctx, id, kind),
+    ],
+  ),
+  ...(
+    [
+      ["pin", handleSetPinned],
+      ["mute", handleSetThreadMuted],
+    ] as const
+  ).flatMap(([action, handle]) =>
+    [true, false].map((active): (typeof DYNAMIC_ROUTES)[number] => [
+      "POST",
+      new RegExp(`^/api/v1/statuses/([^/]+)/${active ? "" : "un"}${action}$`),
+      (ctx, id) => handle(ctx, id, active),
+    ]),
+  ),
   // Only digits, because `requests` and `policy` are other calls in Mastodon.
   ["GET", /^\/api\/v1\/notifications\/(\d+)$/, handleGetNotification],
   [

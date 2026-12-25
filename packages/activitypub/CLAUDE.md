@@ -113,6 +113,10 @@ Also contributes a read-only `@dwk/mcp` tool (`createActivitypubMcpTools` →
   what is public. Write to it wherever a `Create` or `Update` is stored
   (`#storeInbox`, `#insertOwnActivity`), and call `#forgetHashtags` where an inbox
   row with a post is deleted.
+- **Pinned posts.** `<actor>/collections/featured` is public. `#pinnedPosts` checks
+  at each read that anyone can read the post; never serve the `Pin` rows without it.
+- **Muted threads.** `#storeInbox` dismisses what arrives in one, so nothing else
+  has to know about the mute. Do not add a check to `notificationRows`.
 - **Remote interactions.** `createRemoteInteraction` (`remote-interaction.ts`) is
   the `/authorize_interaction` page that other fediverse sites open for the
   owner. `uri` is a stranger's choice: call `authenticateOwner` before any
