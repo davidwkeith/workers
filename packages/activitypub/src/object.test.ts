@@ -2753,7 +2753,7 @@ describe("owner follower control (#447)", () => {
       const { username, stub } = freshUser();
       const iris = deriveIris(BASE, username);
       await runInDurableObject(stub, async (instance, state) => {
-        // Friendica uses one id for each follow of the same person.
+        // Friendica and Pixelfed use one id for each follow of the same person.
         const follow = () =>
           instance.fetch(
             signedInboxRequest(
@@ -2780,6 +2780,32 @@ describe("owner follower control (#447)", () => {
       });
     },
   );
+
+  it("accepts the same follow again, when the first Accept got lost", async () => {
+    // On Pixelfed, a follow that waits can be taken back without an `Undo`.
+    const { username, stub } = freshUser();
+    const iris = deriveIris(BASE, username);
+    await runInDurableObject(stub, async (instance, state) => {
+      for (let round = 1; round <= 2; round++) {
+        await instance.fetch(
+          signedInboxRequest(
+            username,
+            {
+              id: `${REMOTE}#follows/7`,
+              type: "Follow",
+              actor: REMOTE,
+              object: iris.id,
+            },
+            REMOTE,
+          ),
+        );
+        expect(counts(state, "pending_accept")).toBe(round);
+        expect(counts(state, "followers")).toBe(1);
+        // One notification.
+        expect(counts(state, "inbox")).toBe(1);
+      }
+    });
+  });
 
   it("applies a block locally but sends nothing under ?skipDelivery=1", async () => {
     const { username, stub } = freshUser();

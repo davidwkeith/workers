@@ -1830,8 +1830,14 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     const signerHost = hostFromUrl(signer);
     if (signerHost) this.#closeCircuit(signerHost);
 
+    // A follow or its end sets a state, and can come again with the same id:
+    // Friendica and Pixelfed make the ids of both from the two accounts. So
+    // neither is ever a duplicate. An old copy is stopped by its signature.
+    const isFollowChange =
+      activity.type === "Follow" ||
+      (activity.type === "Undo" && objectType(activity.object) === "Follow");
     const id = activity.id;
-    const hasId = typeof id === "string" && id.length > 0;
+    const hasId = !isFollowChange && typeof id === "string" && id.length > 0;
     if (hasId && this.#alreadySeen(id)) {
       return new Response(null, {
         status: 202,
@@ -1883,7 +1889,9 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
           participationTarget(activity) === config.iris.id
         ) {
           const member = actorIri(activity.actor);
-          if (member) this.#endFollower(member);
+          if (member) {
+            this.#sql.exec(`DELETE FROM followers WHERE actor = ?`, member);
+          }
         } else {
           this.#onLeave(activity, config);
         }
@@ -2088,25 +2096,8 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     }
     if (undone !== "Follow") return;
     const follower = actorIri(activity.actor);
-    if (follower) this.#endFollower(follower);
-  }
-
-  /**
-   * Remove a follower who can follow again, and free the id of their `Follow`.
-   * Friendica makes that id from the contact, so the next follow of the same
-   * person has the same id: without this it is a duplicate, and is lost. Only
-   * the id that their own `Follow` had is freed: the one that an activity names
-   * can be anything.
-   */
-  #endFollower(follower: string): void {
-    const [ended] = this.#sql
-      .exec<{ follow_id: string | null }>(
-        `DELETE FROM followers WHERE actor = ? RETURNING follow_id`,
-        follower,
-      )
-      .toArray();
-    if (ended?.follow_id)
-      this.#sql.exec(`DELETE FROM seen WHERE id = ?`, ended.follow_id);
+    if (follower)
+      this.#sql.exec(`DELETE FROM followers WHERE actor = ?`, follower);
   }
 
   /**
@@ -2429,7 +2420,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     const target = objectId(activity.target);
 
     if (target === config.iris.followers) {
-      this.#endFollower(object);
+      this.#sql.exec(`DELETE FROM followers WHERE actor = ?`, object);
       this.#sql.exec(
         `INSERT INTO banned (actor, banned_at) VALUES (?, ?)
            ON CONFLICT(actor) DO UPDATE SET banned_at = excluded.banned_at`,
@@ -3488,7 +3479,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         (typeof embedded?.id === "string" ? embedded.id : undefined) ??
         row?.follow_id ??
         undefined;
-      this.#endFollower(follower);
+      this.#sql.exec(`DELETE FROM followers WHERE actor = ?`, follower);
       // Normalize to the canonical `Reject(Follow)` shape whatever the caller
       // sent (an actor-IRI shorthand, a bare `Follow` id, or a full activity):
       // the peer needs `object.actor` = them and `object.object` = us to match
@@ -3512,7 +3503,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       // does the same on receipt — so our own `following` row goes too, and no
       // separate `Undo(Follow)` is sent for it. A queued auto-`Accept` for this
       // actor dies with the `followers` row (see `#pendingAcceptStillActive`).
-      this.#endFollower(target);
+      this.#sql.exec(`DELETE FROM followers WHERE actor = ?`, target);
       // When the account moved, we follow its new address, which does not get
       // the block: tell it.
       const moved = this.#followedAddress(target);

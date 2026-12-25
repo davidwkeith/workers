@@ -846,7 +846,7 @@ describe("inbox", () => {
     expect(res.status).toBe(202);
   });
 
-  it("accepts a signed Follow, records the follower, and dedups by id", async () => {
+  it("accepts a signed Follow, and records the follower once", async () => {
     // manuallyApprovesFollowers avoids an outbound actor fetch in this DO.
     const config = makeConfig({
       verifyInboxSignature: acceptAll,
@@ -876,7 +876,7 @@ describe("inbox", () => {
 
     const first = await post();
     expect(first.status).toBe(202);
-    const second = await post(); // same id → deduped, still one follower
+    const second = await post(); // the same follow again: still one follower
     expect(second.status).toBe(202);
 
     const followers = (await (
@@ -953,10 +953,7 @@ describe("a second follow with the id of the first", () => {
   /** An actor that takes follows from its inbox, and who follows it. */
   function followable() {
     const config = makeConfig({
-      verifyInboxSignature: (request) => {
-        const actor = request.headers.get("x-signer") ?? REMOTE;
-        return { ok: true, keyId: `${actor}#main-key`, actor };
-      },
+      verifyInboxSignature: acceptAll,
       actor: {
         username: `bob-${crypto.randomUUID().slice(0, 8)}`,
         manuallyApprovesFollowers: true,
@@ -968,10 +965,7 @@ describe("a second follow with the id of the first", () => {
       handler(
         new Request(`${me}/inbox`, {
           method: "POST",
-          headers: {
-            "content-type": "application/activity+json",
-            "x-signer": activity.actor as string,
-          },
+          headers: { "content-type": "application/activity+json" },
           body: JSON.stringify(activity),
         }),
         testEnv,
@@ -990,7 +984,6 @@ describe("a second follow with the id of the first", () => {
   }
 
   const FOLLOW_ID = "https://remote.example/activity/contact-7";
-  const OTHER = "https://other.example/users/carol";
 
   it("counts after an Undo of the first, as Friendica sends it", async () => {
     const { me, send, followers } = followable();
@@ -1010,34 +1003,21 @@ describe("a second follow with the id of the first", () => {
     expect(await followers()).toEqual([REMOTE]);
   });
 
-  it("does not free the id of a follow of someone else", async () => {
+  it("counts each Undo too, as Pixelfed sends it with one id", async () => {
     const { me, send, followers } = followable();
-    const theirs = {
-      id: "https://other.example/activity/9",
-      type: "Follow",
-      actor: OTHER,
-      object: me,
-    };
-    await send(theirs);
-    await send({ id: FOLLOW_ID, type: "Follow", actor: REMOTE, object: me });
-    // The `Undo` ends the follow of its sender, and names the one of `OTHER`.
-    await send({
-      id: "https://remote.example/activity/undo-2",
+    const follow = { id: FOLLOW_ID, type: "Follow", actor: REMOTE, object: me };
+    const undo = {
+      id: `${FOLLOW_ID}/undo`,
       type: "Undo",
       actor: REMOTE,
-      object: theirs,
-    });
-    expect(await followers()).toEqual([OTHER]);
-
-    const stub = testEnv.ACTOR.get(testEnv.ACTOR.idFromName(me));
-    const seen = await runInDurableObject(stub, async (_instance, state) =>
-      state.storage.sql
-        .exec<{ id: string }>("SELECT id FROM seen")
-        .toArray()
-        .map(({ id }) => id),
-    );
-    expect(seen).toContain(theirs.id);
-    expect(seen).not.toContain(FOLLOW_ID);
+      object: follow,
+    };
+    for (let round = 0; round < 2; round++) {
+      await send(follow);
+      expect(await followers()).toEqual([REMOTE]);
+      await send(undo);
+      expect(await followers()).toEqual([]);
+    }
   });
 });
 

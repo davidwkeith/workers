@@ -18,10 +18,9 @@
  * can remember RFC 9421 peers and skip the first knock next time.
  *
  * draft-cavage goes first because the second knock needs a refusal, and some
- * peers never send one. Friendica (2026.05) answers `202` to every delivery,
- * and does not trust one with a signature that it cannot read: it then fetches
- * the post again, but loses each edit, like and `Undo`. The fediverse reads
- * draft-cavage, so there this order costs nothing.
+ * peers never send one. Friendica (2026.05) and Pixelfed (0.15.2) answer `2xx`
+ * to every delivery, and drop what has a signature that they cannot read. The
+ * fediverse reads draft-cavage, so there this order costs nothing.
  */
 
 import { assertPublicUrl, safeFetch, SsrfError } from "@dwk/safe-fetch";

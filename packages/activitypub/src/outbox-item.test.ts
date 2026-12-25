@@ -162,6 +162,21 @@ describe("outbox items", () => {
     }
   });
 
+  it("takes a Delete that names the post as a Tombstone", async () => {
+    // The form that `@dwk/micropub` sends, and the only one Pixelfed takes.
+    const user = freshUser();
+    const created = await user.publish({ kind: "note", content: "x" });
+    await user.outbox({
+      type: "Delete",
+      object: { id: created.object.id, type: "Tombstone" },
+    });
+    for (const iri of [created.id, created.object.id]) {
+      const gone = await user.get(iri);
+      expect(gone.status).toBe(410);
+      expect(await gone.json()).toMatchObject({ id: iri, type: "Tombstone" });
+    }
+  });
+
   it("varies every answer on Accept", async () => {
     const user = freshUser();
     const created = await user.publish({
