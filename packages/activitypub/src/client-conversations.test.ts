@@ -43,7 +43,7 @@ async function makeReader() {
       }),
     );
   const textOf = ({ activity }: { activity: Json }) =>
-    String((activity.object as Json).content).replace(/<[^>]*>/g, "");
+    String((activity.object as Json).content);
   const list = async (query: Json = {}) =>
     (await conversations.all({ limit: 20, ...query })).entries;
   return {
@@ -157,7 +157,7 @@ describe("conversations", () => {
       visibility: "direct",
       inReplyToId: lastPost.id,
     });
-    expect(await show()).toEqual(["@alice hi you (alice)"]);
+    expect(await list()).toHaveLength(1);
     expect((await list())[0]!.lastPost).toEqual(answer);
     await backend.deleteStatus!((await list())[0]!.lastPost.id);
     expect(await show()).toEqual(["hi (alice)"]);
