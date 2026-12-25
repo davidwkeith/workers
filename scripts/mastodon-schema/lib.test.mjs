@@ -69,8 +69,23 @@ const components = prepareSchema(
           oneOf: [{ $ref: "#/components/schemas/Account" }, { type: "null" }],
         },
         kind: { $ref: "#/components/schemas/KindEnum" },
+        quote: {
+          oneOf: [
+            { $ref: "#/components/schemas/Quote" },
+            { $ref: "#/components/schemas/ShallowQuote" },
+            { type: "null" },
+          ],
+        },
       },
       required: ["id"],
+    },
+    Quote: {
+      type: "object",
+      properties: { of: { $ref: "#/components/schemas/Account" } },
+    },
+    ShallowQuote: {
+      type: "object",
+      properties: { of_id: { type: "string" } },
     },
     KindEnum: { type: "string", enum: ["person", "group"] },
   },
@@ -84,6 +99,14 @@ const problems = (body) => [
     components,
   ).keys(),
 ];
+
+test("reports a fault in a quote", () => {
+  assert.deepEqual(problems([{ id: "1", quote: null }]), []);
+  assert.deepEqual(problems([{ id: "1", quote: { of: { id: "2" } } }]), []);
+  assert.deepEqual(problems([{ id: "1", quote: { of: {} } }]), [
+    "Account.id (required)",
+  ]);
+});
 
 test("compares versions as numbers", () => {
   assert.ok(compareVersions("4.10.0", "4.9.1") > 0);

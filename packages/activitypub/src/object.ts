@@ -99,11 +99,13 @@ import { participationTarget } from "./events.js";
 import {
   countGroups,
   dismissGroup,
+  groupKeys,
   listGroupActors,
   listGroups,
   readGroup,
   type NotificationGroup,
   type NotificationSource,
+  type RowSource,
 } from "./notification-groups.js";
 import { hashtagKey, postHashtags } from "./hashtag.js";
 import {
@@ -7175,13 +7177,13 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
   #clientNotification(request: Request): Response {
     const row = this.#findNotification(new URL(request.url).searchParams);
     return row
-      ? json(200, this.#renderClientRow(row))
+      ? json(200, this.#renderNotification(row))
       : json(404, { error: "not found" } as JsonValue);
   }
 
   /**
    * `__client/unread?limit=…` — how many entries `__client/notifications` has
-   * after the `since_received_at`/`tie_seq` cursor, up to `limit`. `types` and
+   * after the `since_received_at`/`tie_seq`/`tie_source` cursor, up to `limit`. `types` and
    * `actor` leave the others out.
    */
   #clientUnread(request: Request): Response {
@@ -7203,7 +7205,10 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         : [
             Number(since),
             Number(since),
-            Number(searchParams.get("tie_seq") ?? 0),
+            // The id of an outbox row is after each inbox row of its millisecond.
+            searchParams.get("tie_source") === "1"
+              ? 32768
+              : Number(searchParams.get("tie_seq") ?? 0),
           ]),
       ...shown.params,
     );
@@ -7260,15 +7265,13 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       searchParams.get("filtered") === "1",
     );
     const source: NotificationSource = {
-      sql: this.#sql,
+      ...this.#groupSource(),
       shown: { ...shown, where: `${READABLE_ROW} AND ${shown.where}` },
-      type: INBOX_TYPE,
       actor: INBOX_ACTOR,
       isNotification: (seq) =>
         this.#isNotification(
           JSON.parse(this.#clientRowBySeq(0, seq)!.json) as ActivityObject,
         ),
-      isDeleted: (post) => this.#ownPostDeleted(post),
     };
     const page = {
       limit: Number(searchParams.get("limit")) || 20,
@@ -7316,6 +7319,23 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     return group
       ? json(200, render(group) as unknown as JsonValue)
       : json(404, { error: "not found" } as JsonValue);
+  }
+
+  #groupSource(): RowSource {
+    return {
+      sql: this.#sql,
+      type: INBOX_TYPE,
+      isDeleted: (post) => this.#ownPostDeleted(post),
+    };
+  }
+
+  /** The inbox row of one notification, with the key of its group. */
+  #renderNotification(row: ClientRow): JsonValue {
+    const [groupKey] = groupKeys(this.#groupSource(), [row.seq]);
+    return {
+      ...(this.#renderClientRow(row) as Record<string, JsonValue>),
+      groupKey: groupKey!,
+    };
   }
 
   /** Whether the owner follows one of these accounts, and it accepted. */
@@ -7720,7 +7740,17 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       }
     }
 
-    const items = matches.map((entry) => this.#renderClientEntry(entry));
+    const keys =
+      kind === "notifications"
+        ? groupKeys(
+            this.#groupSource(),
+            matches.map(({ seq }) => seq),
+          )
+        : [];
+    const items = matches.map((entry, index) => ({
+      ...(this.#renderClientEntry(entry) as Record<string, JsonValue>),
+      ...(keys[index] === undefined ? {} : { groupKey: keys[index] }),
+    }));
     return json(200, {
       items,
       combinedNewestFirst,
@@ -10220,7 +10250,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     if (row && this.#isListedNotification(row)) {
       this.#stream({
         event: "notification",
-        entry: this.#streamEntry(this.#renderClientRow(row)),
+        entry: this.#streamEntry(this.#renderNotification(row)),
       });
     }
   }

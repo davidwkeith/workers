@@ -127,7 +127,7 @@ export interface MastodonApiConfig {
   readonly approveAuthorization: ApproveMastodonAuthorization;
   /**
    * Suffix for the compatibility `version` string
-   * `"4.2.0 (compatible; dwk-workers/<softwareVersion>)"`. Defaults to `"0"`.
+   * `"4.3.0 (compatible; dwk-workers/<softwareVersion>)"`. Defaults to `"0"`.
    */
   readonly softwareVersion?: string;
   /** Authorization-code lifetime in seconds. Defaults to 600. */

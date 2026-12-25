@@ -105,6 +105,35 @@ else under `/api/` answers `404` with Mastodon's error shape
   grant (see [Scopes](#scopes)). The exception's blast radius is **read-only by default** — see the
   Write surface below for how it widens when a deployment opts in.
 
+## Reported version
+
+Apps read `version` and `api_versions.mastodon` in the instance documents, and then
+send other requests. The package reports `4.3.0`, and `2` in `api_versions`, as
+[Mastodon 4.3.0](https://github.com/mastodon/mastodon/blob/v4.3.0/lib/mastodon/version.rb)
+does. The two MUST change together. This is what the apps do with them, from their
+source:
+
+| App | Reads | From 4.3.0 on |
+| --- | --- | --- |
+| [Ice Cubes](https://github.com/Dimillian/IceCubesApp/blob/98098b9c4b5928f89f338203193c2bf40ab7f38c/Packages/Env/Sources/Env/CurrentInstance.swift) | `version` ≥ 4.3 | The list of notifications is the grouped one, also with live updates. The menu has the notification filter. A trending link opens the posts that have it, but there are no trending links here. |
+| Ice Cubes | [`api_versions` < 10](https://github.com/Dimillian/IceCubesApp/blob/98098b9c4b5928f89f338203193c2bf40ab7f38c/Packages/Account/Sources/Account/Detail/AccountDetailView.swift#L349-L353) | A profile no longer asks for collections, which gave a `404`. |
+| [Phanpy](https://github.com/cheeaun/phanpy/blob/288e044e10dfb555f9ae457cd11e5915fea1a1c2/src/pages/notifications.jsx#L81-L86) | `api_versions` ≥ 2 | The list of notifications is the grouped one. |
+| [Phanpy](https://github.com/cheeaun/phanpy/blob/288e044e10dfb555f9ae457cd11e5915fea1a1c2/src/data/features.json) | `version` ≥ 4.3 | It has the notification filter and its requests, and gets the posts above the replies in one call. |
+| [Mastodon for iOS](https://github.com/mastodon/mastodon-ios/blob/6891b7dfeced1dfca5161ed918dd48210a059dc4/MastodonSDK/Sources/MastodonCore/MastodonAuthentication.swift#L93-L95) | `api_versions` ≥ 2 | The list of notifications is the grouped one. |
+| [Mastodon for Android](https://github.com/mastodon/mastodon-android/blob/4f503d66bb5a67cd34895325ca41b5e5c6eb03dd/mastodon/src/main/java/org/joinmastodon/android/api/CacheController.java#L219) | `api_versions` ≥ 2 | The list of notifications is the grouped one, and the number on the tab is `GET /api/v2/notifications/unread_count`. |
+| [Tusky](https://github.com/tuskyapp/Tusky/blob/43ae0bb4556392393a3d759ce42a93f3a003e83a/app/src/main/java/com/keylesspalace/tusky/components/filters/EditFilterActivity.kt#L133) | `api_versions` ≥ 5 | Nothing changes. (Source of May 2025; the later one is not on GitHub.) |
+| [Elk](https://github.com/elk-zone/elk/tree/8b6ffc779891afa4282fd50545e90719a5e575b7) | nothing | Nothing changes. |
+
+- **Phanpy uses `version` only for a server that it takes for Mastodon.** It reads the
+  software name in [NodeInfo](https://github.com/cheeaun/phanpy/blob/288e044e10dfb555f9ae457cd11e5915fea1a1c2/src/utils/supports.js#L48-L52).
+  `@dwk/activitypub` sends NodeInfo with no CORS header, so the browser refuses it, and
+  Phanpy falls back to `mastodon`. A site that adds the header to `/nodeinfo/*` turns
+  off the second row of Phanpy.
+- **Do not go higher without a look at this table.** From 4.4, Phanpy asks for the
+  annual reports, which this package
+  [leaves out](../mastodon-client-api.md#calls-that-are-left-out). From `3` in
+  `api_versions` on, Mastodon for Android sends a PKCE challenge, which works here.
+
 ## Scopes
 
 Each route MUST check the scope that
@@ -443,7 +472,7 @@ same.
   `whole_word` is `true` when it is absent: that is what Mastodon does, although
   its documentation gives no default.
 - **Actions:** `warn` (also when it is absent) and `hide`. `blur` is `422`:
-  Mastodon 4.4 added it, this package reports 4.2.0, and Ice Cubes drops a whole
+  Mastodon 4.4 added it, this package reports 4.3.0, and Ice Cubes drops a whole
   page of posts for an action that it does not know.
 - **Limits:** a title has 256 characters at most and a keyword 512, as in
   Mastodon. Extra spaces go: a phone adds one after a word that it suggests, and
@@ -707,12 +736,13 @@ because other servers show it.
   response, and `vapid_key` only with `webPush`.
 - **`CredentialAccount`**: `id` (constant `"1"` — single owner), `username`,
   `acct` (local), `display_name`, `locked`, `bot:false`, `discoverable`,
-  `group:false`, `created_at`, `note`, `url`, `uri` (the actor IRI),
+  `indexable:false`, `hide_collections:false`, `group:false`, `created_at`,
+  `note`, `url`, `uri` (the actor IRI),
   `avatar`/`avatar_static`/`header`/`header_static` (transparent-pixel data
   URI fallback), `followers_count`/`following_count`/`statuses_count`
   (backend counts or zeros), `last_status_at:null`, `emojis:[]`,
   `fields` (`[]` without a backend profile), `source{privacy,sensitive,language,
-  note,fields,follow_requests_count}`. A backend `profile` wins over the
+  note,fields,follow_requests_count,indexable:false}`. A backend `profile` wins over the
   configured `account` for the name, bio and fields, wherever the owner's
   account is shown. `locked` and `discoverable` come from
   `BackendAccount.settings`, which MUST say what the account publishes; without
@@ -727,12 +757,15 @@ because other servers show it.
   accounts are public), `indexable:false`, `attribution_domains:[]`,
   `featured_tags:[]`, and an empty `avatar_description` and `header_description`.
 - **`Instance` v1**: `uri`, `title`, `short_description`, `description`,
-  `email`, `version` (`"4.2.0 (compatible; dwk-workers/<v>)"`), `urls`
+  `email`, `version` (`"4.3.0 (compatible; dwk-workers/<v>)"`,
+  see [Reported version](#reported-version)), `urls`
   (`{streaming_api}` with [live updates](#live-updates), else `{}`), `stats`, `thumbnail`, `languages`,
   `registrations:false`, `approval_required:true`, `invites_enabled:false`,
   `configuration` (as in v2, without `translation`), `contact_account:null`,
   `rules` (see [Server information](#server-information)).
-- **`Instance` v2**: `domain`, `title`, `version`, `source_url`,
+- **`Instance` v2**: `domain`, `title`, `version`,
+  `api_versions{mastodon:2}` (see [Reported version](#reported-version)),
+  `icon:[]` (the config has none), `source_url`,
   `description`, `usage.users.active_month`, `thumbnail.url`
   (transparent-pixel data URI fallback), `languages`,
   `configuration{accounts,statuses,media_attachments,polls,translation}` (and
@@ -870,10 +903,19 @@ new followers as one. A mention stands alone, with the key `ungrouped-{id}`.
   nothing else.
 - `unread_count` counts the groups that have a notification after the
   `notifications` marker.
-- **The reported version stays below `4.3`** until
-  [#698](https://github.com/davidwkeith/workers/issues/698). From that version
-  on, apps use all of these routes in place of the v1 list. The Metrics view of Ice
-  Cubes uses the grouped list with each version.
+- **Each notification has the key of its group (`group_key`)**, in the v1 list, by
+  itself and as a live update. Ice Cubes puts a live one in the group of its list
+  that has the same key. The key comes from `BackendEntry.groupKey`; without it, it is
+  `ungrouped-{id}`, as in Mastodon.
+- **A rounded `since_id` or read position covers the id that it comes from.** An app
+  in JavaScript cannot hold `most_recent_notification_id` exactly. Phanpy saves the
+  rounded number as the read position and sends it as `since_id`. When it is less than
+  the real id, the notification that the owner just read would be unread again. So a
+  bound with the digits of a rounded number means the largest id that rounds to it.
+  The ids that this can add are all in one millisecond.
+- From version 4.3.0 on, apps use these routes in place of the v1 list (see
+  [Reported version](#reported-version)). The Metrics view of Ice Cubes uses them with
+  each version.
 
 [`@dwk/activitypub`](activitypub.md#grouped-notifications) decides what is in one
 group.
@@ -1263,7 +1305,8 @@ for the full cursor contract (`max_received_at`/`since_received_at`/
   but a FEP-044f `quoteAuthorization` is not verified, so it does not mean
   the quoted author approved. An unheld quote stays `null`; the quoting
   post's own fallback link (usually `RE: <url>` in `content`) still shows.
-- **`Notification`**: `Like` → `favourite` (as is a Pleroma/Akkoma
+- **`Notification`**: each has the `group_key` of its
+  [group](#grouped-notifications). `Like` → `favourite` (as is a Pleroma/Akkoma
   `EmojiReact`: Mastodon has no reaction notification type, so the emoji is
   not shown), `Announce` of the owner's own post → `reblog` (the backend leaves
   out a followed account's boost of someone else's post). Both have the owner's
@@ -1283,7 +1326,7 @@ for the full cursor contract (`max_received_at`/`since_received_at`/
   "no enumeration"). `id` is `r_<base64url(actorIri)>` — reversible, so
   `GET /api/v1/accounts/:id` can resolve it back to the IRI and re-derive
   the same best-effort entity. `username`/`acct` come from the IRI's last path
-  segment and host; `discoverable: false`. The cached actor document
+  segment and host; `discoverable: false`, `indexable: false`, `hide_collections: null`. The cached actor document
   (`BackendActorProfile`, phase 3's hydration cache) then gives the display
   name, avatar, header, bio, `created_at` (AS2 `published`), `locked`, `bot`,
   `group` and `fields` (`PropertyValue` attachments, sanitized,

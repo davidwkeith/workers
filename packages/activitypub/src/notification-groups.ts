@@ -44,20 +44,25 @@ export interface RowFilter {
   readonly params: readonly (string | number)[];
 }
 
-/** What the Durable Object knows that is not in this file. */
-export interface NotificationSource {
+/** What the group of a row depends on. */
+export interface RowSource {
   readonly sql: SqlStorage;
+  /** SQL for the activity type of an inbox row. */
+  readonly type: string;
+  isDeleted(post: string): boolean;
+}
+
+/** What the Durable Object knows that is not in this file. */
+export interface NotificationSource extends RowSource {
   /** The rows that the owner's apps show as notifications. */
   readonly shown: RowFilter;
-  /** SQL for the activity type and for the actor of an inbox row. */
-  readonly type: string;
+  /** SQL for the actor of an inbox row. */
   readonly actor: string;
   /**
    * Whether a row that {@link shown} chose is a notification. Only a post can be
    * none: it names the owner's address, but perhaps not as a reply or a mention.
    */
   isNotification(seq: number): boolean;
-  isDeleted(post: string): boolean;
 }
 
 export interface NotificationGroup {
@@ -107,7 +112,7 @@ function timeOf(id: string | null | undefined): number | null {
 }
 
 /** The id that the app has for the owner's post, unless it was deleted. */
-function statusId(source: NotificationSource, post: string): string | null {
+function statusId(source: RowSource, post: string): string | null {
   const [row] = source.sql
     .exec<{ id: string }>(
       `SELECT CAST(published_at * 65536 + 32768 + seq % 32768 AS TEXT) AS id
@@ -140,7 +145,7 @@ const single = (id: string): Group => ({
 });
 
 function groupOf(
-  source: NotificationSource,
+  source: RowSource,
   type: GroupedType,
   period: number,
   post?: { readonly id: string; readonly iri: string },
@@ -182,7 +187,7 @@ type StatusIds = Map<string, string | null>;
  * none, and stands alone.
  */
 function groupOfRow(
-  source: NotificationSource,
+  source: RowSource,
   row: ListedRow,
   groupedTypes: readonly string[],
   ids: StatusIds,
@@ -203,6 +208,25 @@ function groupOfRow(
   return id === null
     ? single(row.id)
     : groupOf(source, type, period, { id, iri });
+}
+
+/** The keys of the groups that these rows are in, in the same order. */
+export function groupKeys(
+  source: RowSource,
+  seqs: readonly number[],
+): string[] {
+  const ids: StatusIds = new Map();
+  return seqs.map((seq) => {
+    const row = source.sql
+      .exec<ListedRow>(
+        `SELECT seq, CAST(${ROW_ID} AS TEXT) AS id, received_at,
+                ${source.type} AS type, target
+           FROM inbox WHERE seq = ?`,
+        seq,
+      )
+      .one();
+    return groupOfRow(source, row, Object.keys(GROUPED_ACTIVITIES), ids).key;
+  });
 }
 
 /** SQL for the ids on one side of another id; an `id` that is none is no bound. */

@@ -53,13 +53,18 @@ const NOT_VALIDATION = new Set(["example", "externalDocs", "description"]);
 /**
  * The entity schemas, made ready for the validator: examples go (the validator
  * reads an `id` in them as a schema id), and "X or null" becomes an if/else, so
- * that an error in X is reported as that error and not as "no match".
+ * that an error in X is reported as that error and not as "no match". A
+ * `ShallowQuote` beside a `Quote` goes too: it asks for one field that both have,
+ * so each quote fits it, also a wrong one.
  */
 export function prepareSchema(node, isPropertyMap = false) {
   if (Array.isArray(node)) return node.map((item) => prepareSchema(item));
   if (node === null || typeof node !== "object") return node;
-  if (!isPropertyMap && node.oneOf?.length === 2) {
-    const [value, nothing] = node.oneOf;
+  const branches = isPropertyMap
+    ? undefined
+    : node.oneOf?.filter(({ $ref }) => !$ref?.endsWith("/ShallowQuote"));
+  if (branches?.length === 2) {
+    const [value, nothing] = branches;
     if (nothing.type === "null") {
       return { if: { type: "null" }, else: prepareSchema(value) };
     }
