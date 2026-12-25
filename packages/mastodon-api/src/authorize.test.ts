@@ -38,6 +38,10 @@ const SCOPED: readonly (readonly [string, string])[] = [
   ["/api/v1/filters", "read:filters"],
   ["/api/v2/filters", "read:filters"],
   ["/api/v1/lists", "read:lists"],
+  ["/api/v1/lists/1", "read:lists"],
+  ["/api/v1/lists/1/accounts", "read:lists"],
+  ["/api/v1/timelines/list/1", "read:lists"],
+  ["/api/v1/accounts/1/lists", "read:lists"],
   ["/api/v1/conversations", "read:statuses"],
   ["/api/v1/preferences", "read:accounts"],
   ["/api/v1/suggestions", "read:accounts"],
@@ -83,6 +87,22 @@ const backend: MastodonBackend = {
   statusSource: async () => ({ text: "", spoilerText: "" }),
   statusHistory: async () => [],
   search: async () => ({ accounts: [], statuses: [] }),
+  lists: {
+    all: async () => [],
+    get: async (id) => ({
+      id,
+      title: "Friends",
+      repliesPolicy: "list",
+      exclusive: false,
+    }),
+    members: async () => ({ entries: [] }),
+    timeline: async () => ({ entries: [] }),
+    create: async (settings) => ({ id: "1", ...settings }),
+    update: async () => null,
+    delete: async () => {},
+    add: async () => null,
+    remove: async () => {},
+  },
 };
 
 function send(

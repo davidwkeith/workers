@@ -112,6 +112,10 @@ Also contributes a read-only `@dwk/mcp` tool (`createActivitypubMcpTools` →
   its key, and stores nothing. Apps keep the keys, so never change how one is made.
   Read `inbox` there through `INBOX`, which names the index: without it, SQLite
   reads the whole table for each group.
+- **Lists of accounts.** `client-lists.ts` has the owner's lists. A member must be
+  followed: the trigger `client_list_unfollow` removes it with its `following` row,
+  so never replace that `DELETE` with an update of the row. Code that follows a new
+  address in place of an old one calls `#lists.move` first.
 - **Public and hashtag timelines.** `post_tag` is an index of the hashtags of all
   stored posts, private ones too. Never answer from it alone: `#publicPost` decides
   what is public. Write to it wherever a `Create` or `Update` is stored
