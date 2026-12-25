@@ -77,7 +77,8 @@ else under `/api/` answers `404` with Mastodon's error shape
   (JSON or form; `redirect_uris` as array or newline-separated string) mapped
   onto `@dwk/oauth`'s `validateClientMetadata`. Custom-scheme redirect URIs
   (RFC 8252) and `urn:ietf:wg:oauth:2.0:oob` are accepted; no `https:`-only
-  policy. Client secrets are stored SHA-256-hashed (the `ClientRecord.
+  policy. A scheme that a browser runs or reads itself (`javascript:`, `data:`,
+  `file:` and the like) is `422`. Client secrets are stored SHA-256-hashed (the `ClientRecord.
   clientSecret` field holds the hash); the plaintext appears exactly once, in
   the registration response. Registrations that the owner did not authorize are
   swept after 30 days, opportunistically on the registration write path, and only
@@ -86,8 +87,9 @@ else under `/api/` answers `404` with Mastodon's error shape
   need no token (`/api/v1/apps`, `/oauth/token`, `/oauth/revoke`) accept a body of
   8 KB (`413`).
 - **Authorize** (`GET /oauth/authorize`): exact-match redirect URI against
-  the registration; client/redirect failures are `400`s, never redirects
-  (RFC 6749 §4.1.2.1). Owner authentication + consent is the config-injected
+  the registration. Each fault of the request is a `400`, never a redirect:
+  registration is open to all, so before the owner decides, the registered
+  address can be any site (RFC 9700 §4.11.2). Owner authentication + consent is the config-injected
   `approveAuthorization` hook (the IndieAuth pattern — return a `Response`
   to render, or `{approved: true}` to mint). Codes are 10-minute, single-use
   (conditional `UPDATE … RETURNING`), bound to client + redirect URI + scope

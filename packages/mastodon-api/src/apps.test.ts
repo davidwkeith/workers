@@ -47,6 +47,27 @@ describe("POST /api/v1/apps", () => {
     ]);
   });
 
+  it("rejects a redirect URI that a browser runs or reads itself", async () => {
+    for (const uri of [
+      "javascript:alert(1)",
+      "JavaScript://x.example/%0aalert(1)",
+      "data:text/html,x",
+      "file:///etc/hosts",
+    ]) {
+      const res = await api()(
+        new Request("https://owner.example/api/v1/apps", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            client_name: "x",
+            redirect_uris: ["app://cb", uri],
+          }),
+        }),
+      );
+      expect([uri, res.status]).toEqual([uri, 422]);
+    }
+  });
+
   it("rejects a missing client_name with the Mastodon error shape", async () => {
     const res = await api()(
       new Request("https://owner.example/api/v1/apps", {
