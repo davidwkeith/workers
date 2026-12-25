@@ -74,6 +74,10 @@ The public and hashtag timelines show only the public posts that your server
 holds: your own, and those that other servers sent to it. They are not all posts of
 the network, and only your own token can read them.
 
+Who liked or boosted a post is known only from what other servers sent to yours. For
+your own posts that is everyone whose server told yours. For a post of someone else
+it is a part.
+
 ## Writes (opt-in)
 
 With `allowWrites: true` in the config, an app that the owner approved with the
@@ -93,6 +97,10 @@ With `allowWrites: true` in the config, an app that the owner approved with the
 - like, boost and bookmark: `POST /api/v1/statuses/:id/favourite`, `/reblog` and
   `/bookmark`, and `/unfavourite`, `/unreblog` and `/unbookmark` to take them
   back
+- pin up to 5 public or unlisted posts to the profile, where other servers show
+  them too: `POST /api/v1/statuses/:id/pin` and `/unpin`
+- mute a thread, so that it gives no more notifications:
+  `POST /api/v1/statuses/:id/mute` and `/unmute`
 - block and mute: `POST /api/v1/accounts/:id/block` and `/mute`, and `/unblock`
   and `/unmute`
 - follow and unfollow: `POST /api/v1/accounts/:id/follow` and `/unfollow`

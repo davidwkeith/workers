@@ -231,6 +231,26 @@ describe("the notification policy", () => {
     expect(await owner.requests()).toEqual([[BOB, 1]]);
   });
 
+  it("takes only a mention as a direct one", async () => {
+    const owner = await makeInbox();
+    await owner.filter.setPolicy({ privateMentions: "drop" });
+    await owner.like(ALICE);
+    await owner.receive("Follow", BOB);
+    expect(await owner.list()).toEqual([`Follow ${BOB}`, `Like ${ALICE}`]);
+  });
+
+  it("keeps two changes that come at the same time", async () => {
+    const { filter } = await makeInbox();
+    await Promise.all([
+      filter.setPolicy({ notFollowing: "filter" }),
+      filter.setPolicy({ newAccounts: "drop" }),
+    ]);
+    expect((await filter.policy()).policy).toMatchObject({
+      notFollowing: "filter",
+      newAccounts: "drop",
+    });
+  });
+
   it("filters a direct mention, unless it answers a direct post", async () => {
     const owner = await makeInbox();
     await owner.filter.setPolicy({ privateMentions: "filter" });
@@ -291,6 +311,20 @@ describe("the requests of accounts", () => {
       `Create ${ALICE}`,
       `Like ${ALICE}`,
     ]);
+  });
+
+  it("keeps the id when the first notification is undone", async () => {
+    const owner = await makeInbox();
+    await owner.filter.setPolicy({ notFollowing: "filter" });
+    const like = { id: `${ALICE}/like`, type: "Like", object: owner.post };
+    await owner.receive("Like", ALICE, like);
+    await owner.mention(ALICE);
+    const [before] = (await owner.filter.requests(PAGE)).entries;
+    await owner.receive("Undo", ALICE, { object: { ...like, actor: ALICE } });
+    const [after] = (await owner.filter.requests(PAGE)).entries;
+    expect(after).toMatchObject({ id: before!.id, count: 1 });
+    expect(await owner.filter.answer([before!.id], "accept")).toBe(1);
+    expect(await owner.list()).toEqual([`Create ${ALICE}`]);
   });
 
   it("forgets a dismissed request, until the account comes back", async () => {
@@ -357,6 +391,17 @@ describe("the timeline of a link", () => {
     expect(entries.map(({ id }) => id).sort()).toEqual(
       [first, attached, mine.id].sort(),
     );
+    const accented = await hold(
+      ALICE,
+      anchor("https://News.example/caf%C3%A9"),
+    );
+    for (const same of [
+      "https://news.example/café",
+      "HTTPS://NEWS.example/caf%C3%A9",
+    ]) {
+      const found = await backend.publicTimeline!(PAGE, { link: same });
+      expect(found.entries.map(({ id }) => id)).toEqual([accented.status]);
+    }
     const other = { link: "https://news.example/b" };
     expect((await backend.publicTimeline!(PAGE, other)).entries).toEqual([]);
   });

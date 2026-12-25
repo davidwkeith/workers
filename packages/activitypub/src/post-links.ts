@@ -16,11 +16,11 @@ function linkKey(address: string): string | null {
 }
 
 /**
- * A text that the stored JSON of each post with this link has: the address up to
- * its first `&`, which is `&amp;` in HTML, without the parts that can differ.
+ * A text that the stored JSON of a post with this link has, in lower case: the
+ * host. The rest of an address has more than one way to write it.
  */
 export const linkText = (link: string): string =>
-  link.replace(/^https?:\/\//i, "").replace(/\/?([#&].*)?$/s, "");
+  URL.canParse(link) ? new URL(link).hostname : link;
 
 /** Whether the text of a post, or a `Link` attached to it, goes to this address. */
 export function hasLink(

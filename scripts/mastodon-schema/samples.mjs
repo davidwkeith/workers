@@ -303,6 +303,19 @@ const backend = {
       viewer: { favourited: true, reblogged: false, bookmarked: true },
     },
   ]),
+  interactedBy: page([
+    { profile: actorProfiles[REMOTE] },
+    { profile: { actor: `${ORIGIN}/users/owner` }, isOwner: true },
+  ]),
+  setPinned: async (id, pinned) => ({
+    ...ownerPost,
+    viewer: { favourited: false, reblogged: false, bookmarked: false, pinned },
+  }),
+  pinnedStatuses: async () => [ownerPost],
+  setThreadMuted: async (id, muted) => ({
+    ...ownerPost,
+    viewer: { favourited: false, reblogged: false, bookmarked: false, muted },
+  }),
   setBlocking: async (actor, blocking) => ({
     ...relationship(actor),
     following: false,
@@ -538,6 +551,10 @@ export const SAMPLES = [
     "GET /api/v1/accounts/{id}/statuses",
     `/api/v1/accounts/${REMOTE_ACCOUNT_ID}/statuses`,
   ),
+  get(
+    "GET /api/v1/accounts/{id}/statuses",
+    "/api/v1/accounts/1/statuses?pinned=true",
+  ),
   get("GET /api/v1/accounts/{id}/followers", "/api/v1/accounts/1/followers"),
   get("GET /api/v1/accounts/{id}/following", "/api/v1/accounts/1/following"),
   {
@@ -613,7 +630,16 @@ export const SAMPLES = [
       init: { method: "POST", body: new URLSearchParams({ "id[]": "7" }) },
     },
   ]),
+  get("GET /api/v1/statuses", "/api/v1/statuses?id[]=100&id[]=101"),
   get("GET /api/v1/statuses/{id}", "/api/v1/statuses/101"),
+  ...["favourited_by", "reblogged_by"].map((list) =>
+    get(`GET /api/v1/statuses/{id}/${list}`, `/api/v1/statuses/100/${list}`),
+  ),
+  ...["pin", "unpin", "mute", "unmute"].map((action) => ({
+    call: `POST /api/v1/statuses/{id}/${action}`,
+    path: `/api/v1/statuses/100/${action}`,
+    init: { method: "POST" },
+  })),
   get("GET /api/v1/statuses/{id}/context", "/api/v1/statuses/101/context"),
   get("GET /api/v1/statuses/{id}/source", "/api/v1/statuses/100/source"),
   get("GET /api/v1/statuses/{id}/history", "/api/v1/statuses/100/history"),

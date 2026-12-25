@@ -37,8 +37,10 @@ removed from `conformance/mastodon-client-api/calls.json`; else CI fails. Run
   delete (`POST /api/v1/statuses`, `PUT`/`DELETE /api/v1/statuses/:id`; never a
   post that came from the site), like,
   boost and bookmark (`POST /api/v1/statuses/:id/favourite`/`reblog`/`bookmark`
-  and their undos), block and mute (`POST /api/v1/accounts/:id/block`/`mute` and
-  their undos), change the notification policy and answer its requests
+  and their undos), pin a post and mute a thread
+  (`POST /api/v1/statuses/:id/pin`/`mute` and their undos), block and mute
+  (`POST /api/v1/accounts/:id/block`/`mute` and their undos), change the
+  notification policy and answer its requests
   (`PATCH /api/v2/notifications/policy`,
   `POST /api/v1/notifications/requests/:id/accept`/`dismiss`),
   dismiss notifications (`POST /api/v1/notifications/:id/dismiss`

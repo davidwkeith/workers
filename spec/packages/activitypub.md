@@ -104,6 +104,9 @@ large media; bodies **MUST** stream and **MUST NOT** be buffered in the DO.
     the outbox collection until it is undone. Only a post that names the Public
     collection can be boosted.
   - A bookmark is a row in the same table, and is sent to nobody.
+  - `__client/interacted_by` lists who sent a `Like` or an `Announce` of a post,
+    from the inbox rows that stand, and the owner. The accounts that the owner
+    blocked or muted are not there, as in Mastodon.
   - The remote-interaction page uses the same route with the address and the
     author of a post that the actor need not hold.
 - **The Mastodon client API blocks** through the owner follower control below
@@ -914,9 +917,10 @@ app gets is in [its spec](mastodon-api.md#notification-policy).
 - **A direct post** names neither the Public collection nor an address that ends in
   `/followers`. It is an answer when a post above it in the thread is a direct post of
   the owner to that account. Only 40 posts are examined.
-- **A request is not stored.** `__client/notification_requests` groups the rows with
-  `filtered = 1` by actor. Its id is the `seq` of the first row. Blocked accounts, and
-  muted ones, have none.
+- `__client/notification_requests` groups the rows with `filtered = 1` by actor.
+  `notification_request` keeps the id of the request of each account, until the owner
+  answers it, so the id stays when the first notification is undone. Blocked accounts,
+  and muted ones, have no request.
 - `notification_permission` has the accounts that the owner accepted. The policy does
   not apply to them.
 
@@ -949,6 +953,41 @@ sent, and when.
   can start with no request. It is deleted, and the queue emptied, when the config
   has no `webPush` any more.
 
+## Pinned posts
+
+The owner pins a post from a Mastodon app
+([`@dwk/mastodon-api`](mastodon-api.md#likes-boosts-pins-and-muted-threads)). A pin
+is a row of `client_interaction` with the kind `Pin`.
+
+- The actor document names the collection `<actor>/collections/featured` in
+  [`featured`](https://docs.joinmastodon.org/spec/activitypub/#featured-collection).
+  It is an `OrderedCollection` with the addresses of the pinned posts, the latest
+  pin first, on one page. It has no copy of a post, because a peer reads each post
+  from its own address.
+- It MUST have only posts that anyone can read now. A post that is deleted, or no
+  longer public, is left out. Each read checks this, not only the pin. The list
+  of pinned posts in the app has the same posts.
+- A pin sends an `Add` to the followers, with the collection as `target`, and an
+  unpin a `Remove`. Neither is in the outbox. A newer one replaces what still
+  waits, and nothing is sent when nothing changes.
+- A server that read the actor document from an older version does not know the
+  collection and ignores the `Add`. So the first pin also sends the profile, once,
+  as the owner's `Update` does (see [Profile changes](#profile-changes-644)). The
+  new `featured` property alone sends nothing, because it is output of this
+  package and not configuration.
+
+## Muted threads
+
+`muted_thread` has one row for each thread that the owner muted, with the address of
+the first post that this actor knows of the thread. That post need not be held.
+Known to nobody else.
+
+- `#storeInbox` sets `dismissed_at` on what arrives for a post in a muted thread. So
+  the list, the unread count and Web Push leave it out, now and after the mute ends.
+- A post is in the thread when the posts above it lead to that first post, at most
+  100 up, through the posts that are held. A reply to a post that is not held can
+  thus still notify. An activity can name the owner's `Create` in place of the post.
+
 ## Public and hashtag timelines
 
 The public and hashtag timelines of the Mastodon client API, and the hashtags that
@@ -971,8 +1010,9 @@ the owner follows. All of it is SQL in the DO, with no fetch.
   nothing confirms it, so it shows at once. An edit by the owner
   that leaves out the readers has those of the version before it.
 - `link` selects by an address in the `href` of a link in `content`, or of an attached
-  `Link`. There is no index of the links: SQL looks for the text of the address in the
-  stored JSON, and `hasLink` compares.
+  `Link`. There is no index of the links: SQL looks for the host in the stored JSON, and
+  `hasLink` compares the addresses. One page examines a limited number of posts, so
+  an old post of a host with very many links can be missing.
 - `tag`, `all` and `none` select by hashtag. `source=1` gives only the owner's posts,
   and `source=0` only those of others. Blocked and muted accounts are left out.
 - **`followed_tag`** has the hashtags that the owner follows. `__client/hashtag`

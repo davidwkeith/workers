@@ -6,7 +6,8 @@
  *
  * The state of a notification is `inbox.filtered`: `NULL` shows it, `FILTERED`
  * puts it in the request of its account, and `HELD` waits for the profile of the
- * account, whose age decides. Nothing else about a request is stored.
+ * account, whose age decides. `notification_request` has the id of the request of
+ * each account.
  *
  * @see spec/packages/activitypub.md § Notification policy
  */
@@ -130,15 +131,16 @@ export type NotificationRequest = {
 
 /**
  * The requests as a subquery: one for each account with a filtered notification.
- * Its `seq` is that of the first of them, which also names the request.
+ * Its `seq` names it. It stays the same when the first notification goes away.
  */
 export const requestRows = ({ actor, shown }: RequestSource): string =>
-  `(SELECT MIN(inbox.seq) AS seq, ${actor} AS actor,
+  `(SELECT request.seq AS seq, request.actor AS actor,
        MIN(COUNT(*), ${MAX_COUNT}) AS count,
        MIN(inbox.received_at) AS firstAt, MAX(inbox.received_at) AS lastAt,
        MAX(CASE WHEN inbox.type = 'Create' THEN inbox.seq END) AS post
-     FROM inbox WHERE inbox.filtered = ${FILTERED} AND ${shown}
-     GROUP BY ${actor})`;
+     FROM inbox JOIN notification_request request ON request.actor = ${actor}
+     WHERE inbox.filtered = ${FILTERED} AND ${shown}
+     GROUP BY request.seq)`;
 
 /** The account of a request by its id, or `undefined` when there is none. */
 export function requestActor(
@@ -147,8 +149,10 @@ export function requestActor(
 ): string | undefined {
   return sql
     .exec<{ actor: string }>(
-      `SELECT ${actor} AS actor FROM inbox
-         WHERE inbox.seq = ? AND inbox.filtered = ${FILTERED} AND ${shown}`,
+      `SELECT request.actor AS actor FROM notification_request request
+         WHERE request.seq = ? AND EXISTS (SELECT 1 FROM inbox
+           WHERE inbox.filtered = ${FILTERED} AND ${shown}
+             AND ${actor} = request.actor)`,
       id,
     )
     .toArray()[0]?.actor;
@@ -181,6 +185,7 @@ export function acceptRequest(
        WHERE filtered IS NOT NULL AND ${actor} = ?`,
     from,
   );
+  sql.exec(`DELETE FROM notification_request WHERE actor = ?`, from);
 }
 
 /** Take the notifications in the request of an account away for good. */
@@ -195,6 +200,7 @@ export function dismissRequest(
     now,
     from,
   );
+  sql.exec(`DELETE FROM notification_request WHERE actor = ?`, from);
 }
 
 export function isPermitted(sql: SqlStorage, actor: string): boolean {
@@ -210,7 +216,7 @@ export function isPermitted(sql: SqlStorage, actor: string): boolean {
 
 /** Keep what `judge` said about the notification in an inbox row. */
 export function settle(
-  sql: SqlStorage,
+  { sql, actor }: RequestSource,
   seq: number,
   decision: PolicyValue | "hold",
   now: number,
@@ -228,6 +234,13 @@ export function settle(
     decision === "accept" ? null : decision === "hold" ? HELD : FILTERED,
     seq,
   );
+  if (decision === "filter") {
+    sql.exec(
+      `INSERT OR IGNORE INTO notification_request (actor)
+         SELECT ${actor} FROM inbox WHERE seq = ?`,
+      seq,
+    );
+  }
 }
 
 /** The held notifications that have waited long enough for the profile. */
@@ -245,10 +258,15 @@ export function heldRows({ sql, actor }: RequestSource): {
     .toArray();
 }
 
-/** The table and index of this file. After the columns of `inbox` are there. */
+/** The tables and index of this file. After the columns of `inbox` are there. */
 export function createPolicyTables(sql: SqlStorage): void {
   sql.exec(
     `CREATE TABLE IF NOT EXISTS notification_permission (actor TEXT PRIMARY KEY)`,
+  );
+  // An id is never used again, so an old one in an app names nothing.
+  sql.exec(
+    `CREATE TABLE IF NOT EXISTS notification_request (
+       seq INTEGER PRIMARY KEY AUTOINCREMENT, actor TEXT NOT NULL UNIQUE)`,
   );
   sql.exec(
     `CREATE INDEX IF NOT EXISTS idx_inbox_filtered
