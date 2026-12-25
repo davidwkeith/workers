@@ -66,6 +66,10 @@ export type {
 } from "./backend.js";
 export { repeatSeconds } from "./backend.js";
 export type {
+  BackendConversation,
+  BackendConversations,
+} from "./backend-conversations.js";
+export type {
   BackendList,
   BackendLists,
   BackendListSettings,

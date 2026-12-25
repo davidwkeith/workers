@@ -20,8 +20,8 @@ profile: see `editableProfile` in `@dwk/activitypub`).
 - `GET /api/v1/accounts/verify_credentials` — the owner account (live counts
   arrive with the phase-2 backend; zeros until then).
 - `GET`/`POST /api/v1/markers` — saved read positions, persisted in D1.
-- A data-driven roster of valid-but-empty stubs (`conversations`,
-  `custom_emojis`, …) that real clients call at startup.
+- A data-driven roster of valid-but-empty stubs (`custom_emojis`,
+  `announcements`, …) that real clients call at startup.
 
 The read surface (timelines, notifications, statuses) arrives in phase 2 via
 the `MastodonBackend` seam, implemented by `@dwk/activitypub`'s
@@ -102,6 +102,9 @@ With `allowWrites: true` in the config, an app that the owner approved with the
   `POST /api/v1/lists/:id/accounts` to add accounts. A list has a timeline of its
   own, and with `exclusive` its accounts are not in the home timeline. Nobody else
   knows about it
+- mark a direct conversation as read, or take it out of the list:
+  `POST /api/v1/conversations/:id/read` and `DELETE /api/v1/conversations/:id`. The
+  posts stay
 - remove a follower: `POST /api/v1/accounts/:id/remove_from_followers`
 - keep a private note about an account: `POST /api/v1/accounts/:id/note`
 - answer follow requests: `POST /api/v1/follow_requests/:id/authorize` and
