@@ -289,6 +289,9 @@ calls under `/api/v1/profile`, `spec/packages/mastodon-api.md`).
   another origin is dropped, and the activity counts without one. So a peer cannot
   take an id that another server will use. The stored `actor` is always the address
   of the signer.
+- **Nesting.** A document with more than 100 levels is not stored: `400` for an
+  activity, and no profile for an account. SQLite reads no JSON with more than
+  1000 levels, and one such row makes each query over its table fail.
 - **Limits of the inbox.** An activity can have 256 KB (`413`). Larger ones from
   before this limit stay stored with `removed_at = 1`, and no read shows them. Accounts that the
   owner does not follow can store 10 MB per server and 100 MB together each day;

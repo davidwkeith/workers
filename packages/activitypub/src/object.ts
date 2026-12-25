@@ -23,6 +23,7 @@ import {
   featuredCollectionsIri,
   featuredIri,
   isActivityMediaType,
+  isTooDeep,
   mentionsActor,
   objectId,
   objectType,
@@ -1049,6 +1050,8 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
            WHERE removed_at IS NULL AND length(json) > ?`,
         MAX_INBOX_BODY_BYTES,
       );
+      // Also from before a limit (`isTooDeep`). The next fetch fills the cache.
+      this.#sql.exec(`DELETE FROM actor_cache WHERE NOT json_valid(json)`);
     }
     // What the owner typed in the app that sent this post or edit, as JSON
     // (`AppText`). NULL for what did not come from an app: the site has the
@@ -1769,7 +1772,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     } catch {
       return text(400, "Malformed activity JSON");
     }
-    if (!activity || typeof activity !== "object") {
+    if (!activity || typeof activity !== "object" || isTooDeep(activity)) {
       return text(400, "Malformed activity");
     }
 
@@ -8912,8 +8915,9 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     if (body.length > ACTOR_PROFILE_MAX_BODY_BYTES) {
       return text(413, "Payload Too Large");
     }
-    const { id } = JSON.parse(body) as { id?: unknown };
-    if (typeof id !== "string" || !isSafeTarget(id)) {
+    const document = JSON.parse(body) as { id?: unknown };
+    const { id } = document;
+    if (typeof id !== "string" || !isSafeTarget(id) || isTooDeep(document)) {
       return text(400, "Bad Request");
     }
     const listed = new URL(request.url).searchParams.get("listed") === "1";
@@ -9873,7 +9877,12 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
           // Invalid actor JSON is a terminal profile-cache miss, not a retry.
         }
       }
-      if (!doc || typeof doc !== "object" || Array.isArray(doc)) {
+      if (
+        !doc ||
+        typeof doc !== "object" ||
+        Array.isArray(doc) ||
+        isTooDeep(doc)
+      ) {
         this.#sql.exec(
           `DELETE FROM actor_profile_queue WHERE actor = ?`,
           row.actor,

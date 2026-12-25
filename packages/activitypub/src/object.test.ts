@@ -3414,6 +3414,46 @@ describe("followers.accepted_at migration (#473)", () => {
     });
   });
 
+  it("keeps no document that nests too deep", async () => {
+    const { username, iris, stub } = freshUser();
+    const headers = {
+      [INTERNAL_HEADERS.config]: cfgHeader(username),
+      [INTERNAL_HEADERS.signedActor]: REMOTE,
+    };
+    const deep = (levels: number) =>
+      `${"[".repeat(levels)}${"]".repeat(levels)}`;
+    const like = (levels: number) =>
+      stub.fetch(
+        new Request(iris.inbox, {
+          method: "POST",
+          headers,
+          body: `{"id":"${REMOTE}/${levels}","type":"Like","actor":"${REMOTE}","object":"${iris.id}","x":${deep(levels)}}`,
+        }),
+      );
+    expect((await like(1500)).status).toBe(400);
+    expect((await like(50)).status).toBe(202);
+    await runInDurableObject(stub, async (instance, state) => {
+      state.storage.sql.exec(`UPDATE actor_profile_queue SET next_at = 1`);
+      await withFetch(
+        async () =>
+          new Response(`{"id":"${REMOTE}","x":${deep(1500)}}`, {
+            headers: { "content-type": "application/activity+json" },
+          }),
+        async () => {
+          await instance.fetch(
+            new Request(`${iris.id}/__deliver`, { headers }),
+          );
+        },
+      );
+      const count = (table: string) =>
+        state.storage.sql
+          .exec<{ n: number }>(`SELECT COUNT(*) AS n FROM ${table}`)
+          .one().n;
+      expect(count("actor_cache")).toBe(0);
+      expect(count("actor_profile_queue")).toBe(0);
+    });
+  });
+
   it("keeps large activities from before the limit, but does not show them", async () => {
     const { username, iris, stub } = freshUser();
     const store = (state: DurableObjectState, id: string, content: string) =>

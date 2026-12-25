@@ -591,3 +591,16 @@ export function isActivityMediaType(type: string | null): boolean {
       ))
   );
 }
+
+/** More levels than any real document has. */
+const MAX_DEPTH = 100;
+
+/**
+ * Whether a parsed document nests too deep to keep. SQLite reads no JSON with
+ * more than 1000 levels, and one such row makes each query over the table fail.
+ */
+export function isTooDeep(value: unknown, levels: number = MAX_DEPTH): boolean {
+  if (value === null || typeof value !== "object") return false;
+  if (levels === 0) return true;
+  return Object.values(value).some((child) => isTooDeep(child, levels - 1));
+}
