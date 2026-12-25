@@ -280,6 +280,13 @@ const CIRCUIT_DEAD_AFTER_MS = 7 * 24 * 60 * 60 * 1000;
 const DELIVERY_BATCH = 20;
 /** Timeout (ms) bounding any single outbound fetch (actor lookup / delivery). */
 const OUTBOUND_TIMEOUT_MS = 10_000;
+
+/**
+ * How long one queue that reads from other servers can take in one alarm. The
+ * rest stays due, so the alarm fires again at once, and the deliveries go out in
+ * between.
+ */
+const LOOKUP_BUDGET_MS = 60_000;
 /** The embedded activity kinds a FEP-1b12 group announce may relay (§2.2). */
 const RELAYED_ACTIVITY_TYPES = [
   "Create",
@@ -9622,6 +9629,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
 
     const failedOrigins = new Set<string>();
     for (const row of due) {
+      if (Date.now() - now >= LOOKUP_BUDGET_MS) break;
       if (!isSafeTarget(row.target)) {
         // Never verifiable — refuse to keep unverifiable relayed content.
         this.#dropRelayedRow(row.seq, row.activity_id);
@@ -9725,6 +9733,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
    * account that phase 2 already returned.
    */
   async #processActorProfiles(): Promise<number> {
+    const start = Date.now();
     const due = this.#sql
       .exec<{ actor: string; attempts: number }>(
         `SELECT actor, attempts FROM actor_profile_queue WHERE next_at <= ?
@@ -9735,6 +9744,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       .toArray();
     let counted = 0;
     for (const row of due) {
+      if (Date.now() - start >= LOOKUP_BUDGET_MS) break;
       if (!isSafeTarget(row.actor)) {
         this.#sql.exec(
           `DELETE FROM actor_profile_queue WHERE actor = ?`,
@@ -10343,6 +10353,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       .toArray();
 
     for (const row of due) {
+      if (Date.now() - now >= LOOKUP_BUDGET_MS) break;
       if (!this.#pendingAcceptStillActive(row)) {
         this.#sql.exec(`DELETE FROM pending_accept WHERE seq = ?`, row.seq);
         continue;

@@ -24,13 +24,15 @@ runtime dependency (plain-data inputs, injectable `fetch`).
 - **`safeFetch(doFetch, rawUrl, init, options)`** — fetch with guardrails:
   the initial host and **every redirect hop** re-validated via
   `assertPublicUrl`; manual redirects capped at `maxRedirects` (default 5); a
-  single overall timeout (default 10 s) combined with any caller signal;
+  single overall timeout until the headers are in (default 10 s) combined with
+  any caller signal;
   credential headers (plus `stripHeadersCrossOrigin` extras) stripped on
   cross-origin hops; method/body preserved across hops.
 - **`safeFetchJson`** — `safeFetch` plus a capped, content-type-checked JSON
   body read.
 - **`readBodyCapped` / `readBytesCapped`** — body readers that refuse to
-  buffer past a byte cap, ignoring a lying `Content-Length`.
+  buffer past a byte cap, ignoring a lying `Content-Length`, or to wait longer
+  than a time limit for the complete body (default 10 s).
 - **Observability:** an SSRF block MUST be logged/counted under the
   caller-supplied `logEvent` (default `safe_fetch.ssrf.blocked`) through the
   injected [`@dwk/log`](log.md) seams; a blocked attempt then surfaces to the

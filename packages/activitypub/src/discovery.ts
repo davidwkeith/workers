@@ -9,7 +9,11 @@
  * @see spec/fediverse-interop.md §2.4
  */
 
-import { createTimeoutSignal, safeFetch } from "@dwk/safe-fetch";
+import {
+  createTimeoutSignal,
+  readBodyCapped,
+  safeFetch,
+} from "@dwk/safe-fetch";
 import { resolveHandle } from "@dwk/webfinger";
 
 import type { ResolvedConfig } from "./config.js";
@@ -103,40 +107,16 @@ const MAX_ACTOR_DOC_BYTES = 1024 * 1024;
 /**
  * Read a response body as JSON with a hard byte ceiling, streaming so a
  * remote that omits (or lies about) `content-length` still cannot exceed the
- * cap. `null` on over-cap, unreadable, or unparseable bodies.
+ * cap, and with a time limit. `null` on over-cap, slow, unreadable, or unparseable bodies.
  */
 export async function readJsonCapped(
   response: Response,
   cap: number,
 ): Promise<unknown | null> {
-  const declared = Number(response.headers.get("content-length"));
-  if (Number.isFinite(declared) && declared > cap) return null;
-  if (!response.body) return null;
-  const reader = response.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
+  const body = await readBodyCapped(response, cap);
+  if (body === null) return null;
   try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      total += value.byteLength;
-      if (total > cap) {
-        await reader.cancel();
-        return null;
-      }
-      chunks.push(value);
-    }
-  } catch {
-    return null;
-  }
-  const bytes = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  try {
-    return JSON.parse(new TextDecoder().decode(bytes)) as unknown;
+    return JSON.parse(body) as unknown;
   } catch {
     return null;
   }
