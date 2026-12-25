@@ -229,7 +229,8 @@ script splits those first.
    ```
 
 4. Exit pre mode and version, with the commands from step 3. Then check the diff:
-   each package of the group is at `1.0.0`, no other version changed, `pre.json`
+   each package of the group is at `1.0.0`, a package of an earlier group changed
+   only if it had a fix (`1.0.1`), no other version changed, `pre.json`
    is gone, and `.changeset/pre/` still has the changesets of the other packages.
 
    ```bash
