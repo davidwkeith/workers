@@ -1,5 +1,30 @@
 # @dwk/conformance-target
 
+## 1.0.0-beta.17
+
+### Patch Changes
+
+- Updated dependencies [52ee5c9]
+- Updated dependencies [feac5e2]
+- Updated dependencies [68a7b66]
+- Updated dependencies [466fcfc]
+- Updated dependencies [33fca8b]
+- Updated dependencies [98e430a]
+- Updated dependencies [b1ef50c]
+- Updated dependencies [52642ea]
+- Updated dependencies [de7b6f2]
+- Updated dependencies [714b799]
+- Updated dependencies [d0fa76e]
+- Updated dependencies [6428ae7]
+- Updated dependencies [48080e0]
+- Updated dependencies [67301b9]
+- Updated dependencies [c32c4f6]
+- Updated dependencies [9a59e44]
+- Updated dependencies [97ecf18]
+  - @dwk/activitypub@1.0.0-beta.31
+  - @dwk/mastodon-api@1.0.0-beta.12
+  - @dwk/remotestorage@1.0.0-beta.5
+
 ## 1.0.0-beta.16
 
 ### Patch Changes

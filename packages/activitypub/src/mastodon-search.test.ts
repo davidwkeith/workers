@@ -71,6 +71,7 @@ function site() {
         headers: {
           "content-type": AS2,
           [INTERNAL_HEADERS.config]: JSON.stringify(forwardedConfig(config)),
+          [INTERNAL_HEADERS.signedActor]: activity["actor"] as string,
         },
         body: JSON.stringify({
           "@context": "https://www.w3.org/ns/activitystreams",
