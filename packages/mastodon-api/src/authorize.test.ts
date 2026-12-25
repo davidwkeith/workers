@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 
-import type { MastodonBackend } from "./backend.js";
+import type { BackendEntry, MastodonBackend } from "./backend.js";
 import { api, obtainAccessToken, resetDb, testConfig } from "./test-harness.js";
 
 /** Each route that needs a scope, and the granular scope in Mastodon's docs. */
@@ -33,6 +33,8 @@ const SCOPED: readonly (readonly [string, string])[] = [
   ["/api/v2/notifications", "read:notifications"],
   ["/api/v1/notifications/1", "read:notifications"],
   ["/api/v1/notifications/unread_count", "read:notifications"],
+  ["/api/v2/notifications/unread_count", "read:notifications"],
+  ["/api/v2/notifications/follow-1", "read:notifications"],
   ["/api/v1/markers", "read:statuses"],
   ["/api/v1/follow_requests", "read:follows"],
   ["/api/v1/favourites", "read:favourites"],
@@ -53,6 +55,14 @@ const SCOPED: readonly (readonly [string, string])[] = [
   ["/api/v2/suggestions", "read:accounts"],
 ];
 
+const like = (id: string): BackendEntry => ({
+  id,
+  activity: { type: "Like", actor: "https://remote.example/users/alice" },
+  receivedAt: 0,
+  objectType: null,
+  relayedBy: null,
+});
+
 /** Holds one post and one like, and finds nothing. */
 const backend: MastodonBackend = {
   account: async () => ({
@@ -60,14 +70,16 @@ const backend: MastodonBackend = {
   }),
   timeline: async () => ({ entries: [] }),
   notifications: async () => ({ entries: [] }),
-  notification: async (id) => ({
-    id,
-    activity: { type: "Like", actor: "https://remote.example/users/alice" },
-    receivedAt: 0,
-    objectType: null,
-    relayedBy: null,
-  }),
+  notification: async (id) => like(id),
   unreadNotifications: async () => 1,
+  notificationGroup: async (key) => ({
+    key,
+    count: 1,
+    latest: like("1"),
+    pageMinId: "1",
+    accounts: [],
+  }),
+  unreadNotificationGroups: async () => 1,
   entry: async (id) => ({
     id,
     activity: {

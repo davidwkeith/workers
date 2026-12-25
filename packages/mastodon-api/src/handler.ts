@@ -60,10 +60,16 @@ import {
 import { handleGetMarkers, handleSaveMarkers } from "./markers.js";
 import { handleMedia, handleMediaFile, handleUploadMedia } from "./media.js";
 import {
+  handleDismissGroup,
+  handleGetGroup,
+  handleGroupAccounts,
+  handleGroupedNotifications,
+  handleUnreadGroupCount,
+} from "./notification-groups.js";
+import {
   handleClearNotifications,
   handleDismissNotification,
   handleGetNotification,
-  handleGroupedNotifications,
   handleNotifications,
   handleUnreadCount,
 } from "./notifications.js";
@@ -165,6 +171,7 @@ const ROUTES: ReadonlyMap<string, RouteHandler> = new Map<string, RouteHandler>(
     ["GET /api/v1/notifications", handleNotifications],
     ["GET /api/v2/notifications", handleGroupedNotifications],
     ["GET /api/v1/notifications/unread_count", handleUnreadCount],
+    ["GET /api/v2/notifications/unread_count", handleUnreadGroupCount],
     ["POST /api/v1/notifications/clear", handleClearNotifications],
     ["GET /api/v1/follow_requests", handleFollowRequests],
     ["GET /api/v1/favourites", (ctx) => handleInteractedWith(ctx, "favourite")],
@@ -246,6 +253,19 @@ const DYNAMIC_ROUTES: readonly [string, RegExp, DynamicRouteHandler][] = [
     "POST",
     /^\/api\/v1\/notifications\/(\d+)\/dismiss$/,
     handleDismissNotification,
+  ],
+  // Each key has a hyphen, and `policy` is another call in Mastodon. Only the
+  // first hyphen can match, so that a long path of them costs nothing.
+  ["GET", /^\/api\/v2\/notifications\/([^/-]+-[^/]+)$/, handleGetGroup],
+  [
+    "GET",
+    /^\/api\/v2\/notifications\/([^/-]+-[^/]+)\/accounts$/,
+    handleGroupAccounts,
+  ],
+  [
+    "POST",
+    /^\/api\/v2\/notifications\/([^/-]+-[^/]+)\/dismiss$/,
+    handleDismissGroup,
   ],
   [
     "GET",

@@ -356,7 +356,7 @@ the binding acceptance test is real clients (see Conformance).
 | `/api/v1/profile`, `DELETE /api/v1/profile/avatar`, `DELETE /api/v1/profile/header` | `__stats` and `__client/profile`, as for `verify_credentials` and `update_credentials` |
 | `GET`/`POST /api/v1/markers` | D1 `mastodon_markers` (two rows: `home` + `notifications` read positions) |
 | `GET /api/v1/notifications` | `__client/notifications` |
-| `GET /api/v2/notifications` | `__client/notifications`, each notification as a group of one. Added for the 2026-12-24 client-QA run — the Metrics view of Ice Cubes reads only this one, and shows zeros without it. |
+| `GET /api/v2/notifications` (also `/:group_key`, `/:group_key/accounts`, `/unread_count`) | `__client/notification_groups`. The list was added for the 2026-12-24 client-QA run, each notification as a group of one — the Metrics view of Ice Cubes reads only this one, and shows zeros without it. Now the likes and boosts of one post, and the new followers, are in groups. |
 | `GET /api/v1/streaming` (WebSocket) | the `streams` seam: the actor's Durable Object holds the connection (`__client/streams`) |
 | `GET /api/v1/streaming/health` | static answer |
 | `GET /api/v1/statuses/:id` | `entry(id)` |
