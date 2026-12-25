@@ -103,6 +103,20 @@ export async function readFields(
         // matters, because polls are refused.
         const [name = key] = key.split("[");
         const before = raw[name];
+        // `media_attributes[][id]` is a list of objects. As in Rails, a field
+        // that the last object has already begins the next one.
+        const [, field] = /^\w+\[\]\[(\w+)\]$/.exec(key) ?? [];
+        if (field) {
+          const items = (Array.isArray(before) ? before : []) as Record<
+            string,
+            unknown
+          >[];
+          const last = items.at(-1);
+          if (last && !(field in last)) last[field] = value;
+          else items.push({ [field]: value });
+          raw[name] = items;
+          continue;
+        }
         raw[name] =
           name === key
             ? value
@@ -115,8 +129,11 @@ export async function readFields(
   return raw;
 }
 
-async function readStatusForm(request: Request): Promise<StatusForm> {
-  const raw = await readFields(request);
+/** What an app sends for a new status or an edit, from {@link readFields}. */
+export function statusForm(
+  raw: Readonly<Record<string, unknown>>,
+  idempotencyKey?: string | null,
+): StatusForm {
   const truthy = (value: unknown): boolean =>
     value === true || value === "true" || value === "1";
   const string = (key: string): string | undefined => {
@@ -127,7 +144,6 @@ async function readStatusForm(request: Request): Promise<StatusForm> {
   };
   const inReplyToId = string("in_reply_to_id");
   const visibility = VISIBILITIES.find((v) => v === string("visibility"));
-  const idempotencyKey = request.headers.get("idempotency-key");
   const media = raw["media_ids"] || [];
   const mediaIds = [
     ...new Set((Array.isArray(media) ? media : [media]).map(String)),
@@ -152,7 +168,7 @@ async function readStatusForm(request: Request): Promise<StatusForm> {
     ...(inReplyToId ? { inReplyToId } : {}),
     ...(idempotencyKey ? { idempotencyKey } : {}),
     mediaIds,
-    status: string("status") ?? "",
+    status: (string("status") ?? "").trim(),
     ...(typeof raw["spoiler_text"] === "string" && raw["spoiler_text"] !== ""
       ? { spoilerText: raw["spoiler_text"] }
       : {}),
@@ -160,6 +176,20 @@ async function readStatusForm(request: Request): Promise<StatusForm> {
       ? { sensitive: truthy(raw["sensitive"]) }
       : {}),
   };
+}
+
+/** Why this text cannot be a status, or `undefined` when it can. */
+export function textError({
+  status,
+  spoilerText = "",
+  mediaIds,
+}: StatusForm): string | undefined {
+  if (status.length === 0 && mediaIds.length === 0) {
+    return "Text can't be blank";
+  }
+  return statusLength(status) + [...spoilerText].length > MAX_STATUS_CHARS
+    ? `Text is too long (maximum is ${MAX_STATUS_CHARS} characters)`
+    : undefined;
 }
 
 /** The response that refuses this request, or `null` when it may write. */
@@ -186,23 +216,14 @@ export async function handleCreateStatus(ctx: RouteContext): Promise<Response> {
   const refusal = await refuseWrite(ctx);
   if (refusal) return refusal;
 
-  const { error, mediaIds, ...form } = await readStatusForm(ctx.request);
+  const form = statusForm(
+    await readFields(ctx.request),
+    ctx.request.headers.get("idempotency-key"),
+  );
+  const { error = textError(form), mediaIds, ...input } = form;
   if (error) return unprocessable(`Validation failed: ${error}`);
-  const status = form.status.trim();
-  if (status.length === 0 && mediaIds.length === 0) {
-    return unprocessable("Validation failed: Text can't be blank");
-  }
-  if (
-    statusLength(status) + [...(form.spoilerText ?? "")].length >
-    MAX_STATUS_CHARS
-  ) {
-    return unprocessable(
-      `Validation failed: Text is too long (maximum is ${MAX_STATUS_CHARS} characters)`,
-    );
-  }
 
   const { backend } = ctx.config;
-  const input = { ...form, status };
   const publish = (pictures?: readonly BackendPicture[]) =>
     backend.publishStatus!({ ...input, ...(pictures ? { pictures } : {}) });
   const entry =
@@ -274,6 +295,7 @@ export async function handleDeleteStatus(
   if (refusal) return refusal;
   const entry = await backend.deleteStatus(id);
   if (!entry) return recordNotFound();
+  if ("refused" in entry) return mastodonError(entry.refused, entry.message);
   await releasePictures(ctx, entry);
   return ownStatus(ctx, backend, entry);
 }

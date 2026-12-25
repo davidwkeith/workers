@@ -110,3 +110,39 @@ export function textToHtml(text: string, mentions: Mentions): string {
     })
     .join("");
 }
+
+/** The handle that a link to an account stands for, from the `Mention` tags. */
+function handleOf(user: string, href: string, tag: unknown): string {
+  const names = (Array.isArray(tag) ? tag : [tag]).flatMap((item: unknown) => {
+    const { type, name } = (item ?? {}) as Record<string, unknown>;
+    return type === "Mention" &&
+      typeof name === "string" &&
+      name.toLowerCase().startsWith(`@${user.toLowerCase()}@`)
+      ? [name]
+      : [];
+  });
+  // Two accounts can have the same name on different servers.
+  const host = URL.canParse(href) ? new URL(href).host : "";
+  return (
+    names.find((name) => name.endsWith(`@${host}`)) ?? names[0] ?? `@${user}`
+  );
+}
+
+/**
+ * The text that {@link textToHtml} made `html` from, as far as the HTML and the
+ * `tag` of the post still say it.
+ */
+export function htmlToText(html: string, tag?: unknown): string {
+  return html
+    .replace(
+      /<a href="([^"]*)" class="u-url mention">@<span>([^<]*)<\/span><\/a>/g,
+      (_link, href: string, user: string) => handleOf(user, href, tag),
+    )
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<\/p>\s*<p>/gi, "\n\n")
+    .replace(/<[^>]*>/g, "")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&amp;/g, "&");
+}

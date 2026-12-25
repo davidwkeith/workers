@@ -86,7 +86,10 @@ With `allowWrites: true` in the config, an app that the owner approved with the
   position and other data about the owner are taken out before a file is stored.
   Anyone who has the address of a picture can see it, also when the post is
   private, as in Mastodon
-- delete a post: `DELETE /api/v1/statuses/:id`
+- edit a post that came from an app: `PUT /api/v1/statuses/:id`. It cannot change
+  who sees the post
+- delete a post that came from an app: `DELETE /api/v1/statuses/:id`. An app can
+  neither edit nor delete a post that came from your site
 - like, boost and bookmark: `POST /api/v1/statuses/:id/favourite`, `/reblog` and
   `/bookmark`, and `/unfavourite`, `/unreblog` and `/unbookmark` to take them
   back

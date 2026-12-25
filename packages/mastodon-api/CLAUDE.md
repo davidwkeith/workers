@@ -33,8 +33,9 @@ removed from `conformance/mastodon-client-api/calls.json`; else CI fails. Run
 - **Read-only by default; opt-in owner-scoped write surface.** With
   `config.allowWrites` absent/`false`, every write route answers `404` and
   the bearer-token exception stays strictly read-only. When enabled, a
-  `write`-scoped, owner-bound bearer may post, reply and delete
-  (`POST /api/v1/statuses`, `DELETE /api/v1/statuses/:id`), like,
+  `write`-scoped, owner-bound bearer may post, reply, edit and
+  delete (`POST /api/v1/statuses`, `PUT`/`DELETE /api/v1/statuses/:id`; never a
+  post that came from the site), like,
   boost and bookmark (`POST /api/v1/statuses/:id/favourite`/`reblog`/`bookmark`
   and their undos), block and mute (`POST /api/v1/accounts/:id/block`/`mute` and
   their undos), dismiss notifications (`POST /api/v1/notifications/:id/dismiss`

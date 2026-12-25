@@ -228,6 +228,9 @@ const backend = {
   followRequests: async () => [{ actor: REMOTE, addedAt: AT }],
   respondToFollowRequest: async () => {},
   publishStatus: async () => ownerPost,
+  editStatus: async () => ownerPost,
+  statusSource: async () => ({ text: "Hello", spoilerText: "A greeting" }),
+  statusHistory: async () => [ownerPost, timeline[0]],
   deleteStatus: async () => ownerPost,
   setInteraction: async (id, kind, active) => ({
     ...timeline.find((item) => item.id === id),
@@ -496,6 +499,8 @@ export const SAMPLES = [
   },
   get("GET /api/v1/statuses/{id}", "/api/v1/statuses/101"),
   get("GET /api/v1/statuses/{id}/context", "/api/v1/statuses/101/context"),
+  get("GET /api/v1/statuses/{id}/source", "/api/v1/statuses/100/source"),
+  get("GET /api/v1/statuses/{id}/history", "/api/v1/statuses/100/history"),
   { call: "POST /api/v1/media", path: "/api/v1/media", init: upload() },
   { call: "POST /api/v2/media", path: "/api/v2/media", init: upload() },
   { call: "GET /api/v1/media/{id}", path: uploaded },
@@ -513,6 +518,11 @@ export const SAMPLES = [
     call: "POST /api/v1/statuses",
     path: "/api/v1/statuses",
     init: json({ status: "Hello" }),
+  },
+  {
+    call: "PUT /api/v1/statuses/{id}",
+    path: "/api/v1/statuses/100",
+    init: { ...json({ status: "Hello again" }), method: "PUT" },
   },
   {
     call: "DELETE /api/v1/statuses/{id}",

@@ -594,11 +594,27 @@ const ISO_DATE_RE =
  * post, the time it was received).
  */
 function createdAt(published: unknown, fallback: number): string {
-  const match = typeof published === "string" && ISO_DATE_RE.exec(published);
-  const time = match
+  const time = parseTime(published);
+  return new Date(Number.isNaN(time) ? fallback : time).toISOString();
+}
+
+/** An AS2 time in ms since the epoch, or `NaN`. */
+function parseTime(value: unknown): number {
+  const match = typeof value === "string" && ISO_DATE_RE.exec(value);
+  return match
     ? Date.parse(match[1] && !match[2] ? `${match[0]}Z` : match[0])
     : NaN;
-  return new Date(Number.isNaN(time) ? fallback : time).toISOString();
+}
+
+/**
+ * When a post was last edited, or `null`. Some servers give `updated` in each
+ * post, with the time of `published`.
+ */
+function editedAt(published: unknown, updated: unknown): string | null {
+  const time = parseTime(updated);
+  return Number.isNaN(time) || time <= parseTime(published)
+    ? null
+    : new Date(time).toISOString();
 }
 
 const PUBLIC: ReadonlySet<string> = new Set([
@@ -623,7 +639,7 @@ function iris(value: unknown): string[] {
  * for a reply, so a post that names no public must never read as `"public"`:
  * the reply to a direct post would then go to everyone.
  */
-function visibility(
+export function visibility(
   activity: Record<string, unknown>,
   object: Record<string, unknown>,
 ): Visibility {
@@ -727,6 +743,7 @@ export function statusEntity(
       readonly inReplyTo?: unknown;
       readonly attachment?: unknown;
       readonly published?: unknown;
+      readonly updated?: unknown;
       readonly tag?: unknown;
     };
   };
@@ -760,6 +777,7 @@ export function statusEntity(
   const inner: Record<string, unknown> = {
     id: entry.id,
     created_at: createdAt(object.published, entry.receivedAt),
+    edited_at: editedAt(object.published, object.updated),
     in_reply_to_id: inReplyToId,
     in_reply_to_account_id: inReplyToAccountId,
     sensitive,
@@ -833,6 +851,30 @@ export function statusEntity(
     };
   }
   return inner;
+}
+
+/**
+ * One version of a post (`statuses/:id/history`) → `StatusEdit`. `created_at` is
+ * when this version was made.
+ */
+export function statusEditEntity(
+  entry: BackendEntry,
+  opts: Parameters<typeof statusEntity>[1],
+): Record<string, unknown> {
+  const status = statusEntity(entry, opts);
+  return {
+    content: status.content,
+    spoiler_text: status.spoiler_text,
+    sensitive: status.sensitive,
+    created_at:
+      status.edited_at ??
+      (entry.activity.type === "Update"
+        ? new Date(entry.receivedAt).toISOString()
+        : status.created_at),
+    account: status.account,
+    media_attachments: status.media_attachments,
+    emojis: status.emojis,
+  };
 }
 
 /**
