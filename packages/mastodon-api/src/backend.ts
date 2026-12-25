@@ -310,6 +310,11 @@ export interface BackendEntry {
   readonly receivedAt: number;
   readonly objectType: string | null;
   readonly relayedBy: string | null;
+  /**
+   * On a notification, the `key` of its {@link BackendNotificationGroup}. An app
+   * puts a live one in the group of the list with the same key.
+   */
+  readonly groupKey?: string;
   /** `0` inbox or `1` owner outbox; encoded into the snowflake id. */
   readonly source?: 0 | 1;
   /** Counts cheaply derived by the DO from stored inbound interactions. */

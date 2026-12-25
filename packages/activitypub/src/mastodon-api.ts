@@ -199,6 +199,8 @@ export interface ClientEntryRow {
   readonly quoteState?: BackendEntry["quoteState"];
   readonly quoteApproval?: BackendEntry["quoteApproval"];
   readonly viewer?: ClientViewer;
+  /** Only on a notification: the key of its group. */
+  readonly groupKey?: string;
 }
 
 /** One item of `__client/notification_requests`. */
@@ -253,6 +255,7 @@ export function toBackendEntry(row: ClientEntryRow): BackendEntry {
     objectType:
       objectType(row.activity.object as JsonValue | undefined) ?? null,
     relayedBy: row.relayedBy,
+    ...(row.groupKey === undefined ? {} : { groupKey: row.groupKey }),
     source: row.source ?? 0,
     interactions: row.interactions,
     actorProfiles: row.actorProfiles,

@@ -19,6 +19,7 @@ import { statusFilters } from "./filters.js";
 import type { RouteContext } from "./handler.js";
 import {
   idValue,
+  newerThan,
   notificationPage,
   renderNotifications,
   unreadQuery,
@@ -148,9 +149,11 @@ export async function handleGroupedNotifications(
     accountId === null ? undefined : decodeRemoteAccountId(accountId);
   // Nothing can match: no type is left, or the id names no remote account.
   if (types?.length === 0 || actor === null) return groupsResponse([]);
+  const query = pageQuery(ctx.url, LIMITS, ctx.config.pageSize?.max);
   const { entries, firstCursor, lastCursor } = await backend.notificationGroups(
     {
-      ...pageQuery(ctx.url, LIMITS, ctx.config.pageSize?.max),
+      ...query,
+      sinceId: newerThan(query.sinceId),
       types,
       actor,
       ...(wantsFiltered(params) ? { includeFiltered: true } : {}),

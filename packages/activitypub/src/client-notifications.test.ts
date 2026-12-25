@@ -1,3 +1,4 @@
+import { encodeSnowflake } from "@dwk/mastodon-api";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -249,5 +250,19 @@ describe("the number of unread notifications", () => {
     expect(await count()).toBe(1);
     await owner.backend.clearNotifications!();
     expect(await count()).toBe(0);
+  });
+
+  it("counts nothing of a millisecond when the read position is after all of it", async () => {
+    const owner = await makeAuthor();
+    const at = 1_790_000_000_123;
+    // The last inbox row that an id can name, whose id JavaScript rounds up.
+    await owner.receive("Like", ALICE);
+    await owner.sql(`UPDATE inbox SET seq = 32767, received_at = ?`, at);
+    const count = (sinceId: string) =>
+      owner.backend.unreadNotifications!({ limit: 100, sinceId });
+    expect(await count(encodeSnowflake(at, 32766))).toBe(1);
+    // What `newerThan` makes of it: such an id has the bit of an outbox row.
+    expect(await count(encodeSnowflake(at, 8, 1))).toBe(0);
+    expect(await count(encodeSnowflake(at - 1, 8, 1))).toBe(1);
   });
 });

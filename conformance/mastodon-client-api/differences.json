@@ -1,16 +1,9 @@
 {
   "newer": {
-    "Account.indexable (required)": "4.3.0",
-    "CredentialAccount.indexable (required)": "4.3.0",
     "CredentialAccount.source.attribution_domains (required)": "4.4.0",
-    "CredentialAccount.source.indexable (required)": "4.3.0",
     "CredentialApplication.client_secret_expires_at (required)": "4.4.0",
-    "Instance.api_versions (required)": "4.3.0",
     "Instance.configuration.limited_federation (required)": "4.4.0",
-    "Instance.configuration.urls.about (required)": "4.4.0",
-    "Instance.icon (required)": "4.3.0",
-    "MutedAccount.indexable (required)": "4.3.0",
-    "Notification.group_key (required)": "4.3.0"
+    "Instance.configuration.urls.about (required)": "4.4.0"
   },
   "faults": {
     "CredentialAccount.role (required)": "Mastodon 4.0.0 added it. The owner has no role in the answer."
@@ -19,7 +12,6 @@
     "ExtendedDescription.updated_at (type)": "A site with no extended description sends null, as Mastodon does.",
     "Instance.contact.email (format)": "A site with no contact address sends an empty string.",
     "ScheduledStatus.params.in_reply_to_id (type)": "Mastodon sends a number. An id here is larger than JavaScript can hold in one, so it is text, like every other id. Tusky reads it as text.",
-    "Status.quote (oneOf)": "A quote that does not show has quoted_status null, as in Mastodon. The schema has two kinds of quote with only the state required, so this fits both.",
     "V1Instance.email (format)": "A site with no contact address sends an empty string.",
     "ValidationError.details (required)": "The schema asks for it in each 422 answer. Mastodon sends it only for a form with wrong fields, and not for a token with no user."
   }

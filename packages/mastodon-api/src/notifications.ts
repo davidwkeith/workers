@@ -66,6 +66,25 @@ export function idValue(id: string | undefined): bigint | null {
   return id !== undefined && /^\d+$/.test(id) ? BigInt(id) : null;
 }
 
+/**
+ * A lower bound from an app, for the notifications that are newer.
+ *
+ * `most_recent_notification_id` is a JSON number, and an app in JavaScript rounds
+ * one that is this large. Phanpy saves the result as the read position and sends
+ * it as `since_id`. When it is less than the id of the notification that the owner
+ * just read, that one stays unread. So a bound that has the digits of a rounded
+ * number means every id that rounds to it. Those are at most some numbers apart,
+ * and all in one millisecond.
+ */
+export function newerThan(id: string | undefined): string | undefined {
+  if (id === undefined || !/^\d{16,19}$/.test(id)) return id;
+  const rounded = Number(id);
+  if (Number.isSafeInteger(rounded) || String(rounded) !== id) return id;
+  let last = BigInt(id);
+  while (Number(last + 1n) === rounded) last += 1n;
+  return last.toString();
+}
+
 /** The part of `NOTIFICATION_TYPES` a request asks for; absent for all. */
 export function wantedTypes(
   params: URLSearchParams,
@@ -123,7 +142,7 @@ export async function notificationPage(
   // newest. The bound at the other end is applied here and not by the backend,
   // whose same-millisecond tiebreak is for one bound at a time.
   const ascending = idValue(minId) !== null;
-  const end = idValue(ascending ? maxId : sinceId);
+  const end = idValue(ascending ? maxId : newerThan(sinceId));
   const kept: Record<string, unknown>[] = [];
   const seen: string[] = [];
   let cursor = ascending ? minId : maxId;
@@ -233,7 +252,7 @@ export async function unreadQuery(
   const [marker] = await createMastodonStore(ctx.env).getMarkers([
     "notifications",
   ]);
-  return { limit, sinceId: marker?.lastReadId, types, actor };
+  return { limit, sinceId: newerThan(marker?.lastReadId), types, actor };
 }
 
 /** `GET /api/v1/notifications/unread_count`. */

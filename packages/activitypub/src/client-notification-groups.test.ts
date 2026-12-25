@@ -121,6 +121,34 @@ describe("the groups of notifications", () => {
     });
   });
 
+  it("has the same keys as the notifications by themselves", async () => {
+    const owner = await makeAuthor();
+    const { backend } = owner;
+    for (const type of ["Like", "Announce", "Follow"]) {
+      await owner.receive(type, ALICE);
+      await owner.receive(type, BOB);
+    }
+    await owner.receive("Like", CAROL, { at: PERIOD });
+    await owner.reply(ALICE);
+    // A boost of a post that the owner deleted stands alone.
+    const boost = await owner.receive("Announce", CAROL, {
+      object: owner.other.iri,
+    });
+    await backend.deleteStatus!(owner.other.status);
+
+    const { entries } = await backend.notifications({ limit: 40 });
+    const counts = new Map<string, number>();
+    for (const { id, groupKey } of entries) {
+      expect((await backend.notification!(id))?.groupKey).toBe(groupKey);
+      counts.set(groupKey!, (counts.get(groupKey!) ?? 0) + 1);
+    }
+    expect(counts.get(`ungrouped-${boost}`)).toBe(1);
+    expect(counts).toEqual(
+      new Map((await owner.list()).map(({ key, count }) => [key, count])),
+    );
+    expect(counts.size).toBe(6);
+  });
+
   it("starts new groups after 12 hours", async () => {
     const owner = await makeAuthor();
     await owner.receive("Like", ALICE, { at: PERIOD - 1 });
