@@ -364,8 +364,8 @@ Everything remains DO-SQLite authoritative state — never KV — per
   objects is covered by classification; serving video is not.
 - **Platform client APIs** (Mastodon REST API, Lemmy HTTP API) *inside
   `@dwk/activitypub`*. Clients speak micropub/MCP/outbox to *this* Worker;
-  only federation is multi-platform. A read-only Mastodon-compatible client
-  API is now designed as a **separate optional package** reading the same DO
+  only federation is multi-platform. A Mastodon-compatible client
+  API is a **separate optional package** that uses the same DO
   through the internal seam — see
   [mastodon-client-api.md](mastodon-client-api.md) (#327); the federation
   package itself stays free of platform client vocabulary.

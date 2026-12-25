@@ -1,11 +1,15 @@
 # Mastodon-compatible client API (`@dwk/mastodon-api`)
 
-**Status: design — proposed, not yet implemented.** Tracked in
-[#327](https://github.com/davidwkeith/workers/issues/327). This document
-extends [`spec/packages/activitypub.md`](packages/activitypub.md) and
+**Status: v1 is implemented**
+([#327](https://github.com/davidwkeith/workers/issues/327), phases 1–3), **and
+the package grows to [full support](#full-support)** (decided on 2026-12-24,
+[#676](https://github.com/davidwkeith/workers/issues/676)). This document has the
+design and the decisions;
+[`spec/packages/mastodon-api.md`](packages/mastodon-api.md) has the behavior of
+the package as it is now. This document extends
+[`spec/packages/activitypub.md`](packages/activitypub.md) and
 coexists with [`spec/fediverse-interop.md`](fediverse-interop.md); both stay
-authoritative for everything they already cover. At implementation time this
-doc seeds a `spec/packages/mastodon-api.md` per-package spec.
+authoritative for everything they already cover.
 
 ## Motivation
 
@@ -19,9 +23,12 @@ broadly: a site owner today cannot **log in with the Pixelfed, Tusky, or any
 Mastodon-API-compatible client app and see their own feed and notifications**
 — the ordinary experience of running a fediverse account.
 
-The goal is deliberately small: **read-only browsing through off-the-shelf
-clients**. App login, notifications, home timeline. Publishing stays with
-micropub/MCP/the publish endpoint; this surface adds no second write path.
+The goal of v1 was deliberately small: **read-only browsing through
+off-the-shelf clients**. App login, notifications, home timeline. The goal now is
+[full support](#full-support): the owner does with an app what a Mastodon user
+does with it, as far as that has a use on a one-person server. The default stays
+read-only, and a deployment opts in to writes, profile edits and Web Push (see
+[packages/mastodon-api.md](packages/mastodon-api.md)).
 
 ### Relationship to the fediverse-interop non-goal
 
@@ -34,6 +41,66 @@ the internal seam `@dwk/activitypub` already exposes to its MCP tools. The
 non-goal was about keeping platform API maintenance out of the federation
 core — confinement — not about forbidding the capability from the composed
 Worker.
+
+## Full support
+
+The owner decided these four points on 2026-12-24. Each later change to
+`@dwk/mastodon-api` follows them.
+
+1. **What "full" means.** The
+   [published schema](https://github.com/abraham/mastodon-openapi) has 210 calls.
+   Each one MUST work, give a true fixed answer, or be in the
+   [list of calls that are left out](#calls-that-are-left-out) with the reason. A
+   fixed answer is true when a one-person server has nothing else to say, as for
+   trends.
+   [`calls.json`](../conformance/mastodon-client-api/calls.json) has the state of
+   each call that does not work, and CI compares it with the package.
+2. **Live updates and push are goals.** Web Push is there
+   ([#685](https://github.com/davidwkeith/workers/issues/685)). Live updates come
+   through the WebSocket address
+   ([#686](https://github.com/davidwkeith/workers/issues/686)). Until then the
+   instance documents MUST NOT give a streaming address, so that apps ask again at
+   intervals.
+3. **Reported version.** The package MUST report `4.2.0` until the notification
+   calls are complete
+   ([#696](https://github.com/davidwkeith/workers/issues/696) and
+   [#697](https://github.com/davidwkeith/workers/issues/697)). Then
+   [#698](https://github.com/davidwkeith/workers/issues/698) changes it to
+   `4.3.0`. That change also needs `GET /api/v1/statuses`
+   ([#683](https://github.com/davidwkeith/workers/issues/683)), which Phanpy calls
+   from this version on. Apps read the version and then send more requests, so a
+   version that is too high causes new errors.
+4. **Where a post from an app lives.** It exists only in the ActivityPub outbox,
+   not in the content of the site. An app MUST NOT change or delete a post that
+   came from the site: the site has the original, and the two copies would become
+   different.
+   **Known gap:** `DELETE /api/v1/statuses/:id` does not follow this yet. The
+   outbox does not record where a post came from, so an app can also delete one
+   that came from the site. The page on the site stays. The edit of a post
+   ([#679](https://github.com/davidwkeith/workers/issues/679)) needs the same
+   record, so the delete can use it from then on.
+
+### Calls that are left out
+
+These 28 calls answer `404` from this package. The apps that we examined are Ice
+Cubes, Tusky, Phanpy and Elk.
+
+| Calls | Number | Reason |
+| --- | --- | --- |
+| [Live updates by HTTP stream](https://docs.joinmastodon.org/methods/streaming/): `GET /api/v1/streaming/*`, but not `/health` | 9 | The apps that we examined use the WebSocket address. An open HTTP stream also keeps the Durable Object in memory. |
+| [Annual reports](https://docs.joinmastodon.org/methods/annual_reports/): `/api/v1/annual_reports*` | 5 | A yearly summary of activity has little use on a one-person server. |
+| [Announcements](https://docs.joinmastodon.org/methods/announcements/): dismiss, and add or remove a reaction | 3 | The server has no announcements. |
+| [Terms of service](https://docs.joinmastodon.org/methods/instance/): `GET /api/v1/instance/terms_of_service`, also with a date | 2 | Mastodon also answers `404` when a server has no terms. |
+| Sign-up: `POST /api/v1/accounts` and `POST /api/v1/emails/confirmations` | 2 | A one-person server has no sign-up. |
+| `GET /health` and `GET /api/oembed` | 2 | No app that we examined uses them. |
+| `GET /.well-known/oauth-authorization-server` | 1 | `@dwk/indieauth` owns this address. |
+| `POST /api/v1/statuses/:id/translate` | 1 | It needs an external service. It can come later as an option. |
+| `GET /api/v1/accounts/:id/identity_proofs` | 1 | Since 3.5, Mastodon always gives an empty list. |
+| `GET /api/v1_alpha/async_refreshes/:id` | 1 | It reports on jobs that this server does not have. |
+| `DELETE /api/v1/suggestions/:account_id` | 1 | The list of suggestions is always empty. |
+
+The [admin calls](https://docs.joinmastodon.org/methods/admin/) are not in the
+schema. They stay out too, because they manage many accounts.
 
 ## Decision 1 — packaging: a new endpoint package plus an adapter in `@dwk/activitypub`
 
@@ -242,11 +309,12 @@ Mastodon scope strings (`read`, `write`, `follow`, `push`, and the granular
 `read:*` forms) are recorded as requested and **echoed as granted** — real
 clients register with `read write follow push` by default and several treat
 a narrower grant as an error, so silently narrowing breaks login. Enforcement
-happens at the endpoint layer instead: v1 mounts only read endpoints, so a
-`write`-scoped token still cannot do anything write-shaped (the unmounted
-endpoints 404 with a Mastodon-style error body). Each read endpoint checks its
-scope as well, so a `push`-only token cannot read a timeline; the scope for each
-call is in [packages/mastodon-api.md](packages/mastodon-api.md#scopes). The
+happens at the endpoint layer instead: each endpoint checks its scope, so a
+`push`-only token cannot read a timeline; the scope for each call is in
+[packages/mastodon-api.md](packages/mastodon-api.md#scopes). By default the write
+endpoints do not exist, so a `write`-scoped token cannot post, follow or delete
+(they answer `404` with a Mastodon-style error body). Where the deployment opts
+in, a token that the owner approved with the scope can. The
 approval hook shows the requested scopes to the owner at consent time.
 
 ### Storage
@@ -298,8 +366,9 @@ Both instance documents ship v1 (clients still call v1 first; the WordPress
 precedent found v1 alone sufficient, but v2 is cheap from the same data).
 The `version` field reports a compatibility string in the GoToSocial style —
 `"4.2.0 (compatible; dwk-workers/<version>)"` — because clients parse it for
-feature detection. No `urls.streaming_api` is advertised (see non-goals);
-clients fall back to polling.
+feature detection (see [Full support](#full-support) for when it goes up). No
+`urls.streaming_api` is advertised until the WebSocket address is there; clients
+fall back to polling.
 
 **Valid-but-empty stubs (v1).** Clients call these at startup and several
 hard-error on `404`/`500`, so each returns `200` with an empty-but-valid
@@ -427,9 +496,10 @@ script-size ceilings.
 - **Attacker-supplied content**: everything served from the inbox originated
   from remote servers. HTML is sanitized at read time; entity fields are
   emitted from typed extraction, never spread from stored JSON.
-- **Bearer-token exception**: see Decision 2 — read-only scope surface,
+- **Bearer-token exception**: see Decision 2 — read-only by default,
   isolated audience, hashed at rest, revocable; never accepted by any
-  DPoP-bound surface.
+  DPoP-bound surface. With an opt-in, a stolen token can also do what its scopes
+  permit there, until it is revoked.
 - **OAuth hygiene**: exact-match redirect URIs; single-use codes
   (conditional-UPDATE redemption); PKCE verified when offered; `state`
   round-tripped untouched; client secrets hashed at rest; the approval hook
@@ -444,21 +514,19 @@ script-size ceilings.
   `resolve`, and the lists of followers and followed accounts, ask another
   server in the request.
 
-## Non-goals (v1)
+## Non-goals
 
 - **Writes by default.** v1 had no write at all. The write routes that came
   later are opt-in (`allowWrites`), need a token that the owner approved with
   the scope, and are listed in
   [packages/mastodon-api.md](packages/mastodon-api.md). Where they are off,
   publishing stays with micropub/MCP/`/publish`.
-- **Streaming API** (WebSocket/SSE). Clients poll when no streaming URL is
-  advertised. The DO could serve WebSockets later (hibernation API), but not
-  in v1.
-- **Web Push.** v1 had none. It came later as an opt-in (`webPush`); see
-  [packages/mastodon-api.md](packages/mastodon-api.md#web-push-opt-in-configwebpush).
-- **Multi-account** — one actor per deployment, as everywhere in this repo.
-- **Trends, directories, polls, filters that filter** — stubbed or
-  absent per the roster above.
+- **Multi-account** — one actor per deployment, as everywhere in this repo. The
+  [admin calls](https://docs.joinmastodon.org/methods/admin/) stay out for the
+  same reason.
+- **The calls in [Calls that are left out](#calls-that-are-left-out).**
+- **Trends that rank.** They compare what many accounts on one server share, so
+  the empty list is the true answer here.
 - **Search of the network, or of hashtags** — search covers only what the site
   knows, and one account by its full handle or address.
 
