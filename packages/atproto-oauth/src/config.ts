@@ -8,8 +8,8 @@ import type { FetchLike } from "@dwk/safe-fetch";
 
 const DEFAULT_BASE_PATH = "/atproto";
 const DEFAULT_CLIENT_METADATA_PATH = "/oauth-client-metadata.json";
-const DEFAULT_PLC_DIRECTORY_URL = "https://plc.directory";
-const DEFAULT_DOH_URL = "https://cloudflare-dns.com/dns-query";
+export const DEFAULT_PLC_DIRECTORY_URL = "https://plc.directory";
+export const DEFAULT_DOH_URL = "https://cloudflare-dns.com/dns-query";
 const DEFAULT_SESSION_LIFETIME_SECONDS = 14 * 24 * 60 * 60;
 
 /** The only scope requested: it identifies the account and grants no access. */
@@ -58,13 +58,34 @@ export interface AtprotoOauthConfig {
   readonly metrics?: Metrics;
 }
 
+/**
+ * What the protocol steps need to know about the client that runs them. The
+ * sign-in here is one client; `@dwk/atproto-oauth/client` lets another package
+ * be a second one, with its own id, scope and way to authenticate.
+ */
+export interface OauthClient {
+  readonly clientId: string;
+  readonly redirectUri: string;
+  /** The scope to request, `atproto` included. */
+  readonly scope: string;
+  /**
+   * Form fields that authenticate a confidential client to the server `issuer`.
+   * Absent for a public client.
+   */
+  readonly authenticate?: (issuer: string) => Promise<Record<string, string>>;
+  readonly plcDirectoryUrl: string;
+  readonly dohUrl: string;
+  readonly fetch: FetchLike;
+  readonly now: () => number;
+  readonly logger: Logger;
+  readonly metrics: Metrics;
+}
+
 /** Fully resolved configuration. */
-export interface ResolvedConfig {
+export interface ResolvedConfig extends OauthClient {
   readonly origin: string;
   /** Whether this is a loopback development origin. */
   readonly loopback: boolean;
-  readonly clientId: string;
-  readonly redirectUri: string;
   readonly clientName?: string;
   readonly paths: {
     readonly clientMetadata: string;
@@ -74,12 +95,6 @@ export interface ResolvedConfig {
     readonly session: string;
   };
   readonly sessionLifetimeSeconds: number;
-  readonly plcDirectoryUrl: string;
-  readonly dohUrl: string;
-  readonly fetch: FetchLike;
-  readonly now: () => number;
-  readonly logger: Logger;
-  readonly metrics: Metrics;
 }
 
 function configError(message: string): Error {
@@ -173,6 +188,7 @@ export function resolveConfig(config: AtprotoOauthConfig): ResolvedConfig {
     loopback,
     clientId,
     redirectUri,
+    scope: SCOPE,
     ...(config.clientName !== undefined
       ? { clientName: config.clientName }
       : {}),

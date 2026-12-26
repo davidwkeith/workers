@@ -145,6 +145,7 @@ The packages of group 1 are stable, so they are gated. The others are on a
 | `@dwk/activitypub`| ActivityPub | Mastodon (manual, target `mastodon`) + [Fedify](https://fedify.dev/) interop peer (target `fedify`) + Pixelfed/Lemmy (manual, targets `pixelfed`/`lemmy`, fediverse interop #273) |
 | `@dwk/indieauth`  | IndieAuth | integration, plus a manual run of [indieauth.rocks](https://github.com/aaronpk/indieauth.rocks) (server tests; the gate does not need it) |
 | `@dwk/atproto-oauth` | AT Protocol OAuth | a manual sign-in with a real account: [`atproto-oauth-qa.md`](./atproto-oauth-qa.md) |
+| `@dwk/standard-site` | Standard.site | a manual run with a real site and account: [`standard-site-qa.md`](./standard-site-qa.md) |
 | `@dwk/rdf`        | RDF 1.1   | [W3C RDF tests](https://github.com/w3c/rdf-tests) (Turtle, TriG, N-Triples, N-Quads) |
 | `@dwk/mcp`        | MCP       | [MCP conformance suite](https://github.com/modelcontextprotocol/conformance) (lifecycle, ping and tools) |
 | other libraries   | —         | unit/integration only, with a `reason` in `status.json` |

@@ -75,6 +75,18 @@ needs the handle and the PDS address, and allows only a hostname in `did:web`.
 - **`POST` and same-origin only.** If another site could start a sign-in, it could
   sign a visitor in to an account of the attacker, whose server approves by itself.
 
+## Other clients
+
+`@dwk/atproto-oauth/client` exports the protocol steps without the sign-in:
+identity resolution, discovery, PAR, the code and refresh exchanges, revocation and
+DPoP proofs. It is for a `@dwk` package that needs *access* to the account of the
+site's **owner**, such as [`@dwk/standard-site`](standard-site.md). Such a package is
+an OAuth client of its own, with its own `client_id`, scope, client key and storage.
+The steps take an `OauthClient` and store nothing.
+
+The sign-in in this package MUST NOT use them for more access: its scope is a
+constant, and it has no refresh token and no client key.
+
 ## Errors
 
 After a failure, the visitor returns to `return_to` with `atproto_error` in the

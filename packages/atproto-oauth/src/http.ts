@@ -11,7 +11,7 @@ import {
   safeFetch,
 } from "@dwk/safe-fetch";
 
-import type { ResolvedConfig } from "./config.js";
+import type { OauthClient } from "./config.js";
 import { AtprotoOauthLogEvent } from "./log.js";
 
 /** For the whole exchange, the body included. */
@@ -39,7 +39,7 @@ export interface FetchTextOptions {
 
 /** Fetch `url` and read its body. Throws on a network failure or a blocked host. */
 export async function fetchText(
-  config: ResolvedConfig,
+  config: OauthClient,
   url: string,
   init: RequestInit,
   options: FetchTextOptions = {},
@@ -109,7 +109,7 @@ function abortable(
 }
 
 /** The observability seams of `config`, but blind to the `host` field. */
-function withoutHost(config: ResolvedConfig): {
+function withoutHost(config: OauthClient): {
   readonly logger: Logger;
   readonly metrics: Metrics;
 } {

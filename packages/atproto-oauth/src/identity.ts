@@ -9,7 +9,7 @@
  * @see https://atproto.com/specs/did
  */
 
-import type { ResolvedConfig } from "./config.js";
+import type { OauthClient } from "./config.js";
 import { SignInError } from "./errors.js";
 import { fetchText, isObject, parseJsonObject } from "./http.js";
 
@@ -80,7 +80,7 @@ export function normalizeIdentifier(input: string): string | null {
 
 /** Resolve an identifier from {@link normalizeIdentifier} to an account. */
 export async function resolveIdentity(
-  config: ResolvedConfig,
+  config: OauthClient,
   identifier: string,
 ): Promise<Identity> {
   if (isDid(identifier)) {
@@ -108,7 +108,7 @@ export async function resolveIdentity(
 
 /** Handle → DID. DNS has precedence; HTTPS answers when DNS has no record. */
 async function resolveHandle(
-  config: ResolvedConfig,
+  config: OauthClient,
   handle: string,
 ): Promise<string | null> {
   const dns = await resolveHandleDns(config, handle);
@@ -117,7 +117,7 @@ async function resolveHandle(
 }
 
 async function resolveHandleDns(
-  config: ResolvedConfig,
+  config: OauthClient,
   handle: string,
 ): Promise<string | "ambiguous" | null> {
   const name = `_atproto.${handle}`;
@@ -155,7 +155,7 @@ function txtValue(data: string): string {
 }
 
 async function resolveHandleHttps(
-  config: ResolvedConfig,
+  config: OauthClient,
   handle: string,
 ): Promise<string | null> {
   try {
@@ -175,7 +175,7 @@ async function resolveHandleHttps(
 }
 
 async function fetchDidDocument(
-  config: ResolvedConfig,
+  config: OauthClient,
   did: string,
 ): Promise<Record<string, unknown>> {
   const url = did.startsWith(DID_WEB_PREFIX)

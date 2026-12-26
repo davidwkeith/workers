@@ -58,6 +58,7 @@ generator) and intentionally have no package here.
 | `@dwk/ldn` | [packages/ldn.md](packages/ldn.md) | endpoint (extraction candidate) | [#63](https://github.com/davidwkeith/workers/issues/63) |
 | `@dwk/webauthn` | [packages/webauthn.md](packages/webauthn.md) | endpoint + Durable Object | [#64](https://github.com/davidwkeith/workers/issues/64) |
 | `@dwk/atproto-oauth` | [packages/atproto-oauth.md](packages/atproto-oauth.md) | endpoint | [Anglesite#1237](https://github.com/Anglesite/Anglesite/issues/1237) |
+| `@dwk/standard-site` | [packages/standard-site.md](packages/standard-site.md) | endpoint (+ lib) | — |
 | `@dwk/mastodon-api` | [packages/mastodon-api.md](packages/mastodon-api.md) · [mastodon-client-api.md](mastodon-client-api.md) (design) | endpoint | [#327](https://github.com/davidwkeith/workers/issues/327) |
 
 ## Conventions used in these specs

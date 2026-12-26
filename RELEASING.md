@@ -35,6 +35,7 @@ the full suite list and:
 - [`conformance/pixelfed-qa.md`](./conformance/pixelfed-qa.md) / [`conformance/lemmy-qa.md`](./conformance/lemmy-qa.md) — ActivityPub fediverse interop
 - [`conformance/mastodon-client-qa.md`](./conformance/mastodon-client-qa.md) — Mastodon-compatible client API
 - [`conformance/atproto-oauth-qa.md`](./conformance/atproto-oauth-qa.md) — sign-in with a real Bluesky account
+- [`conformance/standard-site-qa.md`](./conformance/standard-site-qa.md) — Standard.site records with a real site and account
 - [`conformance/scale-out-qa.md`](./conformance/scale-out-qa.md) — central
   mode (`@dwk/server`) live verification, if a release touches central
   mode's mechanism; not gated by `status.json` since `@dwk/server` is
