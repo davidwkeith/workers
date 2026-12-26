@@ -25,6 +25,12 @@ equal to the public articles, and serves what verifies them.
   `@dwk/atproto-oauth/client`.
 - **[`@dwk/atproto-pds`](atproto-pds.md)** is not needed. The records go to the
   account that the owner has, wherever it is.
+- **[Anglesite](https://github.com/Anglesite/Anglesite)** writes the same records
+  itself when it publishes a site, from the site's files. A site needs **one**
+  writer. Use this package when Anglesite does not publish the site, or when a
+  Worker has the articles and they must not wait for the next publish. To change from
+  this package to another writer, disconnect and leave the records: a writer with the
+  same key rule and the same publication key takes them over.
 - **[`@dwk/micropub`](micropub.md)** or a static site generator has the articles.
   This package does not know where they come from.
 
@@ -43,6 +49,20 @@ equal to the public articles, and serves what verifies them.
   record with no list from an earlier run, and a second run cannot make a second
   record. A new path or a new publication date makes a new record; the old one is
   deleted.
+- **The key rule** (`stableRkey(date, seed)`) MUST NOT change, and every tool that
+  writes the records of one site MUST use the same one. Otherwise an article gets a
+  record from each tool. For a document, `date` is `publishedAt` and `seed` is
+  `path`:
+
+  1. `hash` = 32-bit [FNV-1a](https://datatracker.ietf.org/doc/draft-eastlake-fnv/)
+     of the UTF-8 bytes of `seed`.
+  2. `micros` = milliseconds of `date` since 1970 (0 if earlier) × 1000, plus
+     `(hash >>> 10) mod 1000`.
+  3. The key is the [TID](https://atproto.com/specs/tid) with the timestamp `micros`
+     and the clock id `hash & 0x3ff`.
+
+  Example: `2026-12-26T10:00:00.000Z` and `/posts/hello` give `3n5ku2ismwgze`. The
+  path is a part of the rule because two articles can have the same date.
 - `@dwk/standard-site/records` has this part. It is pure and has no dependency, so
   that a static site generator can use it.
 

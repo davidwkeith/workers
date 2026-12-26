@@ -103,6 +103,12 @@ delete all records of the site.
 `@dwk/indieauth` can share both. The tables are made on first use, and tokens are
 stored encrypted.
 
+## One writer for each site
+
+[Anglesite](https://github.com/Anglesite/Anglesite) writes these records itself when it
+publishes a site. Do not use both for one site. See
+[the key rule](../../spec/packages/standard-site.md#records).
+
 ## Or use the CLI
 
 [Sequoia](https://sequoia.pub) does the same from Markdown files, on your computer

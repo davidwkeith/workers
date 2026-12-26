@@ -330,6 +330,18 @@ describe("a run", () => {
     expect(f.documents()).toEqual([]);
   });
 
+  it.each<[string, Partial<StandardDocument>]>([
+    ["path", { path: "/posts/renamed" }],
+    ["publication date", { publishedAt: "2026-12-25T10:00:00Z" }],
+  ])("leaves no old record when the %s changes", async (_name, change) => {
+    await f.connect();
+    await f.sync(article("a"));
+    const moved = article("a", change);
+    expect(idOf(moved)).not.toBe(idOf(article("a")));
+    expect(await f.sync(moved)).toMatchObject({ deleted: 1, written: 1 });
+    expect(f.documents()).toEqual([idOf(moved)]);
+  });
+
   it("leaves the records of other publications and tools alone", async () => {
     const other = `${DOCUMENTS}3kaaaaaaaaaa2`;
     f.account.records.set(other, { site: "https://other.example" });
