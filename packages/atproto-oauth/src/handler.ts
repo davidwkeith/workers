@@ -426,11 +426,14 @@ async function discardToken(
   token: string,
   nonce: string | null,
 ): Promise<void> {
-  if (pending.revocationEndpoint === null) return;
-  const revoked = await revokeToken(config, pending.revocationEndpoint, token, {
-    key: pending.dpopKey,
-    nonce,
-  });
+  const { issuer, revocationEndpoint } = pending;
+  if (revocationEndpoint === null) return;
+  const revoked = await revokeToken(
+    config,
+    { issuer, revocationEndpoint },
+    token,
+    { key: pending.dpopKey, nonce },
+  );
   if (!revoked) {
     emit(config, "warn", AtprotoOauthLogEvent.RevocationFailed, {
       serverHost: hostFromUrl(pending.issuer),

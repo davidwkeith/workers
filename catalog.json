@@ -774,6 +774,61 @@
       ]
     },
     {
+      "id": "standard-site",
+      "package": "@dwk/standard-site",
+      "displayName": "Standard.site",
+      "description": "Show this site's articles with a better card in Bluesky, from public records in the owner's account.",
+      "group": "social",
+      "binding": {
+        "kind": "settingsActivated"
+      },
+      "resources": [
+        {
+          "type": "d1",
+          "binding": "AUTH_DB"
+        },
+        {
+          "type": "secret",
+          "binding": "TOKEN_SIGNING_KEY"
+        }
+      ],
+      "routes": [
+        {
+          "path": "/.well-known/site.standard.publication",
+          "match": "exact",
+          "methods": ["GET"],
+          "head": true,
+          "handler": "createStandardSite",
+          "authorityBound": true,
+          "authorityBinding": true,
+          "specificationURL": "https://standard.site/docs/verification/"
+        },
+        {
+          "path": "/standard-site",
+          "match": "exact",
+          "methods": ["GET", "POST"],
+          "head": true,
+          "handler": "createStandardSite"
+        },
+        {
+          "path": "/standard-site/client-metadata.json",
+          "match": "exact",
+          "methods": ["GET"],
+          "head": true,
+          "handler": "createStandardSite",
+          "authorityBinding": true,
+          "specificationURL": "https://atproto.com/specs/oauth"
+        },
+        {
+          "path": "/standard-site/callback",
+          "match": "exact",
+          "methods": ["GET"],
+          "handler": "createStandardSite",
+          "specificationURL": "https://atproto.com/specs/oauth"
+        }
+      ]
+    },
+    {
       "id": "atproto-pds",
       "package": "@dwk/atproto-pds",
       "displayName": "Bluesky PDS",

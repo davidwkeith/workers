@@ -468,6 +468,22 @@ importers:
         specifier: workspace:*
         version: link:../webdav
 
+  packages/standard-site:
+    dependencies:
+      '@dwk/atproto-oauth':
+        specifier: workspace:*
+        version: link:../atproto-oauth
+      '@dwk/log':
+        specifier: workspace:*
+        version: link:../log
+      '@dwk/safe-fetch':
+        specifier: workspace:*
+        version: link:../safe-fetch
+    devDependencies:
+      '@dwk/dpop':
+        specifier: workspace:*
+        version: link:../dpop
+
   packages/store:
     dependencies:
       '@dwk/rdf':

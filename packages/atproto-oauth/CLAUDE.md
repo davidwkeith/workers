@@ -20,7 +20,8 @@ Not for the site's owner: that is `@dwk/indieauth`.
   row also has the hash of a cookie. Read it only with `takePending`, which
   deletes it.
 - **Keep no access.** Scope `atproto` only, no refresh token, access token revoked
-  and never stored. Do not widen the scope here.
+  and never stored. Do not widen the scope here. `src/client.ts` exports the
+  protocol steps for a package that is a client of its own, with its own scope.
 - **`POST` + same origin** for login and logout. An attacker's server can approve
   by itself, so a cross-site start would sign a visitor in as the attacker.
 - **No redirect from `/atproto/login` to another site.** `form-action 'self'` on
