@@ -15,8 +15,9 @@ where the articles come from.
 
 ## Key constraints
 
-- **`stableRkey` must never change.** Pages and accounts have its results. A test
-  pins one.
+- **`stableRkey` and `documentRkey` must never change** after the first release.
+  Pages and accounts have their results, and Anglesite has the same rule. Tests pin
+  the values that are in the spec.
 - **`records.ts` stays pure**: no import, no Workers runtime. Build tools use it.
 - **Records are public.** The composer filters; there is no visibility field. Don't
   add one that defaults to public.

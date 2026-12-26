@@ -65,6 +65,40 @@ describe("stableRkey", () => {
   });
 });
 
+describe("documentRkey", () => {
+  // The same values are in spec/packages/standard-site.md, for other writers.
+  it.each([
+    [
+      "2026-12-26T10:00:00.000Z",
+      "3lwafzkjqm25s",
+      "/posts/hello",
+      "3n5ku2ismhbom",
+    ],
+    [
+      "2026-12-26T10:00:00.000Z",
+      "2xewzdeb5bjyt",
+      "/posts/hello",
+      "3n5ku2isma6c3",
+    ],
+    [
+      "2026-12-26T10:00:00.000Z",
+      "3lwafzkjqm25s",
+      "/posts/hello/",
+      "3n5ku2isme2wb",
+    ],
+    [
+      "2022-07-08T10:00:00.250Z",
+      "3lwafzkjqm25s",
+      "/blog/caf%C3%A9/",
+      "3j5d33ysb2ysi",
+    ],
+    ["1969-07-20T20:17:40.000Z", "3lwafzkjqm25s", "/", "222222222rewq"],
+    ["2026-01-01T00:00:00Z", "3lwafzkjqm25s", "/notes/hello/", "3mbd3542knjsl"],
+  ])("gives %s, %s and %s the key %s", (publishedAt, rkey, path, key) => {
+    expect(documentRkey({ rkey }, { path, publishedAt })).toBe(key);
+  });
+});
+
 describe("a publication", () => {
   it.each<[string, Partial<Publication>]>([
     ["a trailing slash", { url: "https://site.example/" }],
@@ -194,12 +228,12 @@ describe("standardSiteLinks", () => {
     expect(standardSiteLinks(publication, document)).toEqual([
       {
         rel: "site.standard.document",
-        href: `at://${publication.did}/site.standard.document/${documentRkey(document)}`,
+        href: `at://${publication.did}/site.standard.document/${documentRkey(publication, document)}`,
       },
       site,
     ]);
     expect(documentUri(publication, document)).toContain(
-      documentRkey({
+      documentRkey(publication, {
         path: document.path,
         publishedAt: new Date(document.publishedAt),
       }),

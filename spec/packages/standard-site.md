@@ -30,7 +30,10 @@ equal to the public articles, and serves what verifies them.
   writer. Use this package when Anglesite does not publish the site, or when a
   Worker has the articles and they must not wait for the next publish. To change from
   this package to another writer, disconnect and leave the records: a writer with the
-  same key rule and the same publication key takes them over.
+  same key rule and the same publication key takes them over, if the articles also
+  keep their addresses (a trailing slash counts) and their dates to the millisecond.
+  If they do not, delete the records on the owner's page before the change, because
+  the other writer does not know them.
 - **[`@dwk/micropub`](micropub.md)** or a static site generator has the articles.
   This package does not know where they come from.
 
@@ -45,14 +48,15 @@ equal to the public articles, and serves what verifies them.
   text over 100,000 bytes is left out.
 - **The address of a record is computed, not given.** The record key is a
   [TID](https://atproto.com/specs/tid): its time is the article's publication date,
-  and its clock id comes from a hash of the article's path. So a page can name its
+  and its clock id comes from a hash of the publication's key and the article's
+  path. So a page can name its
   record with no list from an earlier run, and a second run cannot make a second
   record. A new path or a new publication date makes a new record; the old one is
   deleted.
 - **The key rule** (`stableRkey(date, seed)`) MUST NOT change, and every tool that
   writes the records of one site MUST use the same one. Otherwise an article gets a
-  record from each tool. For a document, `date` is `publishedAt` and `seed` is
-  `path`:
+  record from each tool. For a document, `date` is `publishedAt` and `seed` is the
+  record key of the publication, a line feed (`U+000A`), and `path`:
 
   1. `hash` = 32-bit [FNV-1a](https://datatracker.ietf.org/doc/draft-eastlake-fnv/)
      of the UTF-8 bytes of `seed`.
@@ -61,8 +65,27 @@ equal to the public articles, and serves what verifies them.
   3. The key is the [TID](https://atproto.com/specs/tid) with the timestamp `micros`
      and the clock id `hash & 0x3ff`.
 
-  Example: `2026-12-26T10:00:00.000Z` and `/posts/hello` give `3n5ku2ismwgze`. The
-  path is a part of the rule because two articles can have the same date.
+  The path is part of the seed because two articles can have the same date. The
+  publication's key is part of it because one account can have two sites, and an
+  article of each can have the same date and path: without it, one record would
+  replace the other. `path` is percent-encoded, as in the article's address.
+- **The publication's key is thus part of every document key.** A tool that takes
+  over the records of a site MUST use the same publication key. With another one,
+  every article gets a second record.
+- Test values, for each tool that writes these records (`records.test.ts` has the
+  same ones):
+
+  | `publishedAt` | Publication key | `path` | Document key |
+  | --- | --- | --- | --- |
+  | `2026-12-26T10:00:00.000Z` | `3lwafzkjqm25s` | `/posts/hello` | `3n5ku2ismhbom` |
+  | `2026-12-26T10:00:00.000Z` | `2xewzdeb5bjyt` | `/posts/hello` | `3n5ku2isma6c3` |
+  | `2026-12-26T10:00:00.000Z` | `3lwafzkjqm25s` | `/posts/hello/` | `3n5ku2isme2wb` |
+  | `2022-07-08T10:00:00.250Z` | `3lwafzkjqm25s` | `/blog/caf%C3%A9/` | `3j5d33ysb2ysi` |
+  | `1969-07-20T20:17:40.000Z` | `3lwafzkjqm25s` | `/` | `222222222rewq` |
+  | `2026-01-01T00:00:00Z` | `3lwafzkjqm25s` | `/notes/hello/` | `3mbd3542knjsl` |
+
+  `stableRkey` alone: `2026-12-26T10:00:00.000Z` and the seed `/posts/hello` give
+  `3n5ku2ismwgze`.
 - `@dwk/standard-site/records` has this part. It is pure and has no dependency, so
   that a static site generator can use it.
 

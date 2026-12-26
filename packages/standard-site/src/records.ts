@@ -21,8 +21,8 @@ export interface Publication {
   readonly did: string;
   /**
    * The record key: a TID. Choose it once, for example with {@link stableRkey},
-   * and keep it: a different key is a different publication, and subscribers
-   * stay with the old one.
+   * and keep it: a different key is a different publication, subscribers stay
+   * with the old one, and every article gets a new record.
    */
   readonly rkey: string;
   /** Base address, without a trailing slash, e.g. `https://example.com`. */
@@ -38,10 +38,14 @@ export interface StandardDocument {
   /**
    * What follows {@link Publication.url} in the article's canonical address,
    * with the leading slash, and with the trailing slash if the address has one.
+   * Percent-encoded, as in the address: `/caf%C3%A9`.
    */
   readonly path: string;
   readonly title: string;
-  /** The time of the first publication. With `path`, it gives the record key. */
+  /**
+   * The time of the first publication. With `path` and {@link Publication.rkey},
+   * it gives the record key.
+   */
   readonly publishedAt: Date | string;
   readonly updatedAt?: Date | string;
   readonly description?: string;
@@ -134,11 +138,19 @@ export function publicationUri(publication: Publication): string {
   return `at://${publication.did}/${PUBLICATION_COLLECTION}/${publication.rkey}`;
 }
 
-/** Record key of an article. A new `path` or `publishedAt` gives a new record. */
+/**
+ * Record key of an article. A new `path` or `publishedAt` gives a new record. The
+ * publication is part of it, because one account can have the articles of two
+ * sites, and those can have the same path and date.
+ */
 export function documentRkey(
+  publication: Pick<Publication, "rkey">,
   document: Pick<StandardDocument, "path" | "publishedAt">,
 ): string {
-  return stableRkey(document.publishedAt, document.path);
+  return stableRkey(
+    document.publishedAt,
+    `${publication.rkey}\n${document.path}`,
+  );
 }
 
 /** `at://` address of an article's record. */
@@ -146,7 +158,7 @@ export function documentUri(
   publication: Publication,
   document: Pick<StandardDocument, "path" | "publishedAt">,
 ): string {
-  return `at://${publication.did}/${DOCUMENT_COLLECTION}/${documentRkey(document)}`;
+  return `at://${publication.did}/${DOCUMENT_COLLECTION}/${documentRkey(publication, document)}`;
 }
 
 /**

@@ -76,7 +76,8 @@ standardSiteLinks(publication, { path: "/hello", publishedAt }); // an article
 
 Put them as `<link>` in the `<head>` of the HTML that the server sends.
 `/records` needs no Workers runtime. `path` and `publishedAt` must be the same as in
-the list of articles, because the address of the record comes from them.
+the list of articles, because the address of the record comes from them and from
+`publication.rkey`. `path` is percent-encoded, as in the article's address.
 
 ### Connect the account
 
@@ -106,8 +107,11 @@ stored encrypted.
 ## One writer for each site
 
 [Anglesite](https://github.com/Anglesite/Anglesite) writes these records itself when it
-publishes a site. Do not use both for one site. See
-[the key rule](../../spec/packages/standard-site.md#records).
+publishes a site. Do not use both for one site. If one takes over from the other, it
+must use the same `publication.rkey`: that key is part of the key of every article's
+record, so another one gives each article a second record. See
+[the key rule and its test values](../../spec/packages/standard-site.md#records).
+One account can have the records of more than one site.
 
 ## Or use the CLI
 

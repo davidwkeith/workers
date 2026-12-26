@@ -236,7 +236,7 @@ async function wantedRecords(
   for (const document of documents) {
     let reason = "invalid";
     try {
-      const rkey = documentRkey(document);
+      const rkey = documentRkey(publication, document);
       if (!seen.has(rkey)) {
         const value = documentRecord(publication, document);
         seen.add(rkey);

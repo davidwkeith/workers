@@ -22,7 +22,8 @@ const SITE = "https://site.example";
 const PAGE = "/standard-site";
 const PUT = `${PDS}/xrpc/com.atproto.repo.putRecord`;
 const DOCUMENTS = "site.standard.document/";
-const PUBLICATION = "site.standard.publication/3lwafzkjqm25s";
+const RKEY = "3lwafzkjqm25s";
+const PUBLICATION = `site.standard.publication/${RKEY}`;
 
 const article = (
   name: string,
@@ -33,8 +34,8 @@ const article = (
   publishedAt: "2026-12-26T10:00:00Z",
   ...change,
 });
-const idOf = (document: StandardDocument): string =>
-  `${DOCUMENTS}${documentRkey(document)}`;
+const idOf = (document: StandardDocument, rkey = RKEY): string =>
+  `${DOCUMENTS}${documentRkey({ rkey }, document)}`;
 
 class Fixture {
   clock = Date.UTC(2027, 0, 1);
@@ -57,7 +58,7 @@ class Fixture {
     this.config = {
       publication: {
         did: OWNER,
-        rkey: "3lwafzkjqm25s",
+        rkey: RKEY,
         url: SITE,
         name: "A site",
       },
@@ -349,6 +350,20 @@ describe("a run", () => {
     await f.sync(article("a"));
     await f.sync();
     expect(f.documents()).toEqual([other]);
+  });
+
+  it("leaves the same path and date of another site in the account alone", async () => {
+    const other = idOf(article("a"), "2xewzdeb5bjyt");
+    const record = {
+      site: "at://other/site.standard.publication/2xewzdeb5bjyt",
+    };
+    f.account.records.set(other, record);
+    await f.connect();
+    await f.sync(article("a"));
+    expect(f.documents().sort()).toEqual([other, idOf(article("a"))].sort());
+    await f.sync();
+    expect(f.documents()).toEqual([other]);
+    expect(f.account.records.get(other)).toEqual(record);
   });
 
   it("does a limited number of changes, deletions first", async () => {
