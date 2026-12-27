@@ -270,7 +270,8 @@ When no package is left on the beta line, do not enter pre mode again. A plain
 for p in dpop rdf log store wac solid-pod solid-oidc activitypub micropub \
          microsub indieauth webmention websub webfinger host-meta webauthn \
          vc ldn oauth http-signatures remotestorage atproto-pds atproto-oauth calendar \
-         webdav esi safe-fetch mcp mastodon-api mf2 cf-shims deno-host; do
+         webdav esi safe-fetch mcp mastodon-api mf2 cf-shims deno-host \
+         standard-site; do
   printf '%-22s beta=%s latest=%s\n' "@dwk/$p" \
     "$(npm view @dwk/$p dist-tags.beta 2>/dev/null)" \
     "$(npm view @dwk/$p dist-tags.latest 2>/dev/null)"
