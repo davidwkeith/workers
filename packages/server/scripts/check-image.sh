@@ -4,7 +4,7 @@ set -euo pipefail
 
 image="$1"
 container=$(docker run --detach --publish 127.0.0.1::3000 "$image")
-trap 'docker logs "$container"; docker rm --force "$container" >/dev/null' EXIT
+trap 'docker logs "$container"; docker rm --force --volumes "$container" >/dev/null' EXIT
 base="http://$(docker port "$container" 3000/tcp)"
 
 # expect <path> <status>: POST an empty JSON object to the path.

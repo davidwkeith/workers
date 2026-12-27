@@ -2,13 +2,13 @@ name: Docker image
 
 # Build and publish the self-host Docker image — the primary self-host artifact
 # (spec/self-hosting.md §10). Experimental until @dwk/server's Node conformance
-# column (conformance/status.json) is green. Runs on a published release or on
-# manual dispatch, never on ordinary PRs; a plain dispatch builds without pushing
-# so the Dockerfile can be validated on demand.
+# column (conformance/status.json) is green. Each run builds the image, starts it
+# and checks its answers. It pushes on a release that a person publishes, or on a
+# manual dispatch with `push`; a PR or a plain dispatch pushes nothing.
 
 on:
-  # Build-only validation when the image inputs change, so a Dockerfile/bundle
-  # break is caught on the PR (this workflow otherwise only runs on release).
+  # Build and check when the image inputs change, so a Dockerfile/bundle break is
+  # caught on the PR.
   pull_request:
     paths:
       - "packages/server/**"
