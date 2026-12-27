@@ -45,6 +45,8 @@ MAX_DEPTH`, so the accepted maximum matches what's documented. Not
   that previously escaped as an unhandled exception now returns the package's
   structured `{error}` JSON contract.
 - bde0341: Add a per-operation `authorize` hook so registration can be gated (#293).
+  (The default and the warning of this entry changed before `1.0.0`: see Major
+  Changes. Registration is now closed without the hook.)
   `register/options` and `register/verify` bind a passkey to a caller-supplied
   `user.id`; with no way to require authentication, a composition that mounted the
   handler unauthenticated let anyone register their own authenticator against
