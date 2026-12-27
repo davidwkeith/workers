@@ -114,7 +114,14 @@ equal to the public articles, and serves what verifies them.
 - A run without a difference makes no request to the account.
 - A run deletes only records that this package wrote for this publication.
 - An article that is not valid, or that the server refuses, does not hold back the
-  others.
+  others: a later run tries what was refused again, after everything else.
+- An article that is in the list but not valid keeps the record that it has. A
+  mistake in an edit is no deletion. The owner's page says so.
+- A write is confirmed only when the server answers. If the answer gets lost, a
+  later run writes the record again, also when the article went back to its old
+  content.
+- A run decides what to do after it has the lease, and starts no change shortly
+  before the lease ends.
 
 ### Connecting the account
 
@@ -123,7 +130,11 @@ equal to the public articles, and serves what verifies them.
   has no sign-in for the owner of its own.
 - The account is fixed in the configuration. The callback MUST refuse any other
   account, and give its access back.
-- Connecting writes nothing. The next run does.
+- Connecting writes nothing. The next runs write **all** records again, because the
+  account can have changed while nothing was connected.
+- Access that the site forgets MUST also end at the server: the old one when the
+  owner connects again, and tokens that arrive after the owner disconnects. If the
+  server does not confirm a disconnect, the page tells the owner.
 
 ## Decisions
 

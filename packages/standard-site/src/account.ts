@@ -300,6 +300,8 @@ export class Account {
     };
     // Before the first use: the old refresh token does not work any more.
     if (!(await this.#save(this.#connection))) {
+      // Nothing else knows these tokens, so nothing else can end them.
+      await revokeAccess(this.#client, this.#connection);
       throw new AccountError("connection_replaced");
     }
   }

@@ -159,6 +159,10 @@ export function createStore(env: StandardSiteEnv, publication: string) {
       .run();
     return meta.changes;
   };
+  const open = async (
+    row: { readonly sealed: string | null } | null | undefined,
+  ): Promise<Connection | null> =>
+    row?.sealed ? sealer.open(row.sealed, `connection ${publication}`) : null;
 
   return {
     /**
@@ -258,15 +262,37 @@ export function createStore(env: StandardSiteEnv, publication: string) {
         : null;
     },
 
-    /** A new connection replaces an old one, and ends the lease on it. */
-    async connect(connection: Connection, now: number): Promise<void> {
-      await run(
-        `INSERT OR REPLACE INTO standard_site_connections
-           (publication, sealed, state, connected_at) VALUES (?, ?, 'connected', ?)`,
-        publication,
-        await sealer.seal(connection, `connection ${publication}`),
-        now,
-      );
+    /**
+     * A new connection replaces an old one, and ends the lease on it. Gives the
+     * old one. The next runs write all records again, because the account can
+     * have changed while nothing was connected.
+     */
+    async connect(
+      connection: Connection,
+      now: number,
+    ): Promise<Connection | null> {
+      await ensureSchema(db);
+      const sealed = await sealer.seal(connection, `connection ${publication}`);
+      const [old] = await db.batch<{ sealed: string | null }>([
+        db
+          .prepare(
+            "SELECT sealed FROM standard_site_connections WHERE publication = ?",
+          )
+          .bind(publication),
+        db
+          .prepare(
+            `INSERT OR REPLACE INTO standard_site_connections
+               (publication, sealed, state, connected_at)
+             VALUES (?, ?, 'connected', ?)`,
+          )
+          .bind(publication, sealed, now),
+        db
+          .prepare(
+            "UPDATE standard_site_records SET hash = '' WHERE publication = ?",
+          )
+          .bind(publication),
+      ]);
+      return open(old?.results[0]);
     },
 
     /** Delete the connection. The records stay, and stay known. */
@@ -279,9 +305,21 @@ export function createStore(env: StandardSiteEnv, publication: string) {
         )
         .bind(publication)
         .first<{ sealed: string | null }>();
-      return row?.sealed
-        ? sealer.open(row.sealed, `connection ${publication}`)
-        : null;
+      return open(row);
+    },
+
+    /** Disconnect at the end of a removal, if the run still has the lease. */
+    async finishRemoval(lease: number): Promise<Connection | null> {
+      await ensureSchema(db);
+      const row = await db
+        .prepare(
+          `DELETE FROM standard_site_connections
+           WHERE publication = ? AND lease_until = ? AND state = 'removing'
+           RETURNING sealed`,
+        )
+        .bind(publication, lease)
+        .first<{ sealed: string | null }>();
+      return open(row);
     },
 
     /** Make the next runs delete all records. */
@@ -309,10 +347,7 @@ export function createStore(env: StandardSiteEnv, publication: string) {
         ? {
             id,
             state: row.state,
-            connection: await sealer.open(
-              row.sealed,
-              `connection ${publication}`,
-            ),
+            connection: await open(row),
           }
         : null;
     },

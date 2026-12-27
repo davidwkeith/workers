@@ -21,6 +21,7 @@ const env: StandardSiteEnv = {
 const SITE = "https://site.example";
 const PAGE = "/standard-site";
 const PUT = `${PDS}/xrpc/com.atproto.repo.putRecord`;
+const DELETE = `${PDS}/xrpc/com.atproto.repo.deleteRecord`;
 const DOCUMENTS = "site.standard.document/";
 const RKEY = "3lwafzkjqm25s";
 const PUBLICATION = `site.standard.publication/${RKEY}`;
@@ -122,6 +123,40 @@ class Fixture {
       .sort();
   }
 }
+
+/** The environment, with something that happens just before one statement. */
+function interrupt(
+  statement: string,
+  before: () => Promise<unknown>,
+): StandardSiteEnv {
+  let done = false;
+  const prepare = (sql: string): D1PreparedStatement => {
+    const prepared = env.AUTH_DB.prepare(sql);
+    if (!sql.includes(statement)) return prepared;
+    const bind = (...values: unknown[]): unknown => {
+      const bound = prepared.bind(...values);
+      const once =
+        <T>(call: () => Promise<T>) =>
+        async (): Promise<T> => {
+          if (!done) {
+            done = true;
+            await before();
+          }
+          return call();
+        };
+      return {
+        all: once(() => bound.all()),
+        first: once(() => bound.first()),
+        run: once(() => bound.run()),
+      };
+    };
+    return { bind } as unknown as D1PreparedStatement;
+  };
+  const batch = env.AUTH_DB.batch.bind(env.AUTH_DB);
+  return { ...env, AUTH_DB: { prepare, batch } as unknown as D1Database };
+}
+const refusal = (): Response =>
+  Response.json({ error: "InvalidRequest" }, { status: 400 });
 
 let f: Fixture;
 
@@ -408,6 +443,105 @@ describe("a run", () => {
     expect(f.documents()).toEqual([]);
   });
 
+  it("writes again after an update that was not confirmed", async () => {
+    await f.connect();
+    const a = article("a", { title: "1" });
+    await f.sync(a);
+    f.account.overrides.set(PUT, (body) => {
+      const { collection, rkey, record } = JSON.parse(body);
+      f.account.records.set(`${collection}/${rkey}`, record);
+      throw new TypeError("connection reset");
+    });
+    await f.sync(article("a", { title: "2" }));
+    f.account.overrides.clear();
+    // The owner goes back to the first version before the next run.
+    expect(await f.sync(a)).toMatchObject({ written: 1 });
+    expect(f.account.records.get(idOf(a))?.title).toBe("1");
+  });
+
+  it("does not let refused articles hold back the others", async () => {
+    f = new Fixture({ maxWritesPerRun: 2 });
+    await f.connect();
+    f.account.overrides.set(PUT, (body) =>
+      body.includes("/posts/bad") ? refusal() : null,
+    );
+    const all = ["bad-1", "bad-2", "bad-3", "good"].map((n) => article(n));
+    for (let i = 0; i < 3; i++) await f.sync(...all);
+    expect(f.documents()).toEqual([idOf(article("good"))]);
+    // They are tried again, for when the server changes its mind.
+    f.account.overrides.clear();
+    for (let i = 0; i < 2; i++) await f.sync(...all);
+    expect(f.documents()).toHaveLength(4);
+  });
+
+  it("goes on when the server refuses a deletion", async () => {
+    await f.connect();
+    await f.sync(article("a"));
+    f.account.overrides.set(DELETE, refusal);
+    expect(await f.sync(article("b"))).toMatchObject({
+      status: "synced",
+      written: 1,
+      deleted: 0,
+      refused: 1,
+      remaining: 1,
+    });
+    // The connection stays for as long as a record is there.
+    await f.act("remove");
+    expect(await f.sync()).toMatchObject({ remaining: 3 });
+    expect(await f.page()).toContain("3 records left");
+    f.account.overrides.clear();
+    expect(await f.sync()).toMatchObject({ deleted: 3, remaining: 0 });
+    expect(f.account.records.size).toBe(0);
+    expect(await f.page()).toContain("No account is connected");
+  });
+
+  it("keeps the record of an article that an edit made invalid", async () => {
+    await f.connect();
+    const a = article("a");
+    await f.sync(a);
+    const broken = article("a", { updatedAt: "yesterday" });
+    const before = f.account.requests.length;
+    for (let i = 0; i < 2; i++) {
+      expect(await f.sync(broken)).toMatchObject({
+        status: "synced",
+        deleted: 0,
+        refused: 1,
+        reason: "article_invalid",
+      });
+    }
+    expect(f.account.requests).toHaveLength(before);
+    expect(f.documents()).toEqual([idOf(a)]);
+    expect(await f.page()).toContain("a date that is not valid");
+    await f.sync(a);
+    expect(await f.page()).not.toContain("alert");
+  });
+
+  it("deletes the records when the owner asks as the run starts", async () => {
+    await f.connect();
+    await f.sync(article("a"));
+    const during = interrupt("SELECT collection, rkey, hash", () =>
+      f.act("remove"),
+    );
+    expect(
+      await syncStandardSite(f.config, during, [article("a"), article("b")]),
+    ).toMatchObject({ written: 0, deleted: 2, remaining: 0 });
+    expect(f.account.records.size).toBe(0);
+    expect(f.account.sessions).toEqual([]);
+  });
+
+  it("starts no change when its lease is about to end", async () => {
+    await f.connect();
+    f.account.overrides.set(PUT, () => {
+      f.clock += 270_000;
+      return null;
+    });
+    expect(await f.sync(article("a"))).toMatchObject({
+      written: 1,
+      remaining: 1,
+    });
+    expect(await f.sync(article("a"))).toMatchObject({ remaining: 0 });
+  });
+
   it("does the other articles when the server refuses one", async () => {
     await f.connect();
     f.account.overrides.set(PUT, (body) =>
@@ -422,7 +556,7 @@ describe("a run", () => {
       reason: "record_refused",
     });
     expect(f.documents()).toEqual([idOf(article("good"))]);
-    expect(await f.page()).toContain("refused one or more articles");
+    expect(await f.page()).toContain("refused a change");
   });
 
   it("does the other articles when one is not valid", async () => {
@@ -557,6 +691,58 @@ describe("the access", () => {
     expect(f.account.sessions).toEqual([]);
     expect((await f.sync()).status).toBe("not_connected");
     expect(f.documents()).toHaveLength(1);
+  });
+
+  it("replaces the old access when the owner connects again", async () => {
+    await f.connect();
+    await f.connect();
+    expect(f.account.sessions).toHaveLength(1);
+    expect(await f.sync()).toMatchObject({ status: "synced" });
+  });
+
+  it("writes all records again after a new connection", async () => {
+    await f.connect();
+    const a = article("a");
+    await f.sync(a);
+    await f.act("disconnect");
+    f.account.records.clear();
+    await f.connect();
+    expect(await f.sync(a)).toMatchObject({ written: 2 });
+    expect(f.account.records.size).toBe(2);
+  });
+
+  it("ends when the owner disconnects during a refresh", async () => {
+    await f.connect();
+    f.clock += 3_600_000;
+    const during = interrupt("SET sealed = ?", () => f.act("disconnect"));
+    expect(
+      await syncStandardSite(f.config, during, [article("a")]),
+    ).toMatchObject({ status: "failed", reason: "connection_replaced" });
+    expect(f.account.sessions).toEqual([]);
+  });
+
+  it("stays when the owner connects again at the end of a removal", async () => {
+    await f.connect();
+    await f.sync(article("a"));
+    await f.act("remove");
+    const during = interrupt("AND state = 'removing'", async () => {
+      await f.act("disconnect");
+      await f.connect();
+    });
+    await syncStandardSite(f.config, during, []);
+    expect(await f.page()).toContain("Connected since");
+    expect(f.account.sessions).toHaveLength(1);
+  });
+
+  it("is reported to the owner when the server did not end it", async () => {
+    await f.connect();
+    f.account.overrides.set(
+      `${ISSUER}/oauth/revoke`,
+      () => new Response("", { status: 503 }),
+    );
+    const response = await f.act("disconnect");
+    const page = await f.send(response.headers.get("location")!);
+    expect(await page.text()).toContain("did not confirm it");
   });
 
   it("ends after all records are deleted, when the owner asks for that", async () => {

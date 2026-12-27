@@ -54,15 +54,38 @@ export interface SyncResult {
   readonly refused: number;
   /** Changes for the next run. */
   readonly remaining: number;
-  readonly reason?: AccountErrorReason | "secret_changed" | "icon_invalid";
+  readonly reason?:
+    | AccountErrorReason
+    | "secret_changed"
+    | "icon_invalid"
+    /** An article cannot be a record. If it has one, that stays as it is. */
+    | "article_invalid";
 }
 
-interface Wanted {
-  readonly collection: string;
-  readonly rkey: string;
-  readonly hash: string;
+interface Wanted extends StoredRecord {
   readonly record: StandardSiteRecord;
 }
+
+/** Write `record`, or delete what is there when it is `null`. */
+interface Change extends StoredRecord {
+  readonly record: StandardSiteRecord | null;
+}
+
+interface Articles {
+  readonly wanted: readonly Wanted[];
+  /** Records of articles that are public, but not valid at the moment. */
+  readonly invalid: ReadonlySet<string>;
+  /** Articles that are not in `wanted`. */
+  readonly refused: number;
+}
+
+// Stored in place of a hash. No content has one of these.
+/** The account can have this content, an earlier one, or none. */
+const UNCONFIRMED = "";
+const WRITE_REFUSED = "write-refused";
+const DELETE_REFUSED = "delete-refused";
+/** Start no change this shortly before the lease ends. */
+const LEASE_MARGIN_MS = 60_000;
 
 const IDLE = { written: 0, deleted: 0, refused: 0, remaining: 0 } as const;
 
@@ -84,37 +107,35 @@ export async function syncStandardSite(
   if (status === null || status.state === "lost") {
     return { status: "not_connected", ...IDLE };
   }
-  const { wanted, refused } =
-    status.state === "removing"
-      ? { wanted: [], refused: 0 }
-      : await wantedRecords(resolved, documents);
-
-  const stored = await store.listRecords();
-  const id = (r: { collection: string; rkey: string }): string =>
-    `${r.collection}/${r.rkey}`;
-  const hashes = new Map(stored.map((r) => [id(r), r.hash]));
-  const wantedIds = new Set(wanted.map(id));
-  const deletions = stored.filter((r) => !wantedIds.has(id(r)));
-  const writes = wanted.filter((r) => hashes.get(id(r)) !== r.hash);
-  const changes = deletions.length + writes.length;
+  const articles = await wantedRecords(resolved, documents);
+  const { refused } = articles;
+  const invalid = refused > 0 ? "article_invalid" : null;
+  const first = plan(status.state, articles, await store.listRecords());
   if (
-    changes === 0 &&
+    first.length === 0 &&
     status.state === "connected" &&
-    status.error === null &&
+    status.error === invalid &&
     status.syncedAt !== null
   ) {
-    return { status: "synced", ...IDLE, refused };
+    return {
+      status: "synced",
+      ...IDLE,
+      refused,
+      ...(invalid ? { reason: invalid } : {}),
+    };
   }
 
   const lease = await store.lease(resolved.now());
-  if (lease === null) return { status: "busy", ...IDLE, remaining: changes };
+  if (lease === null) {
+    return { status: "busy", ...IDLE, remaining: first.length };
+  }
   if (lease.connection === null) {
     await store.markLost(lease.id);
     emit(resolved, "warn", StandardSiteLogEvent.ConnectionLost);
     return {
       status: "failed",
       ...IDLE,
-      remaining: changes,
+      remaining: first.length,
       reason: "secret_changed",
     };
   }
@@ -127,51 +148,60 @@ export async function syncStandardSite(
   });
 
   const counts = { written: 0, deleted: 0, refused };
-  let budget = resolved.maxWritesPerRun;
-  let error: SyncResult["reason"] | null = null;
+  let changes = first;
+  let done = 0;
+  let error: SyncResult["reason"] | null = invalid;
   try {
-    // Deletions first: an article that is not public any more matters most.
-    for (const record of deletions) {
-      if (budget-- <= 0) break;
-      await account.deleteRecord(record.collection, record.rkey);
-      await store.deleteRecord(record);
-      counts.deleted++;
-    }
-    for (const change of writes) {
-      if (budget-- <= 0) break;
-      // Known before it exists: if this run is killed after the write, a later
-      // one still finds the record to delete.
-      if (!hashes.has(id(change))) {
-        await store.saveRecord({ ...toStored(change), hash: "" });
-      }
+    // Again, now that no other run can change it: the owner or another run was
+    // possibly at work between the first look and the lease.
+    changes = plan(lease.state, articles, await store.listRecords());
+    for (const change of changes.slice(0, resolved.maxWritesPerRun)) {
+      // Another run can start when the lease ends.
+      if (resolved.now() >= lease.id - LEASE_MARGIN_MS) break;
       try {
-        const icon =
-          change.collection === PUBLICATION_COLLECTION
-            ? await uploadIcon(resolved, account)
-            : {};
-        await account.putRecord(change.collection, change.rkey, {
-          ...change.record,
-          ...icon,
-        });
-      } catch (cause) {
-        // One record that the server refuses must not hold back the others.
-        const isDocument = change.collection === DOCUMENT_COLLECTION;
-        if (
-          isDocument &&
-          cause instanceof AccountError &&
-          cause.reason === "record_refused"
-        ) {
-          counts.refused++;
-          error = "record_refused";
-          emit(resolved, "warn", StandardSiteLogEvent.DocumentRefused, {
-            reason: "record_refused",
+        if (change.record === null) {
+          await account.deleteRecord(change.collection, change.rkey);
+          await store.deleteRecord(change);
+          counts.deleted++;
+        } else {
+          // Known before it exists, and not confirmed until the server answers:
+          // if the answer gets lost, a later run writes or deletes it again.
+          await store.saveRecord({ ...change, hash: UNCONFIRMED });
+          const icon =
+            change.collection === PUBLICATION_COLLECTION
+              ? await uploadIcon(resolved, account)
+              : {};
+          await account.putRecord(change.collection, change.rkey, {
+            ...change.record,
+            ...icon,
           });
-          continue;
+          await store.saveRecord(change);
+          counts.written++;
         }
-        throw cause;
+        done++;
+      } catch (cause) {
+        // One record that the server refuses must not hold back the others. But
+        // without a publication, the articles belong to nothing.
+        if (
+          (change.record !== null &&
+            change.collection !== DOCUMENT_COLLECTION) ||
+          !(cause instanceof AccountError) ||
+          cause.reason !== "record_refused"
+        ) {
+          throw cause;
+        }
+        await store.saveRecord({
+          ...change,
+          hash: change.record === null ? DELETE_REFUSED : WRITE_REFUSED,
+        });
+        // A record that is still there keeps a removal open.
+        if (change.record !== null) done++;
+        counts.refused++;
+        error = "record_refused";
+        emit(resolved, "warn", StandardSiteLogEvent.DocumentRefused, {
+          reason: "record_refused",
+        });
       }
-      await store.saveRecord(toStored(change));
-      counts.written++;
     }
   } catch (cause) {
     if (!(cause instanceof AccountError || cause instanceof IconError)) {
@@ -189,19 +219,21 @@ export async function syncStandardSite(
     return {
       status: "failed",
       ...counts,
-      remaining: changes - counts.written - counts.deleted,
+      remaining: changes.length - done,
       reason,
     };
   }
 
-  const remaining = Math.max(
-    0,
-    changes - counts.written - counts.deleted - (counts.refused - refused),
-  );
-  await store.release(lease.id, { error, syncedAt: resolved.now() });
+  const remaining = changes.length - done;
   if (lease.state === "removing" && remaining === 0) {
-    const connection = await store.disconnect();
-    if (connection) await revokeAccess(client, connection);
+    const connection = await store.finishRemoval(lease.id);
+    if (connection) {
+      emit(resolved, "info", StandardSiteLogEvent.Disconnected, {
+        revoked: String(await revokeAccess(client, connection)),
+      });
+    }
+  } else {
+    await store.release(lease.id, { error, syncedAt: resolved.now() });
   }
   emit(resolved, "info", StandardSiteLogEvent.Synced, { ...counts, remaining });
   return {
@@ -212,15 +244,40 @@ export async function syncStandardSite(
   };
 }
 
-function toStored({ collection, rkey, hash }: Wanted): StoredRecord {
-  return { collection, rkey, hash };
+const idOf = (r: { collection: string; rkey: string }): string =>
+  `${r.collection}/${r.rkey}`;
+
+/**
+ * What a run has to do, in order. Deletions first: an article that is not public
+ * any more matters most. What the server refused in an earlier run comes last, so
+ * that it cannot use up the limit of each run.
+ */
+function plan(
+  state: "connected" | "removing",
+  articles: Articles,
+  stored: readonly StoredRecord[],
+): Change[] {
+  const wanted = state === "removing" ? [] : articles.wanted;
+  const keep = new Set(wanted.map(idOf));
+  if (state === "connected") articles.invalid.forEach((id) => keep.add(id));
+  const hashes = new Map(stored.map((r) => [idOf(r), r.hash]));
+  const deletions = stored.filter((r) => !keep.has(idOf(r)));
+  const writes = wanted.filter((r) => hashes.get(idOf(r)) !== r.hash);
+  const isLate = (r: Wanted): boolean => hashes.get(idOf(r)) === WRITE_REFUSED;
+  const toChange = (r: StoredRecord): Change => ({ ...r, record: null });
+  return [
+    ...deletions.filter((r) => r.hash !== DELETE_REFUSED).map(toChange),
+    ...writes.filter((r) => !isLate(r)),
+    ...deletions.filter((r) => r.hash === DELETE_REFUSED).map(toChange),
+    ...writes.filter(isLate),
+  ];
 }
 
 /** The records that should be in the account, the publication first. */
 async function wantedRecords(
   config: ResolvedConfig,
   documents: readonly StandardDocument[],
-): Promise<{ wanted: Wanted[]; refused: number }> {
+): Promise<Articles> {
   const { publication, icon } = config;
   const record = publicationRecord(publication);
   const wanted: Wanted[] = [
@@ -232,11 +289,13 @@ async function wantedRecords(
     },
   ];
   const seen = new Set<string>();
+  const invalid = new Set<string>();
   let refused = 0;
   for (const document of documents) {
     let reason = "invalid";
+    let rkey: string | undefined;
     try {
-      const rkey = documentRkey(publication, document);
+      rkey = documentRkey(publication, document);
       if (!seen.has(rkey)) {
         const value = documentRecord(publication, document);
         seen.add(rkey);
@@ -250,12 +309,14 @@ async function wantedRecords(
       }
       reason = "duplicate";
     } catch {
-      // Counted below: one bad article must not stop the others.
+      // Counted below: one bad article must not stop the others, and a mistake
+      // in an edit must not delete its record.
+      if (rkey) invalid.add(idOf({ collection: DOCUMENT_COLLECTION, rkey }));
     }
     refused++;
     emit(config, "warn", StandardSiteLogEvent.DocumentRefused, { reason });
   }
-  return { wanted, refused };
+  return { wanted, invalid, refused };
 }
 
 function hashOf(value: unknown): Promise<string> {

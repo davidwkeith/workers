@@ -30,6 +30,7 @@ import { StandardSiteLogEvent } from "./log.js";
 import { publicationUri } from "./records.js";
 import {
   createStore,
+  type Connection,
   type ConnectionStatus,
   type StandardSiteStore,
 } from "./store.js";
@@ -220,14 +221,19 @@ const ERRORS: Readonly<Record<string, string>> = {
   server_error: "The account's server did not answer as expected. Try again.",
   verification_failed:
     "The answer was not from the account of this site. Sign in with that account.",
+  not_revoked:
+    "This site has deleted its access, but the account's server did not confirm it. Remove this site in the settings of the account too.",
 };
 
 /** What the owner can do about a reason code of a run. */
 const PROBLEMS: Readonly<Record<string, string>> = {
   access_insufficient:
     "The account does not let this site write the records. Connect it again.",
+  article_invalid:
+    "One or more articles have no title, or a date that is not valid. Records that they have do not change.",
   icon_invalid: "The icon of the publication could not be used.",
-  record_refused: "The account's server refused one or more articles.",
+  record_refused:
+    "The account's server refused a change of one or more articles.",
 };
 
 /** Say how the connection is, and offer what can be done. */
@@ -272,12 +278,12 @@ function describe(status: ConnectionStatus | null): string {
   if (status.state === "lost") {
     return `<p>The connection ended. The account has ${count} of this site, which do not change until you connect again.</p>`;
   }
-  if (status.state === "removing") {
-    return `<p>This site deletes its records. ${count} left. The next scheduled run goes on.</p>`;
-  }
   const problem = status.error
     ? `<p role="alert">${escapeHtml(PROBLEMS[status.error] ?? "The last run did not complete. The next one tries again.")}</p>`
     : "";
+  if (status.state === "removing") {
+    return `<p>This site deletes its records. ${count} left. The next scheduled run goes on.</p>${problem}`;
+  }
   return `<p>Connected since ${time(status.connectedAt)}, with ${count}. ${
     status.syncedAt === null
       ? "The next scheduled run writes the first records."
@@ -307,7 +313,10 @@ async function act(
       emit(config, "info", StandardSiteLogEvent.Disconnected, {
         revoked: String(revoked),
       });
-      return toOwnerPage(config);
+      return toOwnerPage(
+        config,
+        connection !== null && !revoked ? "not_revoked" : undefined,
+      );
     }
     case "remove":
       await store.startRemoval();
@@ -437,10 +446,11 @@ async function callback(
     });
     const { issuer, tokenEndpoint, revocationEndpoint, pds, dpopKey } = pending;
     const server = { issuer, tokenEndpoint, revocationEndpoint, pds, dpopKey };
+    let old: Connection | null;
     try {
       verifyGrant(grant, config.publication.did);
       const now = config.now();
-      await store.connect({ ...server, ...grantTokens(grant, now) }, now);
+      old = await store.connect({ ...server, ...grantTokens(grant, now) }, now);
     } catch (cause) {
       // Access to an account that is not this site's, for example: give it back.
       const token = grant.body.refresh_token ?? grant.accessToken;
@@ -455,6 +465,8 @@ async function callback(
       }
       throw cause;
     }
+    // The site has forgotten these tokens, and they would still work.
+    if (old) await revokeAccess(client, old);
     emit(config, "info", StandardSiteLogEvent.Connected, {
       serverHost: hostFromUrl(issuer),
     });
