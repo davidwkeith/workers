@@ -1,5 +1,4 @@
 ---
-"@dwk/solid-oidc": patch
 "@dwk/mastodon-api": patch
 ---
 

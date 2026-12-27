@@ -1,5 +1,4 @@
 ---
-"@dwk/ldn": minor
 "@dwk/solid-pod": minor
 "@dwk/activitypub": minor
 ---

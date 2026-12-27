@@ -1,7 +1,5 @@
 ---
-"@dwk/store": patch
 "@dwk/solid-pod": patch
-"@dwk/remotestorage": patch
 ---
 
 Keep a file that is in use again, and answer success for a write that is stored.

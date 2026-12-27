@@ -1,5 +1,26 @@
 # @dwk/conformance-target
 
+## 1.0.0-beta.20
+
+### Patch Changes
+
+- Updated dependencies [c9e9872]
+- Updated dependencies [ec58789]
+- Updated dependencies [defedd4]
+- Updated dependencies [c7cbbb4]
+- Updated dependencies [defedd4]
+- Updated dependencies [fd421f9]
+- Updated dependencies [defedd4]
+- Updated dependencies [defedd4]
+- Updated dependencies [3f6e7bb]
+  - @dwk/activitypub@1.0.0-beta.34
+  - @dwk/webauthn@1.0.0-beta.3
+  - @dwk/vc@1.0.0-beta.7
+  - @dwk/mastodon-api@1.0.0-beta.15
+  - @dwk/remotestorage@1.0.0-beta.7
+  - @dwk/solid-pod@1.0.0-beta.9
+  - @dwk/websub@1.0.0-beta.4
+
 ## 1.0.0-beta.19
 
 ### Patch Changes

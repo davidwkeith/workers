@@ -1,10 +1,7 @@
 ---
 "@dwk/activitypub": patch
-"@dwk/ldn": patch
 "@dwk/micropub": patch
-"@dwk/remotestorage": patch
 "@dwk/solid-pod": patch
-"@dwk/websub": patch
 ---
 
 Tidy package metadata for cross-package consistency.

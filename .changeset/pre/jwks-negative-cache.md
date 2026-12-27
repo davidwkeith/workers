@@ -1,6 +1,5 @@
 ---
 "@dwk/solid-pod": patch
-"@dwk/remotestorage": patch
 ---
 
 Negative-cache a failed JWKS fetch so a token burst can't hammer the issuer
