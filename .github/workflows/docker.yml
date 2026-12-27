@@ -2,13 +2,13 @@ name: Docker image
 
 # Build and publish the self-host Docker image — the primary self-host artifact
 # (spec/self-hosting.md §10). Experimental until @dwk/server's Node conformance
-# column (conformance/status.json) is green. Runs on a published release or on
-# manual dispatch, never on ordinary PRs; a plain dispatch builds without pushing
-# so the Dockerfile can be validated on demand.
+# column (conformance/status.json) is green. Each run builds the image, starts it
+# and checks its answers. It pushes on a release that a person publishes, or on a
+# manual dispatch with `push`; a PR or a plain dispatch pushes nothing.
 
 on:
-  # Build-only validation when the image inputs change, so a Dockerfile/bundle
-  # break is caught on the PR (this workflow otherwise only runs on release).
+  # Build and check when the image inputs change, so a Dockerfile/bundle break is
+  # caught on the PR.
   pull_request:
     paths:
       - "packages/server/**"
@@ -49,12 +49,33 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build (and push on release / opt-in)
+      - name: Build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
           file: packages/server/Dockerfile
-          push: ${{ github.event_name == 'release' || inputs.push == true }}
+          load: true
+          tags: dwk-server:check
+
+      - name: Check the image
+        run: packages/server/scripts/check-image.sh dwk-server:check
+
+      # The builder still has the layers of the first build, so this step pushes
+      # the image that was checked.
+      - name: Push (on release / opt-in)
+        id: push
+        if: ${{ github.event_name == 'release' || inputs.push == true }}
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: .
+          file: packages/server/Dockerfile
+          push: true
           tags: |
             ghcr.io/${{ github.repository_owner }}/dwk-server:${{ steps.ver.outputs.version }}
             ghcr.io/${{ github.repository_owner }}/dwk-server:experimental
+
+      - name: Check the pushed image
+        if: ${{ github.event_name == 'release' || inputs.push == true }}
+        env:
+          IMAGE: ghcr.io/${{ github.repository_owner }}/dwk-server@${{ steps.push.outputs.digest }}
+        run: packages/server/scripts/check-image.sh "$IMAGE"

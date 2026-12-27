@@ -126,12 +126,12 @@ jobs:
           done
           git push origin --tags
 
-      - name: Publish a GitHub Release for @dwk/server (drives docker.yml's `release` trigger)
+      - name: Publish a GitHub Release for @dwk/server
         if: ${{ !inputs.dry_run }}
-        # docker.yml's Docker-image job listens for `release: [published]`, but
-        # nothing else in the repo ever creates a GitHub Release (only tags),
-        # so that trigger was dead code. @dwk/server is private (never an npm
-        # tag above), so it gets its own release tag here instead.
+        # @dwk/server is private (never an npm tag above), so it gets its own
+        # release tag here. This does not start docker.yml: events from
+        # GITHUB_TOKEN start no other workflow. RELEASING.md has the command that
+        # then pushes the image from this tag.
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
