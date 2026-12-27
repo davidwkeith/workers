@@ -35,9 +35,14 @@ signature primitives, making this a low-marginal-cost capability.
   `proof.verificationMethod` is the issuer's, the `id` of the resolved DID
   document is that DID, and the document has the method in `assertionMethod`. The
   `controller` that a document states can refuse a method, never vouch for it.
+- **Closed by default:** with no `authorize` hook, the handler MUST answer `401`
+  to issue and status requests. Verification and the status lists stay open.
 - **Limits of a check:** it is open to all. A request has at most 256 KB and a
   credential 10 proofs, a base58 value 1024 characters and a status list 4 MB when
   it is decoded. The status list is read only when the proof is correct.
+- **A status that cannot be read is an error.** When a credential names a status
+  list and the list does not answer, is malformed or is too short, the credential
+  does not verify.
 - Optionally manage a revocation status list (D1-backed) when revocation is in
   scope.
 

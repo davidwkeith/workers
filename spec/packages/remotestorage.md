@@ -88,13 +88,18 @@ in one DO offered as an opt-in for users who want a single unified vault.
 - **Strong ETags:** successful reads carry `Cache-Control: no-cache,
   no-transform`. The draft requires `no-cache`; `no-transform` keeps Cloudflare
   from compressing the body, which would make the ETag weak.
+- **User files:** a document is served with `nosniff` and
+  `Content-Security-Policy: sandbox`, so that an HTML or SVG document cannot run
+  scripts on the storage origin.
 - **Folders:** `GET <path>/` returns the `application/ld+json`
   (`http://remotestorage.io/spec/folder-description`) listing of immediate
   children by their decoded names: `{ ETag }` for a folder, and also
   `Content-Type`, `Content-Length` and `Last-Modified` for a document; with the
   aggregate folder ETag.
 - **Auth:** OAuth 2.0 bearer tokens (via [`@dwk/oauth`](oauth.md)); enforce
-  per-module read vs read-write **scopes**; allow unauthenticated reads under
+  per-module read vs read-write **scopes**. A token MUST open only its own
+  account: its subject is the account name, or `authorizeAccount` says that the
+  subject owns the account. Allow unauthenticated reads under
   `/public/` and authenticated-only writes everywhere. Such a read makes no
   storage for an account that has none.
 - **CORS:** permissive CORS per the draft so browser apps on other origins can

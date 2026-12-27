@@ -2,7 +2,11 @@ import { env } from "cloudflare:test";
 import { beforeAll, describe, expect, it } from "vitest";
 import { ensureGcSchema } from "@dwk/store";
 
-import { createRemoteStorage, type RemoteStorageEnv } from "./index.js";
+import {
+  createRemoteStorage,
+  type RemoteStorageConfig,
+  type RemoteStorageEnv,
+} from "./index.js";
 
 /**
  * The vault with its built-in token verifier and its Durable Object together.
@@ -22,8 +26,11 @@ function base64url(bytes: Uint8Array): string {
     .replaceAll("=", "");
 }
 
-/** A vault, and a function that calls it with a token for `scope`. */
-async function setup() {
+/**
+ * A vault, and a function that calls it with a token for `scope`. The token's
+ * subject and the account in the address are the same, unless a call says other.
+ */
+async function setup(config: Partial<RemoteStorageConfig> = {}) {
   const pair = (await crypto.subtle.generateKey(ALGORITHM, true, [
     "sign",
     "verify",
@@ -37,16 +44,20 @@ async function setup() {
     issuer: ISSUER,
     audience: BASE,
     jwks: [jwk],
+    ...config,
   });
   const account = `acct-${crypto.randomUUID()}`;
 
-  async function token(scope: string): Promise<string> {
+  async function token(
+    scope: string,
+    subject: string | undefined,
+  ): Promise<string> {
     const encode = (part: unknown) =>
       base64url(new TextEncoder().encode(JSON.stringify(part)));
     const claims = {
       iss: ISSUER,
       aud: BASE,
-      sub: account,
+      sub: subject,
       exp: Math.floor(Date.now() / 1000) + 600,
       scope,
     };
@@ -63,15 +74,25 @@ async function setup() {
     method: string,
     path: string,
     scope: string,
-    init: { body?: string; headers?: Record<string, string> } = {},
+    init: {
+      body?: string;
+      headers?: Record<string, string>;
+      /** The account in the address. */
+      of?: string;
+      /** The token's subject; `null` leaves it out. */
+      subject?: string | null;
+    } = {},
   ): Promise<Response> =>
     handler(
-      new Request(`${BASE}/${account}${path}`, {
-        ...init,
+      new Request(`${BASE}/${init.of ?? account}${path}`, {
+        ...(init.body !== undefined ? { body: init.body } : {}),
         method,
         headers: {
           ...init.headers,
-          authorization: `Bearer ${await token(scope)}`,
+          authorization: `Bearer ${await token(
+            scope,
+            init.subject === null ? undefined : (init.subject ?? account),
+          )}`,
         },
       }),
       testEnv,
@@ -139,5 +160,57 @@ describe("the vault with signed OAuth tokens", () => {
 
     const etag = await race({ "if-none-match": "*" }, "create");
     await race({ "if-match": etag }, "update");
+  });
+
+  it("opens only the account of the token's subject", async () => {
+    const call = await setup();
+    const of = `other-${crypto.randomUUID()}`;
+    const owner = { of, subject: of };
+    for (const path of ["/documents/a", "/public/documents/a"]) {
+      const written = await call("PUT", path, "*:rw", {
+        ...owner,
+        body: "theirs",
+      });
+      expect(written.status).toBe(201);
+    }
+
+    // Every scope, but for a different account or for none.
+    for (const subject of [undefined, null, "", `${of}/`, of.toUpperCase()]) {
+      const stranger = { of, ...(subject === undefined ? {} : { subject }) };
+      for (const [method, path] of [
+        ["GET", "/documents/a"],
+        ["GET", "/documents/"],
+        ["GET", "/public/documents/"],
+        ["HEAD", "/documents/a"],
+        ["PUT", "/documents/a"],
+        ["PUT", "/public/documents/a"],
+        ["DELETE", "/documents/a"],
+      ] as const) {
+        const refused = await call(method, path, "*:rw", {
+          ...stranger,
+          ...(method === "PUT" ? { body: "mine" } : {}),
+        });
+        expect(refused.status, `${method} ${path} as ${subject}`).toBe(403);
+      }
+      // What everybody can read stays open with a token too.
+      const shared = await call("GET", "/public/documents/a", "*:r", stranger);
+      expect(await shared.text()).toBe("theirs");
+    }
+    const read = await call("GET", "/documents/a", "*:r", owner);
+    expect(await read.text()).toBe("theirs");
+  });
+
+  it("asks authorizeAccount when the issuer names its users in another way", async () => {
+    const subject = "https://alice.example/";
+    const of = `alice-${crypto.randomUUID()}`;
+    const call = await setup({
+      authorizeAccount: async (auth, account) =>
+        account === of && auth.subject === subject,
+    });
+    const put = (init: { of?: string; subject: string }) =>
+      call("PUT", "/documents/a", "documents:rw", { body: "x", ...init });
+    expect((await put({ of, subject })).status).toBe(201);
+    expect((await put({ of, subject: of })).status).toBe(403);
+    expect((await put({ subject })).status).toBe(403);
   });
 });

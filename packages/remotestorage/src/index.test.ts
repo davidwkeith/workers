@@ -30,6 +30,9 @@ const handler = createRemoteStorage({
     const token = bearerToken(request);
     return token ? { scopes: parseScopes(token), subject: "tester" } : null;
   },
+  // Each test makes its own account for the one tester. `lifecycle.test.ts`
+  // covers the rule that a token opens only its own account.
+  authorizeAccount: (auth) => auth.subject === "tester",
 });
 
 // The DO forwards orphaned blob keys into the shared GC D1 table on write; in
@@ -114,6 +117,7 @@ describe("documents", () => {
     expect(read.headers.get("etag")).toBe(etag1);
     expect(read.headers.get("content-length")).toBe("5");
     expect(read.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(read.headers.get("content-security-policy")).toBe("sandbox");
     expect(await read.text()).toBe("hello");
 
     const overwrite = await call("/documents/note.txt", {

@@ -27,6 +27,7 @@ function rp(suffix: string, overrides?: Partial<WebAuthnConfig>) {
     rpId,
     rpName: "Test RP",
     origin,
+    authorize: () => true,
     ...overrides,
   };
   return { rpId, origin, handler: createWebAuthn(config) };
@@ -241,6 +242,44 @@ describe("@dwk/webauthn handler", () => {
     expect(events).toContain("webauthn.register.options");
   });
 
+  it("answers 413 to a body with a stated length above 64 KB", async () => {
+    const { handler, origin } = rp("stated-large");
+    const response = await handler(
+      new Request(`${origin}/authenticate/options`, {
+        method: "POST",
+        headers: { "content-length": String(64 * 1024 + 1) },
+        body: "{}",
+      }),
+      testEnv,
+      {} as ExecutionContext,
+    );
+    expect(response.status).toBe(413);
+    expect(await response.json()).toEqual({ error: "body_too_large" });
+  });
+
+  it("stops at 64 KB of a body with no stated length, and does not read the rest", async () => {
+    const { handler, origin } = rp("large");
+    const chunk = new Uint8Array(16 * 1024).fill(0x20);
+    for (const step of ["authenticate/options", "register/verify"]) {
+      let sent = 0;
+      const body = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          sent += chunk.byteLength;
+          if (sent > 4 * 1024 * 1024) controller.close();
+          else controller.enqueue(chunk);
+        },
+      });
+      const response = await handler(
+        new Request(`${origin}/${step}`, { method: "POST", body }),
+        testEnv,
+        {} as ExecutionContext,
+      );
+      expect(response.status).toBe(400);
+      expect(await response.json()).toEqual({ error: "body_unreadable" });
+      expect(sent).toBeLessThan(256 * 1024);
+    }
+  });
+
   it("returns 404 for unknown paths and 405 for non-POST", async () => {
     const { handler, origin } = rp("routing");
     const notFound = await post(handler, origin, "/nope", {});
@@ -288,6 +327,19 @@ describe("@dwk/webauthn handler", () => {
     expect(res.status).toBe(200);
   });
 
+  it("closes registration, and only registration, when there is no authorize hook", async () => {
+    const { handler, origin } = rp("no-hook", { authorize: undefined });
+    const user = { id: "dXNlci0x", name: "alice", displayName: "Alice" };
+    for (const path of ["/register/options", "/register/verify"]) {
+      const res = await post(handler, origin, path, { user });
+      expect(res.status, path).toBe(401);
+    }
+    const signIn = await post(handler, origin, "/authenticate/options", {});
+    expect(signIn.status).toBe(200);
+    const verify = await post(handler, origin, "/authenticate/verify", {});
+    expect(verify.status).toBe(400);
+  });
+
   it("warns loudly at startup when no authorize hook is supplied", () => {
     const warnings: string[] = [];
     const logger = {
@@ -296,8 +348,8 @@ describe("@dwk/webauthn handler", () => {
       warn: (event: string) => warnings.push(event),
       error: () => {},
     };
-    rp("unguarded", { logger });
-    expect(warnings).toContain("webauthn.config.registration_unguarded");
+    rp("unguarded", { authorize: undefined, logger });
+    expect(warnings).toContain("webauthn.config.registration_closed");
   });
 
   it("does not warn when an authorize hook is supplied", () => {
@@ -309,7 +361,7 @@ describe("@dwk/webauthn handler", () => {
       error: () => {},
     };
     rp("guarded-quiet", { authorize: () => true, logger });
-    expect(warnings).not.toContain("webauthn.config.registration_unguarded");
+    expect(warnings).not.toContain("webauthn.config.registration_closed");
   });
 
   it("returns a structured 400 instead of throwing when the DO's ceremony verification throws unexpectedly", async () => {

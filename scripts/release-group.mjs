@@ -50,6 +50,9 @@ export const GROUPS = {
     "webfinger",
     "webmention",
   ].map((name) => `@dwk/${name}`),
+  2: ["ldn", "remotestorage", "vc", "webauthn", "websub"].map(
+    (name) => `@dwk/${name}`,
+  ),
 };
 
 /** Every workspace package, private ones included, with its @dwk dependencies. */
@@ -76,9 +79,19 @@ export function loadManifests(root = ROOT) {
 
 /**
  * The packages that `changeset version` must hold back: the ones outside the
- * group that are not stable yet. Also what stops the group.
+ * group that are not stable yet. Also what stops the group. A package of an
+ * earlier group (`released`) counts as stable: after a routine beta it is at a
+ * version such as `1.0.1-beta.0`, and this release takes it to `1.0.1`.
  */
-export function planGroup({ group, manifests, status, testsOf }) {
+export function planGroup({
+  group,
+  released = [],
+  manifests,
+  status,
+  testsOf,
+}) {
+  const stable = ({ name, version }) =>
+    isStable(version) || released.includes(name);
   const byName = new Map(manifests.map((pkg) => [pkg.name, pkg]));
   const problems = group
     .filter((name) => !byName.has(name))
@@ -87,7 +100,7 @@ export function planGroup({ group, manifests, status, testsOf }) {
   for (const { name, dependencies } of members) {
     for (const dependency of dependencies) {
       const target = byName.get(dependency);
-      if (group.includes(dependency) || (target && isStable(target.version))) {
+      if (group.includes(dependency) || (target && stable(target))) {
         continue;
       }
       problems.push(
@@ -106,7 +119,7 @@ export function planGroup({ group, manifests, status, testsOf }) {
     }),
   );
   const held = manifests
-    .filter(({ name, version }) => !group.includes(name) && !isStable(version))
+    .filter((pkg) => !group.includes(pkg.name) && !stable(pkg))
     .map(({ name }) => name)
     .sort();
   return { held, problems };
@@ -166,6 +179,9 @@ function main([name, ...flags]) {
   }
   const { held, problems } = planGroup({
     group,
+    released: Object.keys(GROUPS)
+      .filter((other) => Number(other) < Number(name))
+      .flatMap((other) => GROUPS[other]),
     manifests: loadManifests(),
     status: loadStatus(),
   });

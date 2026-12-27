@@ -16,6 +16,7 @@ import { authenticate, type AuthResult } from "./auth.js";
 import {
   INTERNAL_HEADERS,
   resolveConfig,
+  type ParsedPath,
   type RemoteStorageConfig,
   type RemoteStorageEnv,
   type ResolvedConfig,
@@ -127,18 +128,19 @@ function forbidden(): Response {
 }
 
 /**
- * Decide whether a request is authorized, given the auth result, the storage
- * path, and whether the method writes. Returns `null` to allow, or the Response
- * to return. The `/public/` document read is allowed even unauthenticated; every
- * other access needs a scope covering the path's module (or `*`).
+ * Decide whether a request is authorized, given the auth result, the account,
+ * the storage path, and whether the method writes. Returns `null` to allow, or
+ * the Response to return. The `/public/` document read is allowed even
+ * unauthenticated; every other access needs a token for this account with a
+ * scope covering the path's module (or `*`).
  */
-function authorize(
+async function authorize(
   config: ResolvedConfig,
   result: AuthResult,
-  path: string,
+  { account, path }: ParsedPath,
   needWrite: boolean,
   method: string,
-): Response | null {
+): Promise<Response | null> {
   const publicRead = !needWrite && isPublicDocument(path);
 
   if (result.kind === "anonymous") {
@@ -151,10 +153,15 @@ function authorize(
   }
 
   // Authenticated: a public-document read always succeeds; otherwise the token
-  // must carry a scope for the path's module at the required mode. (A `rejected`
-  // result never reaches here — the caller returns before authorizing.)
+  // must be for this account and carry a scope for the path's module at the
+  // required mode. (A `rejected` result never reaches here — the caller returns
+  // before authorizing.)
   if (result.kind === "rejected") return unauthorized(result.reason);
-  if (publicRead || authorizeScopes(result.auth.scopes, path, needWrite)) {
+  if (
+    publicRead ||
+    (authorizeScopes(result.auth.scopes, path, needWrite) &&
+      (await config.authorizeAccount(result.auth, account)))
+  ) {
     return null;
   }
   emit(config, "warn", RemoteStorageLogEvent.AccessDenied, {
@@ -225,7 +232,13 @@ export function createRemoteStorage(
     }
 
     const needWrite = method === "PUT" || method === "DELETE";
-    const denied = authorize(resolved, result, path, needWrite, method);
+    const denied = await authorize(
+      resolved,
+      result,
+      { account: parsed.account, path },
+      needWrite,
+      method,
+    );
     if (denied) return respond(denied);
 
     // A partial PUT would replace the whole document with the part (RFC 9110

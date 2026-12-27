@@ -4,6 +4,7 @@ import { describe, expect, it, beforeAll, vi } from "vitest";
 import {
   addProof,
   buildDidDocument,
+  buildEncodedList,
   createVc,
   decodeBitstring,
   encodeEd25519Multikey,
@@ -57,6 +58,7 @@ function makeHandler(overrides: Partial<VcConfig> = {}) {
     baseUrl: BASE,
     resolveDid,
     status: { enabled: true },
+    authorize: () => true,
     ...overrides,
   });
 }
@@ -112,6 +114,32 @@ describe("createVc — issuance", () => {
       ctx,
     );
     expect(res.status).toBe(400);
+  });
+
+  it("refuses issue and status, and nothing else, when there is no authorize hook", async () => {
+    const closed = makeHandler({ authorize: undefined });
+    for (const path of ["/credentials/issue", "/credentials/status"]) {
+      const res = await closed(
+        post(path, { credential: sampleCredential() }),
+        testEnv,
+        ctx,
+      );
+      expect(res.status, path).toBe(401);
+    }
+    const issued = await makeHandler()(
+      post("/credentials/issue", { credential: sampleCredential() }),
+      testEnv,
+      ctx,
+    );
+    const { verifiableCredential } = (await issued.json()) as {
+      verifiableCredential: unknown;
+    };
+    const verified = await closed(
+      post("/credentials/verify", { verifiableCredential }),
+      testEnv,
+      ctx,
+    );
+    expect(await verified.json()).toMatchObject({ verified: true });
   });
 
   it("honors the authorize hook", async () => {
@@ -211,8 +239,139 @@ describe("createVc — verify + revocation lifecycle", () => {
   });
 });
 
+describe("createVc — a status that cannot be read", () => {
+  /** Verify a correct credential whose status list is on another server. */
+  async function verifyWith(index: string, answer: () => Promise<Response>) {
+    const signed = await addProof(
+      {
+        ...sampleCredential(),
+        credentialStatus: {
+          type: "BitstringStatusListEntry",
+          statusPurpose: "revocation",
+          statusListIndex: index,
+          statusListCredential: "https://lists.example/revocation",
+        },
+      },
+      await importSigner(privateJwk),
+      { verificationMethod: VM_ID },
+    );
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(() => answer());
+    try {
+      const res = await makeHandler()(
+        post("/credentials/verify", { verifiableCredential: signed }),
+        testEnv,
+        ctx,
+      );
+      return (await res.json()) as { verified: boolean; errors: string[] };
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  }
+
+  const list = async (set: number[]) =>
+    Response.json({
+      credentialSubject: { encodedList: await buildEncodedList(set, 64) },
+    });
+
+  it("refuses the credential when its list does not answer or is not a list", async () => {
+    for (const [answer, error] of [
+      [
+        () => Promise.reject(new Error("connection refused")),
+        "status list unreachable",
+      ],
+      [
+        async () => new Response("down", { status: 503 }),
+        "status list unreachable",
+      ],
+      [
+        async () => Response.json({ credentialSubject: {} }),
+        "status list malformed",
+      ],
+      [
+        async () =>
+          Response.json({ credentialSubject: { encodedList: "unot-gzip" } }),
+        "status list unreachable",
+      ],
+    ] as const) {
+      expect(await verifyWith("3", answer)).toMatchObject({
+        verified: false,
+        errors: [error],
+      });
+    }
+  });
+
+  it("refuses an index that the list does not have", async () => {
+    expect(await verifyWith("64", () => list([]))).toMatchObject({
+      verified: false,
+      errors: ["status list too short"],
+    });
+  });
+
+  it("applies the same rules to a list of this issuer", async () => {
+    const own = `${BASE}/credentials/status-lists/revocation`;
+    const noTables = {
+      ...testEnv,
+      VC_STATUS_DB: {
+        prepare: () => {
+          throw new Error("D1_ERROR: no such table: status_entries");
+        },
+      } as unknown as D1Database,
+    };
+    for (const [index, statusListCredential, bindings, errors] of [
+      ["131071", own, testEnv, []],
+      ["131072", own, testEnv, ["status list too short"]],
+      ["0", own.replace("revocation", "x"), testEnv, ["status list unknown"]],
+      ["0", own, noTables, ["status list unreachable"]],
+    ] as const) {
+      const verifiableCredential = await addProof(
+        {
+          ...sampleCredential(),
+          credentialStatus: {
+            type: "BitstringStatusListEntry",
+            statusPurpose: "revocation",
+            statusListIndex: index,
+            statusListCredential,
+          },
+        },
+        await importSigner(privateJwk),
+        { verificationMethod: VM_ID },
+      );
+      if (bindings === testEnv) {
+        // Makes the tables.
+        await makeHandler()(
+          post("/credentials/issue", { credential: sampleCredential() }),
+          testEnv,
+          ctx,
+        );
+      }
+      const res = await makeHandler()(
+        post("/credentials/verify", { verifiableCredential }),
+        bindings,
+        ctx,
+      );
+      expect(await res.json()).toMatchObject({
+        verified: errors.length === 0,
+        errors,
+      });
+    }
+  });
+
+  it("reads the bit when the list answers", async () => {
+    expect(await verifyWith("63", () => list([]))).toMatchObject({
+      verified: true,
+      errors: [],
+    });
+    expect(await verifyWith("63", () => list([63]))).toMatchObject({
+      verified: false,
+      errors: ["credential is revoked"],
+    });
+  });
+});
+
 describe("createVc — verify status SSRF guard", () => {
-  it("does not fetch a non-https foreign status list, warns instead", async () => {
+  it("does not fetch a non-https foreign status list, and refuses the credential", async () => {
     const handler = makeHandler();
     const signer = await importSigner(privateJwk);
     // A credential whose status list points at an internal http URL.
@@ -236,14 +395,14 @@ describe("createVc — verify status SSRF guard", () => {
     );
     const body = (await res.json()) as {
       verified: boolean;
-      warnings: string[];
+      errors: string[];
     };
-    // The proof is valid and the list was never fetched, so the credential is
-    // not rejected — but the unchecked status surfaces as a warning.
-    expect(body.verified).toBe(true);
-    expect(body.warnings).toContain(
+    // The proof is valid, but the list was never fetched, so nothing says that
+    // the credential is not revoked.
+    expect(body.verified).toBe(false);
+    expect(body.errors).toEqual([
       "status list url rejected: disallowed_scheme",
-    );
+    ]);
   });
 
   it("blocks an https foreign status list pointed at a private host", async () => {
@@ -270,10 +429,10 @@ describe("createVc — verify status SSRF guard", () => {
     );
     const body = (await res.json()) as {
       verified: boolean;
-      warnings: string[];
+      errors: string[];
     };
-    expect(body.verified).toBe(true);
-    expect(body.warnings).toContain("status list url rejected: blocked_host");
+    expect(body.verified).toBe(false);
+    expect(body.errors).toEqual(["status list url rejected: blocked_host"]);
   });
 });
 

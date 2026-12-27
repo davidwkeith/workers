@@ -21,9 +21,9 @@ export type VcOperation = "issue" | "status";
 
 /**
  * Authorization hook for the mutating endpoints (issue, status). Return `true`
- * to allow. When omitted, requests are allowed through — the composing Worker is
- * the front door and owns edge token validation (see `spec/architecture.md`);
- * supply this to enforce authorization inside the package as well.
+ * to allow, and `false` for `401`. When omitted, each issue and status request
+ * gets `401`, because the issuer signs what an allowed caller sends. A Worker
+ * that checks the caller before this handler can use `() => true`.
  */
 export type AuthorizeOperation = (
   operation: VcOperation,
@@ -161,7 +161,7 @@ export function resolveConfig(config: VcConfig): ResolvedVcConfig {
     statusEnabled: config.status?.enabled ?? false,
     statusPurpose: config.status?.statusPurpose ?? "revocation",
     statusListLength: config.status?.listLength ?? DEFAULT_STATUS_LIST_LENGTH,
-    authorize: config.authorize ?? (() => true),
+    authorize: config.authorize ?? (() => false),
     resolveDid: config.resolveDid,
     logger: config.logger ?? noopLogger,
     metrics: config.metrics ?? noopMetrics,

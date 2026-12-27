@@ -261,6 +261,7 @@ beforeAll(async () => {
       handler: createVc({
         baseUrl: ORIGIN,
         status: { enabled: true },
+        authorize: () => true,
       }) as unknown as FetchHandler,
       reservedPaths: ["/credentials"],
       requires: ["VC_STATUS_DB", "VC_SIGNING_KEY"],
