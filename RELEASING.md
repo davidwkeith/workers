@@ -99,8 +99,10 @@ section before proceeding to the version bump below.
 - **`@dwk/server` is `"private": true`** — the Node/Express self-hosting host
   ships only as a Docker image and is never published to npm.
   `privatePackages.version` in `.changeset/config.json` lets Changesets bump
-  it (the Changesets 3 default skips private packages); without a bump, the
-  Release workflow publishes no new image.
+  it (the Changesets 3 default skips private packages). With a new version, the
+  Release workflow makes a GitHub Release. That release does not start
+  `docker.yml`, because events from `GITHUB_TOKEN` start no other workflow. So
+  then push the image by hand (step 5 of the routine path).
 
 ### Prerequisites (one-time)
 
@@ -165,7 +167,17 @@ section before proceeding to the version bump below.
    package whose local version isn't yet on npm (to the `latest` dist-tag while
    no stable release exists — see the dist-tag caveat above).
 
-5. **Verify** (see below).
+5. **Push the self-host image**, only if `@dwk/server` has a new version. Build it
+   from the tag of its GitHub Release, so that the image and the release have the
+   same source:
+
+   ```bash
+   gh workflow run docker.yml -f push=true --ref "dwk-server-v<version>"
+   ```
+
+   The workflow starts the image and checks its answers before and after the push.
+
+6. **Verify** (see below).
 
 ## First release of a new package
 
