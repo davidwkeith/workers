@@ -1,6 +1,6 @@
 {
   "name": "@dwk/webmention",
-  "version": "1.0.2-beta.0",
+  "version": "1.0.2",
   "description": "Webmention receiver (async verification queue) and sender.",
   "keywords": [
     "webmention",
