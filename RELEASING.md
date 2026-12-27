@@ -35,6 +35,7 @@ the full suite list and:
 - [`conformance/pixelfed-qa.md`](./conformance/pixelfed-qa.md) / [`conformance/lemmy-qa.md`](./conformance/lemmy-qa.md) — ActivityPub fediverse interop
 - [`conformance/mastodon-client-qa.md`](./conformance/mastodon-client-qa.md) — Mastodon-compatible client API
 - [`conformance/atproto-oauth-qa.md`](./conformance/atproto-oauth-qa.md) — sign-in with a real Bluesky account
+- [`conformance/standard-site-qa.md`](./conformance/standard-site-qa.md) — Standard.site records with a real site and account
 - [`conformance/scale-out-qa.md`](./conformance/scale-out-qa.md) — central
   mode (`@dwk/server`) live verification, if a release touches central
   mode's mechanism; not gated by `status.json` since `@dwk/server` is
@@ -281,7 +282,8 @@ When no package is left on the beta line, do not enter pre mode again. A plain
 for p in dpop rdf log store wac solid-pod solid-oidc activitypub micropub \
          microsub indieauth webmention websub webfinger host-meta webauthn \
          vc ldn oauth http-signatures remotestorage atproto-pds atproto-oauth calendar \
-         webdav esi safe-fetch mcp mastodon-api mf2 cf-shims deno-host; do
+         webdav esi safe-fetch mcp mastodon-api mf2 cf-shims deno-host \
+         standard-site; do
   printf '%-22s beta=%s latest=%s\n' "@dwk/$p" \
     "$(npm view @dwk/$p dist-tags.beta 2>/dev/null)" \
     "$(npm view @dwk/$p dist-tags.latest 2>/dev/null)"

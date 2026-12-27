@@ -1,0 +1,21 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    // No `rootDir`: the `paths` mapping below resolves sibling packages to their
+    // source (so `typecheck` works before the workspace is built), which would
+    // otherwise trip the rootDir-containment check. This config is `noEmit`.
+    "paths": {
+      "@dwk/atproto-oauth": ["../atproto-oauth/src/index.ts"],
+      "@dwk/atproto-oauth/client": ["../atproto-oauth/src/client.ts"],
+      "@dwk/dpop": ["../dpop/src/index.ts"],
+      "@dwk/log": ["../log/src/index.ts"],
+      "@dwk/safe-fetch": ["../safe-fetch/src/index.ts"]
+    },
+    "types": [
+      "@cloudflare/workers-types",
+      "@cloudflare/vitest-pool-workers/types"
+    ],
+    "noEmit": true
+  },
+  "include": ["src"]
+}

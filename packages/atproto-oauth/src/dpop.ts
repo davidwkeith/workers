@@ -3,7 +3,12 @@
  * makes them. Its verifier checks these in the tests.
  */
 
-import { bytesToBase64url, randomToken, textToBase64url } from "./encoding.js";
+import {
+  bytesToBase64url,
+  randomToken,
+  sha256Base64url,
+  textToBase64url,
+} from "./encoding.js";
 
 /** A P-256 private key as JWK members. */
 export interface DpopKey {
@@ -37,6 +42,8 @@ export async function createDpopProof(
     readonly url: string;
     readonly nonce: string | null;
     readonly now: number;
+    /** The token that the request carries, for `ath` (RFC 9449 § 4.2). */
+    readonly accessToken?: string;
   },
 ): Promise<string> {
   const target = new URL(request.url);
@@ -51,7 +58,19 @@ export async function createDpopProof(
     htu: `${target.origin}${target.pathname}`,
     iat: Math.floor(request.now / 1000),
     ...(request.nonce !== null ? { nonce: request.nonce } : {}),
+    ...(request.accessToken !== undefined
+      ? { ath: await sha256Base64url(request.accessToken) }
+      : {}),
   };
+  return signJwt(key, header, payload);
+}
+
+/** Sign a compact JWT with `ES256`. */
+export async function signJwt(
+  key: DpopKey,
+  header: object,
+  payload: object,
+): Promise<string> {
   const input = `${textToBase64url(JSON.stringify(header))}.${textToBase64url(JSON.stringify(payload))}`;
   const signingKey = await crypto.subtle.importKey(
     "jwk",

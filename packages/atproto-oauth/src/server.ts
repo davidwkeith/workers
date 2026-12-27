@@ -5,7 +5,7 @@
  * @see https://atproto.com/specs/oauth
  */
 
-import type { ResolvedConfig } from "./config.js";
+import type { OauthClient } from "./config.js";
 import { SCOPE } from "./config.js";
 import { createDpopProof, type DpopKey } from "./dpop.js";
 import { SignInError } from "./errors.js";
@@ -55,7 +55,7 @@ function endpointUrl(value: unknown): string | null {
 
 /** Fetch a metadata document: exactly 200, no redirect, a JSON object. */
 async function fetchMetadata(
-  config: ResolvedConfig,
+  config: OauthClient,
   url: string,
   reason: string,
 ): Promise<Record<string, unknown>> {
@@ -76,7 +76,7 @@ async function fetchMetadata(
 
 /** Find and check the authorization server that a PDS delegates to. */
 export async function discoverAuthorizationServer(
-  config: ResolvedConfig,
+  config: OauthClient,
   pds: string,
 ): Promise<AuthorizationServer> {
   const resource = await fetchMetadata(
@@ -119,7 +119,10 @@ export async function discoverAuthorizationServer(
     !lists("response_types_supported", "code") ||
     !lists("grant_types_supported", "authorization_code") ||
     !lists("code_challenge_methods_supported", "S256") ||
-    !lists("token_endpoint_auth_methods_supported", "none") ||
+    !lists(
+      "token_endpoint_auth_methods_supported",
+      config.authenticate ? "private_key_jwt" : "none",
+    ) ||
     !lists("dpop_signing_alg_values_supported", "ES256")
   ) {
     throw new SignInError("server_error", "server_metadata_unsupported");
@@ -145,13 +148,16 @@ interface DpopResponse {
  * answer gets one more try.
  */
 async function dpopPost(
-  config: ResolvedConfig,
+  config: OauthClient,
+  issuer: string,
   url: string,
   form: Record<string, string>,
   dpop: DpopSession,
 ): Promise<DpopResponse> {
   let nonce = dpop.nonce;
   for (let attempt = 0; ; attempt++) {
+    // Again for each attempt: a server accepts a client assertion only once.
+    const authentication = (await config.authenticate?.(issuer)) ?? {};
     const response = await fetchText(config, url, {
       method: "POST",
       headers: {
@@ -164,7 +170,11 @@ async function dpopPost(
           now: config.now(),
         }),
       },
-      body: new URLSearchParams(form).toString(),
+      body: new URLSearchParams({
+        ...form,
+        client_id: config.clientId,
+        ...authentication,
+      }).toString(),
     });
     const body = parseJsonObject(response.text);
     const fresh = response.headers.get("dpop-nonce");
@@ -187,7 +197,7 @@ async function dpopPost(
  * for the token request.
  */
 export async function pushAuthorizationRequest(
-  config: ResolvedConfig,
+  config: OauthClient,
   server: AuthorizationServer,
   request: {
     readonly state: string;
@@ -200,12 +210,12 @@ export async function pushAuthorizationRequest(
   try {
     response = await dpopPost(
       config,
+      server.issuer,
       server.parEndpoint,
       {
-        client_id: config.clientId,
         response_type: "code",
         redirect_uri: config.redirectUri,
-        scope: SCOPE,
+        scope: config.scope,
         state: request.state,
         code_challenge: request.codeChallenge,
         code_challenge_method: "S256",
@@ -240,10 +250,48 @@ export interface TokenGrant {
   readonly body: Record<string, unknown>;
 }
 
+/**
+ * Exchange a refresh token. `refused` means that the server will not accept this
+ * token again (RFC 6749 § 5.2, `invalid_grant`); anything else can be tried later.
+ */
+export async function refreshGrant(
+  config: OauthClient,
+  server: Pick<AuthorizationServer, "issuer" | "tokenEndpoint">,
+  request: { readonly refreshToken: string; readonly dpop: DpopSession },
+): Promise<TokenGrant | "refused"> {
+  let response: DpopResponse;
+  try {
+    response = await dpopPost(
+      config,
+      server.issuer,
+      server.tokenEndpoint,
+      { grant_type: "refresh_token", refresh_token: request.refreshToken },
+      request.dpop,
+    );
+  } catch (cause) {
+    throw new SignInError("server_error", "token_unavailable", { cause });
+  }
+  if (response.status !== 200) {
+    if (response.body?.error === "invalid_grant") return "refused";
+    throw new SignInError("server_error", "token_refused");
+  }
+  return tokenGrant(response);
+}
+
+function tokenGrant(response: DpopResponse): TokenGrant {
+  const body = response.body ?? {};
+  const token = body.access_token;
+  return {
+    accessToken: typeof token === "string" && token !== "" ? token : null,
+    nonce: response.nonce,
+    body,
+  };
+}
+
 /** Exchange the authorization code. */
 export async function exchangeCode(
-  config: ResolvedConfig,
-  server: Pick<AuthorizationServer, "tokenEndpoint">,
+  config: OauthClient,
+  server: Pick<AuthorizationServer, "issuer" | "tokenEndpoint">,
   request: {
     readonly code: string;
     readonly codeVerifier: string;
@@ -254,10 +302,10 @@ export async function exchangeCode(
   try {
     response = await dpopPost(
       config,
+      server.issuer,
       server.tokenEndpoint,
       {
         grant_type: "authorization_code",
-        client_id: config.clientId,
         redirect_uri: config.redirectUri,
         code: request.code,
         code_verifier: request.codeVerifier,
@@ -270,13 +318,7 @@ export async function exchangeCode(
   if (response.status !== 200) {
     throw new SignInError("verification_failed", "token_refused");
   }
-  const body = response.body ?? {};
-  const token = body.access_token;
-  return {
-    accessToken: typeof token === "string" && token !== "" ? token : null,
-    nonce: response.nonce,
-    body,
-  };
+  return tokenGrant(response);
 }
 
 /**
@@ -307,16 +349,17 @@ export function verifyGrant(grant: TokenGrant, did: string): void {
 
 /** Revoke an access token (RFC 7009). Gives whether the server accepted it. */
 export async function revokeToken(
-  config: ResolvedConfig,
-  revocationEndpoint: string,
+  config: OauthClient,
+  server: { readonly issuer: string; readonly revocationEndpoint: string },
   token: string,
   dpop: DpopSession,
 ): Promise<boolean> {
   try {
     const { status } = await dpopPost(
       config,
-      revocationEndpoint,
-      { token, client_id: config.clientId },
+      server.issuer,
+      server.revocationEndpoint,
+      { token },
       dpop,
     );
     return status === 200;

@@ -691,6 +691,28 @@
         "cases": []
       }
     },
+    "@dwk/standard-site": {
+      "standard": "Standard.site",
+      "suites": {
+        "standard-site-live": {
+          "status": "pending",
+          "report": null,
+          "lastRun": null
+        }
+      },
+      "integration": {
+        "status": "passing",
+        "cases": [
+          "refuses another account, and gives its access back",
+          "describes a client that asks for two record types only",
+          "writes the publication and the articles once",
+          "follows edits and deletions",
+          "leaves the records of other publications and tools alone",
+          "is lost when the owner removes it at the server",
+          "ends after all records are deleted, when the owner asks for that"
+        ]
+      }
+    },
     "@dwk/store": {
       "standard": null,
       "suites": {},

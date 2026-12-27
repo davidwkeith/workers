@@ -1,0 +1,60 @@
+{
+  "name": "@dwk/standard-site",
+  "version": "0.0.0",
+  "description": "Publish a site's articles as Standard.site records in its owner's AT Protocol (Bluesky) account.",
+  "keywords": [
+    "standard-site",
+    "atproto",
+    "bluesky",
+    "blog",
+    "syndication",
+    "cloudflare-workers"
+  ],
+  "type": "module",
+  "license": "ISC",
+  "author": "David W. Keith <me@dwk.io>",
+  "homepage": "https://github.com/davidwkeith/workers/tree/main/packages/standard-site#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/davidwkeith/workers.git",
+    "directory": "packages/standard-site"
+  },
+  "bugs": {
+    "url": "https://github.com/davidwkeith/workers/issues"
+  },
+  "sideEffects": false,
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./records": {
+      "types": "./dist/records.d.ts",
+      "import": "./dist/records.js"
+    }
+  },
+  "files": [
+    "dist",
+    "src",
+    "!src/**/*.test.ts",
+    "!src/test-account.ts"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json",
+    "clean": "rm -rf dist"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "dependencies": {
+    "@dwk/atproto-oauth": "workspace:*",
+    "@dwk/log": "workspace:*",
+    "@dwk/safe-fetch": "workspace:*"
+  },
+  "devDependencies": {
+    "@dwk/dpop": "workspace:*"
+  }
+}

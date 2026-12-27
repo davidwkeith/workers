@@ -78,7 +78,7 @@ flagged in #255), because the app generates real wrangler config from it:
 Conventions:
 
 - **Shared bindings share names.** Entries that name the same binding (e.g.
-  `AUTH_DB` on `indieauth`/`micropub`/`microsub`/`atproto-oauth`, or `BLOBS`/`POD` on
+  `AUTH_DB` on `indieauth`/`micropub`/`microsub`/`atproto-oauth`/`standard-site`, or `BLOBS`/`POD` on
   `solid-pod`/`webdav`) refer to the same binding, declared once in the
   composed config. The composer deduplicates by binding name.
 - `optional: true` means the worker functions without the binding (a
