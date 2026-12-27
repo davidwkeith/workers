@@ -5,7 +5,7 @@
 | **Type** | cross-standard reusable lib (RDF-only, protocol-agnostic) |
 | **Ships a DO?** | no — pure plain-data functions, no Cloudflare bindings |
 | **Standard** | [Linked Data Notifications](https://www.w3.org/TR/ldn/) |
-| **Status** | implemented — extracted per [#63](https://github.com/davidwkeith/workers/issues/63) |
+| **Status** | stable (`1.0.0`) — extracted per [#63](https://github.com/davidwkeith/workers/issues/63) |
 
 LDN defines a standard inbox: discovery via `ldp:inbox`, `POST` of an RDF
 notification, and `GET` to list. The shared, protocol-agnostic pieces of that

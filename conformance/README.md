@@ -123,7 +123,7 @@ status is not `passing`/`not-applicable` blocks the release:
 - It runs in CI on every PR/push (`.github/workflows/conformance.yml`).
 - `pnpm release:gate -- --report` prints the status table without enforcing.
 
-The packages of group 1 are stable, so they are gated. The others are on a
+The packages of groups 1 and 2 are stable, so they are gated. The others are on a
 `1.0.0-beta.N` prerelease and are exempt until their group goes stable. A bump to
 `1.0.0` fails if the package's conformance is not recorded as green.
 
