@@ -221,6 +221,8 @@ const ERRORS: Readonly<Record<string, string>> = {
   server_error: "The account's server did not answer as expected. Try again.",
   verification_failed:
     "The answer was not from the account of this site. Sign in with that account.",
+  old_not_revoked:
+    "The account is connected. The account's server did not confirm that the earlier access of this site ended.",
   not_revoked:
     "This site has deleted its access, but the account's server did not confirm it. Remove this site in the settings of the account too.",
 };
@@ -230,8 +232,10 @@ const PROBLEMS: Readonly<Record<string, string>> = {
   access_insufficient:
     "The account does not let this site write the records. Connect it again.",
   article_invalid:
-    "One or more articles have no title, or a date that is not valid. Records that they have do not change.",
+    "One or more articles have no title, or a date that is not valid. Their records are not up to date.",
   icon_invalid: "The icon of the publication could not be used.",
+  publication_refused:
+    "The account's server refused the publication, so no article is written.",
   record_refused:
     "The account's server refused a change of one or more articles.",
 };
@@ -308,7 +312,7 @@ async function act(
     case "disconnect": {
       const connection = await store.disconnect();
       const revoked =
-        connection !== null &&
+        !!connection &&
         (await revokeAccess(createClient(config, store), connection));
       emit(config, "info", StandardSiteLogEvent.Disconnected, {
         revoked: String(revoked),
@@ -466,11 +470,11 @@ async function callback(
       throw cause;
     }
     // The site has forgotten these tokens, and they would still work.
-    if (old) await revokeAccess(client, old);
+    const ended = old === null || (await revokeAccess(client, old));
     emit(config, "info", StandardSiteLogEvent.Connected, {
       serverHost: hostFromUrl(issuer),
     });
-    return toOwnerPage(config);
+    return toOwnerPage(config, ended ? undefined : "old_not_revoked");
   } catch (error) {
     return refuse(config, error);
   }

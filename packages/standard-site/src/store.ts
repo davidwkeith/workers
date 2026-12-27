@@ -295,8 +295,11 @@ export function createStore(env: StandardSiteEnv, publication: string) {
       return open(old?.results[0]);
     },
 
-    /** Delete the connection. The records stay, and stay known. */
-    async disconnect(): Promise<Connection | null> {
+    /**
+     * Delete the connection. The records stay, and stay known. `undefined` when
+     * there was access, and the secret that sealed it has changed.
+     */
+    async disconnect(): Promise<Connection | null | undefined> {
       await ensureSchema(db);
       const row = await db
         .prepare(
@@ -305,7 +308,7 @@ export function createStore(env: StandardSiteEnv, publication: string) {
         )
         .bind(publication)
         .first<{ sealed: string | null }>();
-      return open(row);
+      return row?.sealed ? ((await open(row)) ?? undefined) : null;
     },
 
     /** Disconnect at the end of a removal, if the run still has the lease. */

@@ -58,6 +58,8 @@ export interface SyncResult {
     | AccountErrorReason
     | "secret_changed"
     | "icon_invalid"
+    /** The server does not accept the publication, so no article is written. */
+    | "publication_refused"
     /** An article cannot be a record. If it has one, that stays as it is. */
     | "article_invalid";
 }
@@ -69,21 +71,35 @@ interface Wanted extends StoredRecord {
 /** Write `record`, or delete what is there when it is `null`. */
 interface Change extends StoredRecord {
   readonly record: StandardSiteRecord | null;
+  /** It did not work in an earlier run. */
+  readonly isLate: boolean;
 }
 
 interface Articles {
   readonly wanted: readonly Wanted[];
   /** Records of articles that are public, but not valid at the moment. */
-  readonly invalid: ReadonlySet<string>;
+  readonly keep: ReadonlySet<string>;
+  readonly hasInvalid: boolean;
   /** Articles that are not in `wanted`. */
   readonly refused: number;
 }
 
-// Stored in place of a hash. No content has one of these.
-/** The account can have this content, an earlier one, or none. */
+/** In place of a hash: the account can have this content, another one, or none. */
 const UNCONFIRMED = "";
-const WRITE_REFUSED = "write-refused";
-const DELETE_REFUSED = "delete-refused";
+
+/**
+ * In place of a hash: this change did not work at `at`. For a write, with the hash
+ * of the content, because other content can work.
+ */
+const failedAt = (at: number, change: Change): string =>
+  `failed ${at} ${change.record === null ? "" : change.hash}`;
+
+/** When this same change last did not work, or `null`. */
+function lastFailure(stored: string | undefined, hash: string): number | null {
+  const [mark, at, failed] = (stored ?? "").split(" ");
+  return mark === "failed" && failed === hash ? Number(at) : null;
+}
+
 /** Start no change this shortly before the lease ends. */
 const LEASE_MARGIN_MS = 60_000;
 
@@ -109,7 +125,7 @@ export async function syncStandardSite(
   }
   const articles = await wantedRecords(resolved, documents);
   const { refused } = articles;
-  const invalid = refused > 0 ? "article_invalid" : null;
+  const invalid = articles.hasInvalid ? "article_invalid" : null;
   const first = plan(status.state, articles, await store.listRecords());
   if (
     first.length === 0 &&
@@ -150,7 +166,10 @@ export async function syncStandardSite(
   const counts = { written: 0, deleted: 0, refused };
   let changes = first;
   let done = 0;
-  let error: SyncResult["reason"] | null = invalid;
+  let attempts = 0;
+  let unavailable = false;
+  let error: SyncResult["reason"] | null =
+    lease.state === "connected" ? invalid : null;
   try {
     // Again, now that no other run can change it: the owner or another run was
     // possibly at work between the first look and the lease.
@@ -158,15 +177,16 @@ export async function syncStandardSite(
     for (const change of changes.slice(0, resolved.maxWritesPerRun)) {
       // Another run can start when the lease ends.
       if (resolved.now() >= lease.id - LEASE_MARGIN_MS) break;
+      attempts++;
+      // Not confirmed until the server answers: if the answer gets lost, a later
+      // run does it again. And known before it exists, so that it can be deleted.
+      await store.saveRecord({ ...change, hash: UNCONFIRMED });
       try {
         if (change.record === null) {
           await account.deleteRecord(change.collection, change.rkey);
           await store.deleteRecord(change);
           counts.deleted++;
         } else {
-          // Known before it exists, and not confirmed until the server answers:
-          // if the answer gets lost, a later run writes or deletes it again.
-          await store.saveRecord({ ...change, hash: UNCONFIRMED });
           const icon =
             change.collection === PUBLICATION_COLLECTION
               ? await uploadIcon(resolved, account)
@@ -180,31 +200,46 @@ export async function syncStandardSite(
         }
         done++;
       } catch (cause) {
-        // One record that the server refuses must not hold back the others. But
-        // without a publication, the articles belong to nothing.
+        if (!(cause instanceof AccountError)) throw cause;
+        const { reason } = cause;
+        const isRefused = reason === "record_refused";
         if (
-          (change.record !== null &&
-            change.collection !== DOCUMENT_COLLECTION) ||
-          !(cause instanceof AccountError) ||
-          cause.reason !== "record_refused"
+          change.record !== null &&
+          change.collection === PUBLICATION_COLLECTION
         ) {
-          throw cause;
+          // Without a publication, the articles belong to nothing.
+          throw isRefused ? new PublicationError("refused", { cause }) : cause;
         }
+        // One record that does not work must not hold back the others. But the
+        // second time that the server does not answer, it is the server.
+        if (!isRefused && reason !== "server_unavailable") throw cause;
         await store.saveRecord({
           ...change,
-          hash: change.record === null ? DELETE_REFUSED : WRITE_REFUSED,
+          hash: failedAt(resolved.now(), change),
         });
+        if (!isRefused && unavailable) throw cause;
+        error = reason;
+        if (!isRefused) {
+          unavailable = true;
+          continue;
+        }
         // A record that is still there keeps a removal open.
         if (change.record !== null) done++;
         counts.refused++;
-        error = "record_refused";
         emit(resolved, "warn", StandardSiteLogEvent.DocumentRefused, {
-          reason: "record_refused",
+          reason,
         });
       }
     }
+    if (error === null && changes.slice(attempts).some((c) => c.isLate)) {
+      error = "record_refused";
+    }
   } catch (cause) {
-    if (!(cause instanceof AccountError || cause instanceof IconError)) {
+    if (!(
+      cause instanceof AccountError ||
+      cause instanceof IconError ||
+      cause instanceof PublicationError
+    )) {
       await store.release(lease.id, { error: "unexpected" });
       throw cause;
     }
@@ -249,8 +284,8 @@ const idOf = (r: { collection: string; rkey: string }): string =>
 
 /**
  * What a run has to do, in order. Deletions first: an article that is not public
- * any more matters most. What the server refused in an earlier run comes last, so
- * that it cannot use up the limit of each run.
+ * any more matters most. What did not work in an earlier run comes last, the
+ * oldest attempt first, so that it cannot use up the limit of each run.
  */
 function plan(
   state: "connected" | "removing",
@@ -259,18 +294,23 @@ function plan(
 ): Change[] {
   const wanted = state === "removing" ? [] : articles.wanted;
   const keep = new Set(wanted.map(idOf));
-  if (state === "connected") articles.invalid.forEach((id) => keep.add(id));
+  if (state === "connected") articles.keep.forEach((id) => keep.add(id));
   const hashes = new Map(stored.map((r) => [idOf(r), r.hash]));
-  const deletions = stored.filter((r) => !keep.has(idOf(r)));
-  const writes = wanted.filter((r) => hashes.get(idOf(r)) !== r.hash);
-  const isLate = (r: Wanted): boolean => hashes.get(idOf(r)) === WRITE_REFUSED;
-  const toChange = (r: StoredRecord): Change => ({ ...r, record: null });
-  return [
-    ...deletions.filter((r) => r.hash !== DELETE_REFUSED).map(toChange),
-    ...writes.filter((r) => !isLate(r)),
-    ...deletions.filter((r) => r.hash === DELETE_REFUSED).map(toChange),
-    ...writes.filter(isLate),
+  const changes = [
+    ...stored
+      .filter((r) => !keep.has(idOf(r)))
+      .map((r) => ({ ...r, record: null, failed: lastFailure(r.hash, "") })),
+    ...wanted
+      .filter((r) => hashes.get(idOf(r)) !== r.hash)
+      .map((r) => ({ ...r, failed: lastFailure(hashes.get(idOf(r)), r.hash) })),
   ];
+  return changes
+    .map(({ failed, ...change }) => ({
+      change: { ...change, isLate: failed !== null },
+      order: failed ?? 0,
+    }))
+    .sort((a, b) => a.order - b.order)
+    .map(({ change }) => change);
 }
 
 /** The records that should be in the account, the publication first. */
@@ -289,7 +329,8 @@ async function wantedRecords(
     },
   ];
   const seen = new Set<string>();
-  const invalid = new Set<string>();
+  const keep = new Set<string>();
+  let hasInvalid = false;
   let refused = 0;
   for (const document of documents) {
     let reason = "invalid";
@@ -309,14 +350,15 @@ async function wantedRecords(
       }
       reason = "duplicate";
     } catch {
-      // Counted below: one bad article must not stop the others, and a mistake
-      // in an edit must not delete its record.
-      if (rkey) invalid.add(idOf({ collection: DOCUMENT_COLLECTION, rkey }));
+      // Counted below: one bad article must not stop the others. If its address
+      // is known, a mistake in an edit does not delete its record.
+      hasInvalid = true;
+      if (rkey) keep.add(idOf({ collection: DOCUMENT_COLLECTION, rkey }));
     }
     refused++;
     emit(config, "warn", StandardSiteLogEvent.DocumentRefused, { reason });
   }
-  return { wanted, invalid, refused };
+  return { wanted, keep, hasInvalid, refused };
 }
 
 function hashOf(value: unknown): Promise<string> {
@@ -325,6 +367,10 @@ function hashOf(value: unknown): Promise<string> {
 
 class IconError extends Error {
   readonly reason = "icon_invalid";
+}
+
+class PublicationError extends Error {
+  readonly reason = "publication_refused";
 }
 
 async function uploadIcon(

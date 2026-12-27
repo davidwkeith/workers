@@ -278,7 +278,7 @@ export class Account {
 
   async #refresh(): Promise<void> {
     const { refreshToken, dpopKey, dpopNonce } = this.#connection;
-    let grant: TokenGrant | "refused";
+    let grant: TokenGrant | "refused" | undefined;
     try {
       grant = await refreshGrant(this.#client, this.#connection, {
         refreshToken,
@@ -286,6 +286,17 @@ export class Account {
       });
       if (grant !== "refused") verifyGrant(grant, this.#did);
     } catch (cause) {
+      // Tokens that this site does not use must not stay valid.
+      const token =
+        grant === undefined || grant === "refused"
+          ? undefined
+          : (grant.body.refresh_token ?? grant.accessToken);
+      if (typeof token === "string") {
+        await revokeAccess(this.#client, {
+          ...this.#connection,
+          refreshToken: token,
+        });
+      }
       throw new AccountError(
         cause instanceof SignInError && cause.code === "verification_failed"
           ? "access_lost"

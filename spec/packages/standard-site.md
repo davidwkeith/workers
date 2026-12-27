@@ -114,11 +114,14 @@ equal to the public articles, and serves what verifies them.
 - A run without a difference makes no request to the account.
 - A run deletes only records that this package wrote for this publication.
 - An article that is not valid, or that the server refuses, does not hold back the
-  others: a later run tries what was refused again, after everything else.
-- An article that is in the list but not valid keeps the record that it has. A
-  mistake in an edit is no deletion. The owner's page says so.
-- A write is confirmed only when the server answers. If the answer gets lost, a
-  later run writes the record again, also when the article went back to its old
+  others: a later run tries it again, after everything else and the oldest attempt
+  first. The same is true when the server fails for one record.
+- An article that is in the list but not valid keeps the record that it has, and the
+  owner's page names the problem. This does not work for a date or a path that is
+  not valid: the address of the record comes from these two, so the old record
+  belongs to no article and is deleted.
+- A write or a deletion is confirmed only when the server answers. If the answer
+  gets lost, a later run does it again, also when the article went back to its old
   content.
 - A run decides what to do after it has the lease, and starts no change shortly
   before the lease ends.

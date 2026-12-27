@@ -474,6 +474,75 @@ describe("a run", () => {
     expect(f.documents()).toHaveLength(4);
   });
 
+  it("tries the changes that did not work in turn", async () => {
+    f = new Fixture({ maxWritesPerRun: 1 });
+    await f.connect();
+    await f.sync();
+    const bad = ["1", "2", "3"].map((n) => article(n));
+    const run = async (...documents: StandardDocument[]): Promise<void> => {
+      f.clock++;
+      await f.sync(...documents);
+    };
+    f.account.overrides.set(PUT, refusal);
+    for (let i = 0; i < 3; i++) await run(...bad);
+    // The server accepts the last one now. It does not wait behind the others.
+    f.account.overrides.set(PUT, (body) =>
+      body.includes("/posts/3") ? null : refusal(),
+    );
+    for (let i = 0; i < 3; i++) await run(...bad);
+    expect(f.documents()).toEqual([idOf(article("3"))]);
+    // Other content is a new change, not one that did not work.
+    f.account.overrides.clear();
+    const fixed = article("2", { title: "Corrected" });
+    await run(article("1"), fixed, article("3"));
+    expect(f.account.records.get(idOf(fixed))?.title).toBe("Corrected");
+  });
+
+  it("does the others when the server fails for one record", async () => {
+    await f.connect();
+    await f.sync(article("a"), article("b"));
+    const rkey = idOf(article("a")).slice(DOCUMENTS.length);
+    f.account.overrides.set(DELETE, (body) =>
+      body.includes(rkey) ? new Response("", { status: 500 }) : null,
+    );
+    expect(await f.sync(article("c"))).toMatchObject({
+      deleted: 1,
+      written: 1,
+      remaining: 1,
+      reason: "server_unavailable",
+    });
+    expect(await f.page()).toContain("The next one tries again");
+    f.account.overrides.clear();
+    await f.sync(article("c"));
+    expect(f.documents()).toEqual([idOf(article("c"))]);
+  });
+
+  it("writes again after a deletion that was not confirmed", async () => {
+    await f.connect();
+    const a = article("a");
+    await f.sync(a);
+    f.account.overrides.set(DELETE, (body) => {
+      const { collection, rkey } = JSON.parse(body);
+      f.account.records.delete(`${collection}/${rkey}`);
+      throw new TypeError("connection reset");
+    });
+    await f.sync();
+    f.account.overrides.clear();
+    expect(await f.sync(a)).toMatchObject({ written: 1 });
+    expect(f.documents()).toEqual([idOf(a)]);
+  });
+
+  it("says so when the server refuses the publication", async () => {
+    await f.connect();
+    f.account.overrides.set(PUT, refusal);
+    expect(await f.sync(article("a"))).toMatchObject({
+      status: "failed",
+      reason: "publication_refused",
+      written: 0,
+    });
+    expect(await f.page()).toContain("refused the publication");
+  });
+
   it("goes on when the server refuses a deletion", async () => {
     await f.connect();
     await f.sync(article("a"));
@@ -734,11 +803,24 @@ describe("the access", () => {
     expect(f.account.sessions).toHaveLength(1);
   });
 
+  it("ends when a renewal gives other access", async () => {
+    await f.connect();
+    f.clock += 3_600_000;
+    f.account.tokenResponse = { scope: "transition:generic" };
+    expect(await f.sync()).toMatchObject({ reason: "access_lost" });
+    expect(f.account.sessions).toEqual([]);
+  });
+
   it("is reported to the owner when the server did not end it", async () => {
     await f.connect();
     f.account.overrides.set(
       `${ISSUER}/oauth/revoke`,
       () => new Response("", { status: 503 }),
+    );
+    const again = await f.connect();
+    const connected = await f.send(again.headers.get("location")!);
+    expect(await connected.text()).toContain(
+      "did not confirm that the earlier",
     );
     const response = await f.act("disconnect");
     const page = await f.send(response.headers.get("location")!);
