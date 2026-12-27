@@ -1,5 +1,11 @@
 # @dwk/solid-pod
 
+## 1.0.0-beta.10
+
+### Patch Changes
+
+- 4cdcc09: Use the stable versions of `@dwk/ldn` and `@dwk/store`.
+
 ## 1.0.0-beta.9
 
 ### Patch Changes

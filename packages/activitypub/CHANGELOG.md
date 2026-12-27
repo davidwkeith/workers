@@ -1,5 +1,11 @@
 # @dwk/activitypub
 
+## 1.0.0-beta.35
+
+### Patch Changes
+
+- 4cdcc09: Use the stable versions of `@dwk/ldn` and `@dwk/vc`.
+
 ## 1.0.0-beta.34
 
 ### Patch Changes
