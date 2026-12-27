@@ -48,8 +48,9 @@ one.
   MUST answer `401` to `/register/*` and log a warning at startup.
   `/authenticate/*` stays open, because a sign-in has no session yet.
 - **Request limit:** `/authenticate/*` is open to all, so the front door reads at
-  most 64 KB of a request body and answers `413` to a larger one, before the
-  Durable Object gets anything.
+  most 64 KB of a request body, before the Durable Object gets anything. A larger
+  `Content-Length` gets `413`; a body that goes over the limit without one, is too
+  slow or breaks off gets `400` (`body_unreadable`).
 - **Challenge state** lives in a per-relying-party Durable Object (short TTL,
   strongly consistent); credential records in the DO or D1. Authn state **MUST
   NOT** use KV — staleness is a security bug

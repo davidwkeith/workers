@@ -238,14 +238,24 @@ async function checkStatus(
   const store = getStore(env);
   if (
     store !== undefined &&
-    listCredential.startsWith(config.statusListEndpoint)
+    listCredential.startsWith(`${config.statusListEndpoint}/`)
   ) {
-    const revoked = await store.getStatus(
-      listCredential,
-      config.statusPurpose,
-      index,
-    );
-    return revoked ? isSet : undefined;
+    // The store has only the bits that are set, so a list or an index that does
+    // not exist must stop here, or it reads as "not set".
+    if (listCredential !== statusListUrl(config, config.statusPurpose)) {
+      return "status list unknown";
+    }
+    if (index >= config.statusListLength) return "status list too short";
+    try {
+      const revoked = await store.getStatus(
+        listCredential,
+        config.statusPurpose,
+        index,
+      );
+      return revoked ? isSet : undefined;
+    } catch {
+      return "status list unreachable";
+    }
   }
 
   // Foreign list: fetch the published status list credential and decode it.

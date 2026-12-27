@@ -154,18 +154,21 @@ export function createWebAuthn(config: WebAuthnConfig): WebAuthnHandler {
     }
 
     // `/authenticate/*` is open to all, so the body has a limit before it goes to
-    // the one Durable Object of the relying party.
-    const body = await readBodyCapped(
-      new Response(request.body),
-      MAX_BODY_BYTES,
-    );
+    // the one Durable Object of the relying party. `null` also stands for a body
+    // that is too slow or breaks off, so only a stated length gives `413`.
+    const tooLarge =
+      Number(request.headers.get("content-length")) > MAX_BODY_BYTES;
+    const body = tooLarge
+      ? null
+      : await readBodyCapped(new Response(request.body), MAX_BODY_BYTES);
     if (body === null) {
+      const reason = tooLarge ? "body_too_large" : "body_unreadable";
       const rejected = op.startsWith("register/")
         ? WebAuthnLogEvent.RegisterRejected
         : WebAuthnLogEvent.AuthenticateRejected;
-      emit(resolved, "warn", rejected, { reason: "body_too_large" });
-      return new Response(JSON.stringify({ error: "body_too_large" }), {
-        status: 413,
+      emit(resolved, "warn", rejected, { reason });
+      return new Response(JSON.stringify({ error: reason }), {
+        status: tooLarge ? 413 : 400,
         headers: { "content-type": "application/json" },
       });
     }

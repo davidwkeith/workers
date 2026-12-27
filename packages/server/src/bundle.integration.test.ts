@@ -87,13 +87,16 @@ describe.skipIf(!existsSync(distEntry) || !existsSync(distShim))(
         });
       });
 
+      const post = (path: string) =>
+        fetch(`http://127.0.0.1:${port}${path}`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: "{}",
+        });
       // The WebAuthn Durable Object answers through the bundled, aliased shim.
-      const res = await fetch(`http://127.0.0.1:${port}/register/options`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ user: { name: "alice" } }),
-      });
-      expect(res.status).toBe(200);
+      expect((await post("/authenticate/options")).status).toBe(200);
+      // The image has no rule for registration, so it is closed.
+      expect((await post("/register/options")).status).toBe(401);
 
       // Graceful shutdown on SIGTERM exits 0.
       const exit = new Promise<number>((r) =>

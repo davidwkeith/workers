@@ -242,7 +242,22 @@ describe("@dwk/webauthn handler", () => {
     expect(events).toContain("webauthn.register.options");
   });
 
-  it("answers 413 to a body above 64 KB, and does not read the rest of it", async () => {
+  it("answers 413 to a body with a stated length above 64 KB", async () => {
+    const { handler, origin } = rp("stated-large");
+    const response = await handler(
+      new Request(`${origin}/authenticate/options`, {
+        method: "POST",
+        headers: { "content-length": String(64 * 1024 + 1) },
+        body: "{}",
+      }),
+      testEnv,
+      {} as ExecutionContext,
+    );
+    expect(response.status).toBe(413);
+    expect(await response.json()).toEqual({ error: "body_too_large" });
+  });
+
+  it("stops at 64 KB of a body with no stated length, and does not read the rest", async () => {
     const { handler, origin } = rp("large");
     const chunk = new Uint8Array(16 * 1024).fill(0x20);
     for (const step of ["authenticate/options", "register/verify"]) {
@@ -259,8 +274,8 @@ describe("@dwk/webauthn handler", () => {
         testEnv,
         {} as ExecutionContext,
       );
-      expect(response.status).toBe(413);
-      expect(await response.json()).toEqual({ error: "body_too_large" });
+      expect(response.status).toBe(400);
+      expect(await response.json()).toEqual({ error: "body_unreadable" });
       expect(sent).toBeLessThan(256 * 1024);
     }
   });

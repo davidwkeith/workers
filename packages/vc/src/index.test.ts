@@ -309,6 +309,55 @@ describe("createVc — a status that cannot be read", () => {
     });
   });
 
+  it("applies the same rules to a list of this issuer", async () => {
+    const own = `${BASE}/credentials/status-lists/revocation`;
+    const noTables = {
+      ...testEnv,
+      VC_STATUS_DB: {
+        prepare: () => {
+          throw new Error("D1_ERROR: no such table: status_entries");
+        },
+      } as unknown as D1Database,
+    };
+    for (const [index, statusListCredential, bindings, errors] of [
+      ["131071", own, testEnv, []],
+      ["131072", own, testEnv, ["status list too short"]],
+      ["0", own.replace("revocation", "x"), testEnv, ["status list unknown"]],
+      ["0", own, noTables, ["status list unreachable"]],
+    ] as const) {
+      const verifiableCredential = await addProof(
+        {
+          ...sampleCredential(),
+          credentialStatus: {
+            type: "BitstringStatusListEntry",
+            statusPurpose: "revocation",
+            statusListIndex: index,
+            statusListCredential,
+          },
+        },
+        await importSigner(privateJwk),
+        { verificationMethod: VM_ID },
+      );
+      if (bindings === testEnv) {
+        // Makes the tables.
+        await makeHandler()(
+          post("/credentials/issue", { credential: sampleCredential() }),
+          testEnv,
+          ctx,
+        );
+      }
+      const res = await makeHandler()(
+        post("/credentials/verify", { verifiableCredential }),
+        bindings,
+        ctx,
+      );
+      expect(await res.json()).toMatchObject({
+        verified: errors.length === 0,
+        errors,
+      });
+    }
+  });
+
   it("reads the bit when the list answers", async () => {
     expect(await verifyWith("63", () => list([]))).toMatchObject({
       verified: true,
