@@ -11,6 +11,7 @@
  */
 
 import { type LogFields } from "@dwk/log";
+import { readBodyCapped } from "@dwk/safe-fetch";
 
 import {
   INTERNAL_HEADERS,
@@ -29,6 +30,9 @@ export type WebAuthnHandler = (
   env: WebAuthnEnv,
   ctx: ExecutionContext,
 ) => Promise<Response>;
+
+/** The largest request body to read; a ceremony answer has a few kilobytes. */
+const MAX_BODY_BYTES = 64 * 1024;
 
 /** Map a request path tail to a ceremony operation, or `null` if unmatched. */
 function operationForPath(pathname: string): WebAuthnOperation | null {
@@ -91,6 +95,7 @@ function internalRequest(
   request: Request,
   config: ResolvedConfig,
   op: WebAuthnOperation,
+  body: string,
 ): Request {
   const headers = new Headers({
     "content-type": "application/json",
@@ -101,7 +106,7 @@ function internalRequest(
   return new Request(request.url, {
     method: "POST",
     headers,
-    body: request.body,
+    body,
   });
 }
 
@@ -112,14 +117,11 @@ function internalRequest(
 export function createWebAuthn(config: WebAuthnConfig): WebAuthnHandler {
   const resolved = resolveConfig(config);
 
-  // Loud startup warning when registration is left ungated: the default
-  // `authorize` hook allows everything, so an unauthenticated `/register/*` is
-  // an account-takeover vector unless the composing front door gates it
-  // upstream. Surface it rather than degrading silently (composition-contract
-  // "no silent degradation" posture); it's advisory since upstream gating is a
-  // valid pattern the package can't observe.
+  // With no `authorize` hook, each `/register/*` request gets `401`. Say so at
+  // startup, so that the operator finds the cause (composition-contract "no
+  // silent degradation").
   if (config.authorize === undefined) {
-    emit(resolved, "warn", WebAuthnLogEvent.RegistrationUnguarded, {
+    emit(resolved, "warn", WebAuthnLogEvent.RegistrationClosed, {
       reason: "no_authorize_hook",
     });
   }
@@ -138,9 +140,8 @@ export function createWebAuthn(config: WebAuthnConfig): WebAuthnHandler {
       });
     }
 
-    // Authorization gate (runs before any DO state is touched). Registration
-    // MUST be gated to an authenticated principal by the composing front door —
-    // see `WebAuthnConfig.authorize`. The default hook allows all.
+    // Authorization gate (runs before any DO state is touched). The default hook
+    // refuses each registration: see `WebAuthnConfig.authorize`.
     if (!(await resolved.authorize(op, request))) {
       const rejected = op.startsWith("register/")
         ? WebAuthnLogEvent.RegisterRejected
@@ -152,12 +153,32 @@ export function createWebAuthn(config: WebAuthnConfig): WebAuthnHandler {
       });
     }
 
+    // `/authenticate/*` is open to all, so the body has a limit before it goes to
+    // the one Durable Object of the relying party. `null` also stands for a body
+    // that is too slow or breaks off, so only a stated length gives `413`.
+    const tooLarge =
+      Number(request.headers.get("content-length")) > MAX_BODY_BYTES;
+    const body = tooLarge
+      ? null
+      : await readBodyCapped(new Response(request.body), MAX_BODY_BYTES);
+    if (body === null) {
+      const reason = tooLarge ? "body_too_large" : "body_unreadable";
+      const rejected = op.startsWith("register/")
+        ? WebAuthnLogEvent.RegisterRejected
+        : WebAuthnLogEvent.AuthenticateRejected;
+      emit(resolved, "warn", rejected, { reason });
+      return new Response(JSON.stringify({ error: reason }), {
+        status: tooLarge ? 413 : 400,
+        headers: { "content-type": "application/json" },
+      });
+    }
+
     // One Durable Object per relying party, keyed by the rpId (no sharding).
     const id = env.WEBAUTHN.idFromName(resolved.rpId);
     let response: Response;
     try {
       response = await env.WEBAUTHN.get(id).fetch(
-        internalRequest(request, resolved, op),
+        internalRequest(request, resolved, op, body),
       );
     } catch (error) {
       console.error("@dwk/webauthn: DO invocation failed", error);

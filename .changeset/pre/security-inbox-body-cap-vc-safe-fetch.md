@@ -1,6 +1,5 @@
 ---
 "@dwk/activitypub": patch
-"@dwk/vc": patch
 ---
 
 Harden two unauthenticated/attacker-controlled fetch paths found in a

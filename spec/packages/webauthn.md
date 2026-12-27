@@ -5,7 +5,7 @@
 | **Type** | endpoint + Durable Object |
 | **Ships a DO?** | **yes** (challenge state) |
 | **Standard** | [WebAuthn Level 3](https://www.w3.org/TR/webauthn-3/) |
-| **Status** | implemented, unreleased — **exploratory, lowest priority** — tracked in [#64](https://github.com/davidwkeith/workers/issues/64) |
+| **Status** | stable (`1.0.0`); no real passkey has tested it yet — tracked in [#64](https://github.com/davidwkeith/workers/issues/64) |
 
 A WebAuthn / passkeys relying party. Filed for completeness, **not** as a
 near-term recommendation: it is a technically clean Workers fit but a step *away*
@@ -44,6 +44,13 @@ one.
 
 ## Design constraints
 
+- **Registration is closed by default:** with no `authorize` hook, the handler
+  MUST answer `401` to `/register/*` and log a warning at startup.
+  `/authenticate/*` stays open, because a sign-in has no session yet.
+- **Request limit:** `/authenticate/*` is open to all, so the front door reads at
+  most 64 KB of a request body, before the Durable Object gets anything. A larger
+  `Content-Length` gets `413`; a body that goes over the limit without one, is too
+  slow or breaks off gets `400` (`body_unreadable`).
 - **Challenge state** lives in a per-relying-party Durable Object (short TTL,
   strongly consistent); credential records in the DO or D1. Authn state **MUST
   NOT** use KV — staleness is a security bug

@@ -1,6 +1,5 @@
 ---
 "@dwk/solid-pod": patch
-"@dwk/remotestorage": patch
 ---
 
 `@dwk/solid-pod`: dropped `readReplayWindowSeconds` from `SolidPodConfig` —

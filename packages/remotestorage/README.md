@@ -47,8 +47,12 @@ const storage = createRemoteStorage({
   // Built-in OAuth bearer (JWT) verification against the issuer's JWKS:
   issuer: "https://auth.example",
   jwksUri: "https://auth.example/jwks",
+  // A token opens the account that its subject names. If your issuer names its
+  // users in another way, say who owns which account:
+  // authorizeAccount: (auth, account) =>
+  //   account === "alice" && auth.subject === "https://alice.example/",
   // …or pass `authenticate(request)` to resolve opaque tokens (e.g. RFC 7662
-  // introspection via @dwk/oauth) into `{ scopes }`.
+  // introspection via @dwk/oauth) into `{ scopes, subject }`.
 });
 
 // In your Worker, route the storage tree (default: `/<account>/<path…>`):
@@ -76,7 +80,9 @@ keys into for the GC cron.
   A partial `PUT` (`Content-Range`) → **400**.
 - `GET`/`HEAD` a document → body + `Content-Type` + `ETag`; `If-None-Match`
   yields `304`. `Cache-Control` is `no-cache, no-transform`, because Cloudflare
-  weakens the `ETag` of a body that it compresses.
+  weakens the `ETag` of a body that it compresses. `Content-Security-Policy:
+  sandbox` keeps an HTML or SVG document that a browser opens from running
+  scripts on the storage origin.
 - `DELETE` a document → `200` with the deleted document's `ETag`; emptied parent
   folders simply vanish (they are virtual). A missing document → **404**, or
   **412** with `If-Match`.
@@ -104,8 +110,11 @@ a top-level folder name or `*` (the whole vault). A module scope covers both the
 private tree `/<module>/…` and the public tree `/public/<module>/…`.
 
 - **Reads** of `/public/` **documents** need no token (folders are never public).
-- Every other access needs a scope at the required mode; a write without `rw` →
-  **403**, a missing/invalid token on a private path → **401**.
+- Every other access needs a token **for that account**, with a scope at the
+  required mode; another account's token or a write without `rw` → **403**, a
+  missing/invalid token on a private path → **401**.
+- By default a token is for the account that its subject (`sub`) names, exactly.
+  `authorizeAccount(auth, account)` replaces this rule.
 
 ### CORS
 

@@ -170,7 +170,7 @@
         "websub.rocks/hub": {
           "status": "passing",
           "report": null,
-          "lastRun": "2026-12-25T04:10:44Z",
+          "lastRun": "2026-12-27T07:10:18Z",
           "targets": {
             "node": {
               "status": "pending",
@@ -269,8 +269,8 @@
             },
             "fedify": {
               "status": "passing",
-              "report": "https://github.com/davidwkeith/workers/actions/runs/51817413280",
-              "lastRun": "2026-12-25T16:52:04Z"
+              "report": "https://github.com/davidwkeith/workers/actions/runs/52072017323",
+              "lastRun": "2026-12-27T06:59:56Z"
             },
             "pixelfed": {
               "status": "passing",
@@ -420,8 +420,8 @@
       "suites": {
         "remotestorage-api-test-suite": {
           "status": "passing",
-          "report": "https://github.com/davidwkeith/workers/actions/runs/51734986999",
-          "lastRun": "2026-12-25T05:53:00Z",
+          "report": "https://github.com/davidwkeith/workers/actions/runs/52072013928",
+          "lastRun": "2026-12-27T06:59:46Z",
           "targets": {
             "node": {
               "status": "pending",
@@ -520,8 +520,8 @@
       "suites": {
         "ldn-test-suite": {
           "status": "passing",
-          "report": "https://github.com/davidwkeith/workers/actions/runs/51730178999",
-          "lastRun": "2026-12-25T05:13:00Z",
+          "report": "https://github.com/davidwkeith/workers/actions/runs/52072015590",
+          "lastRun": "2026-12-27T06:59:45Z",
           "targets": {
             "node": {
               "status": "pending",

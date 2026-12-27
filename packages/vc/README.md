@@ -49,6 +49,8 @@ const vc = createVc({
   baseUrl: "https://example.com",
   // did defaults to did:web:example.com; verificationMethod to ${did}#key-0
   status: { enabled: true }, // revocation via a Bitstring Status List
+  // Without this, nobody can issue a credential or change its status:
+  authorize: (_operation, request) => hasAuthenticatedSession(request),
 });
 
 // Bindings (composition contract):
@@ -110,16 +112,18 @@ const result = await verifyProof(vc, {
   false`) or the credential already carries one. → `{ verifiableCredential }`.
 - `POST {verifyEndpoint}` (default `/credentials/verify`) — structural (VCDM 2.0)
   + validity-period + Data Integrity proof + status checks. Resolves keys via the
-  configured resolver (default `did:web`). → `{ verified, errors, warnings }`.
+  configured resolver (default `did:web`). A status list that cannot be read is
+  an error, so the credential does not verify. → `{ verified, errors, warnings }`.
 - `POST {statusEndpoint}` (default `/credentials/status`) — flips a credential's
   status bit in D1 (revoke by default). Accepts a full `credential` (reads its
   status entry) or an explicit `statusListIndex`. `404` when status is disabled.
 - `GET {statusListEndpoint}/<purpose>` (default `/credentials/status-lists/…`) —
   serves the **signed** `BitstringStatusListCredential` for that purpose.
 
-Issuance and status are gated by the optional `authorize(operation, request)`
-hook; when omitted, the composing Worker's front door owns edge token validation
-(see [`spec/architecture.md`](../../spec/architecture.md)). Unmatched routes get
+The `authorize(operation, request)` hook allows issuance and status changes. With
+no hook, both get `401`; verification and the status lists stay open. If your
+Worker already checks the caller before this handler, set `authorize: () => true`.
+Unmatched routes get
 `404`; wrong methods get `405`.
 
 ## Design

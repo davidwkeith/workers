@@ -58,6 +58,20 @@ test("planGroup refuses a dependency on a beta package outside the group", () =>
   assert.match(problems[1], /@dwk\/esi depends on @dwk\/log/);
 });
 
+test("planGroup counts a package of an earlier group as stable when it has a newer beta", () => {
+  const plan = planGroup({
+    group: ["@dwk/remotestorage"],
+    released: ["@dwk/store"],
+    manifests: [
+      manifest("remotestorage", "1.0.0-beta.7", ["store"]),
+      manifest("store", "1.0.2-beta.0"),
+      manifest("solid-pod", "1.0.0-beta.9", ["store"]),
+    ],
+    status: { packages: { "@dwk/remotestorage": passing } },
+  });
+  assert.deepEqual(plan, { held: ["@dwk/solid-pod"], problems: [] });
+});
+
 test("planGroup applies the release gate to the group at 1.0.0", () => {
   const { problems } = planGroup({
     group: ["@dwk/log"],

@@ -19,7 +19,10 @@ import { parseScopes, type RemoteStorageScope } from "./scope.js";
 export interface RemoteStorageAuth {
   /** The remoteStorage scopes the token grants. */
   readonly scopes: readonly RemoteStorageScope[];
-  /** The token subject (`sub`), used only for sanitized logging. */
+  /**
+   * The token subject (`sub`). It selects the account that the token opens: see
+   * {@link RemoteStorageConfig.authorizeAccount}.
+   */
   readonly subject?: string;
 }
 

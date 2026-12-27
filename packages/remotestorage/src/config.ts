@@ -47,6 +47,12 @@ export interface ParsedPath {
   readonly path: string;
 }
 
+/** Decides whether a verified token may use an account. */
+export type AuthorizeAccount = (
+  auth: RemoteStorageAuth,
+  account: string,
+) => boolean | Promise<boolean>;
+
 /** Configuration passed to {@link createRemoteStorage}. */
 export interface RemoteStorageConfig {
   /**
@@ -106,6 +112,17 @@ export interface RemoteStorageConfig {
   ) => Promise<RemoteStorageAuth | null> | RemoteStorageAuth | null;
 
   /**
+   * Whether a verified token may use `account`. Asked before the token's scopes
+   * count, so a token of one account never opens another.
+   *
+   * By default the token's subject must be the account name. Set this when the
+   * issuer names its users in another way, such as with a URL:
+   * `(auth, account) => account === "me" && auth.subject === "https://me.example/"`.
+   * Return `true` only for an account that the subject owns.
+   */
+  readonly authorizeAccount?: AuthorizeAccount;
+
+  /**
    * Map a request `pathname` to an {@link ParsedPath}. Defaults to treating the
    * first path segment as the account and the remainder (with leading slash) as
    * the account-relative storage path: `/alice/documents/x` → account `alice`,
@@ -132,6 +149,7 @@ export interface ResolvedConfig {
   readonly now: () => number;
   readonly fetch: typeof fetch;
   readonly authenticate?: RemoteStorageConfig["authenticate"];
+  readonly authorizeAccount: AuthorizeAccount;
   readonly parsePath: (pathname: string) => ParsedPath | null;
   readonly logger: Logger;
   readonly metrics: Metrics;
@@ -195,6 +213,8 @@ export function resolveConfig(config: RemoteStorageConfig): ResolvedConfig {
     now: config.now ?? (() => Date.now()),
     fetch: config.fetch ?? fetch,
     authenticate: config.authenticate,
+    authorizeAccount:
+      config.authorizeAccount ?? ((auth, account) => auth.subject === account),
     parsePath: config.parsePath ?? defaultParsePath,
     logger: config.logger ?? noopLogger,
     metrics: config.metrics ?? noopMetrics,

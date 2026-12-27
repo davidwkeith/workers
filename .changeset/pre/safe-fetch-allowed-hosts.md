@@ -1,6 +1,4 @@
 ---
-"@dwk/websub": minor
-"@dwk/vc": minor
 "@dwk/atproto-pds": minor
 ---
 

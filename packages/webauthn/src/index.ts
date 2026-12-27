@@ -5,12 +5,10 @@
  * the consistency authority for short-TTL challenge state and credential
  * records. It runs the four ceremony steps — registration (attestation) and
  * authentication (assertion) options + verification — entirely on Web Crypto,
- * with no external dependency beyond `@dwk/log`.
+ * and depends only on `@dwk/log` and `@dwk/safe-fetch`.
  *
- * The package is **not** protocol-agnostic: it is the WebAuthn endpoint. It is
- * filed for completeness as an **exploratory, lowest-priority** package — a clean
- * Workers fit, but a step toward generic authentication rather than the
- * web-presence standards this cohort centers on.
+ * The package is **not** protocol-agnostic: it is the WebAuthn endpoint.
+ * Registration is closed until the config has an `authorize` rule.
  *
  * Attestation is verified for the `none` and `packed` self-attestation formats
  * (the relying party requests `attestation: "none"`); full attestation-chain

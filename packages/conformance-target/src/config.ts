@@ -286,8 +286,10 @@ export function configsFor(env: ConformanceEnv): TargetConfigs {
       rpId: host,
       rpName: "dwk conformance target",
       origin: base,
+      // A test site with no real users: the suites register and issue freely.
+      authorize: () => true,
     },
-    vc: { baseUrl: base },
+    vc: { baseUrl: base, authorize: () => true },
     atproto: {
       baseUrl: base,
       password: env.ATPROTO_PASSWORD,

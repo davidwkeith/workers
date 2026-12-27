@@ -5,7 +5,7 @@
 | **Type** | endpoint (+ lib) |
 | **Ships a DO?** | no |
 | **Standard** | [did:web](https://w3c-ccg.github.io/did-method-web/) · [VC Data Model 2.0](https://www.w3.org/TR/vc-data-model-2.0/) · [Data Integrity](https://www.w3.org/TR/vc-data-integrity/) |
-| **Status** | implemented (unreleased) — tracked in [#61](https://github.com/davidwkeith/workers/issues/61) |
+| **Status** | stable (`1.0.0`) — tracked in [#61](https://github.com/davidwkeith/workers/issues/61) |
 
 Decentralized identity rooted at the user's own domain. `did:web` reuses the
 same WebID / IndieAuth identity root, expressed as a DID; Verifiable Credential
@@ -35,9 +35,14 @@ signature primitives, making this a low-marginal-cost capability.
   `proof.verificationMethod` is the issuer's, the `id` of the resolved DID
   document is that DID, and the document has the method in `assertionMethod`. The
   `controller` that a document states can refuse a method, never vouch for it.
+- **Closed by default:** with no `authorize` hook, the handler MUST answer `401`
+  to issue and status requests. Verification and the status lists stay open.
 - **Limits of a check:** it is open to all. A request has at most 256 KB and a
   credential 10 proofs, a base58 value 1024 characters and a status list 4 MB when
   it is decoded. The status list is read only when the proof is correct.
+- **A status that cannot be read is an error.** When a credential names a status
+  list and the list does not answer, is malformed or is too short, the credential
+  does not verify.
 - Optionally manage a revocation status list (D1-backed) when revocation is in
   scope.
 

@@ -8,13 +8,12 @@ Part of the [`@dwk` IndieWeb + Solid cohort](../../README.md). See the
 [package specification](../../spec/packages/webauthn.md) for the full
 requirements.
 
-> **Status: exploratory, lowest priority.** This package is filed for
-> completeness. A WebAuthn relying party is a clean technical fit for Workers —
-> ceremonies plus a credential store, with challenge state mapping neatly onto a
-> short-TTL Durable Object — but it is a step *away* from the "implement open
-> *web-presence* standards" thesis and *toward* generic authentication. Prefer
-> [`@dwk/indieauth`](../indieauth) as a site's primary identity mechanism; reach
-> for this only if you specifically need passkeys. Tracked in
+> **Tests:** the [W3C test vectors](https://www.w3.org/TR/webauthn-3/#sctn-test-vectors)
+> and the tests of this package check the ceremonies. No real passkey or browser
+> has tested this package yet, so test your own devices before you depend on it.
+>
+> Prefer [`@dwk/indieauth`](../indieauth) as the primary identity of a site, and
+> use this package only if you need passkeys. Background:
 > [#64](https://github.com/davidwkeith/workers/issues/64).
 
 ## What it provides
@@ -47,8 +46,9 @@ challenge or counter is a security bug (see
 Verification runs entirely on **Web Crypto**: a minimal CBOR decoder reads the
 attestation object and COSE public key, which is imported as a JWK and used to
 verify attestation/assertion signatures (ECDSA signatures are unwrapped from
-ASN.1 DER to the raw form Web Crypto expects). The only runtime dependency is
-[`@dwk/log`](../log).
+ASN.1 DER to the raw form Web Crypto expects). The runtime dependencies are
+[`@dwk/log`](../log) and [`@dwk/safe-fetch`](../safe-fetch), which limits the size
+of a request body.
 
 ### Attestation scope
 
@@ -71,6 +71,9 @@ const webauthn = createWebAuthn({
   rpId: "example.com",
   rpName: "Example",
   origin: "https://example.com", // or an array of accepted origins
+  // Without this, nobody can register a passkey:
+  authorize: (op, request) =>
+    op.startsWith("authenticate/") || hasAuthenticatedSession(request),
   // optional:
   // algorithms: [-7, -257],     // COSE alg ids (ES256, RS256) — the default
   // challengeTtlSeconds: 300,
@@ -100,18 +103,16 @@ credential response and POST it to the matching `verify` endpoint.
 | `challengeTtlSeconds` | `300` | Challenge lifetime. |
 | `timeoutMs` | `60000` | Ceremony timeout advertised to the client. |
 | `userVerification` | `"preferred"` | `"required"` also rejects assertions whose UV flag is unset. |
-| `authorize` | allow-all | Per-operation gate `(operation, request) => boolean`; return `false` for `401`. **Gate registration — see below.** |
+| `authorize` | `authenticate/*` only | Per-operation gate `(operation, request) => boolean`; return `false` for `401`. **You need it for registration: see below.** |
 | `logger` / `metrics` | no-op | Injectable `@dwk/log` seams for ceremony outcomes. |
 
-> **⚠️ Gate registration.** `register/options` and `register/verify` bind a
-> passkey to a **caller-supplied** `user.id`. If they are reachable
-> unauthenticated, anyone can register their own authenticator against another
-> user's id and then authenticate as that user — account takeover. The default
-> `authorize` hook allows everything (matching `@dwk/vc`), so **the composing
-> front door owns this decision**. When no hook is supplied the factory emits a
-> loud `webauthn.config.registration_unguarded` warning on the injected logger
-> at startup rather than degrading silently. Supply an `authorize` that requires
-> an established session for the `register/*` operations, e.g.:
+> **⚠️ Registration is closed until you set `authorize`.** `register/options` and
+> `register/verify` bind a passkey to a **caller-supplied** `user.id`. An open
+> registration lets anyone add their own passkey to the account of another user.
+> So, with no hook, each `register/*` request gets `401`, and the package logs
+> `webauthn.config.registration_closed` at startup. `authenticate/*` stays open,
+> so users can sign in with the passkeys that they have. Set a hook that asks for
+> a signed-in session:
 >
 > ```ts
 > createWebAuthn({
