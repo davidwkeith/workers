@@ -10,6 +10,8 @@
  * @see spec/packages/micropub.md#locationvenue-qgeo-extension
  */
 
+import { makeTables, readRows } from "./schema.js";
+
 export interface VenueStoreEnv {
   readonly MICROPUB_DB: D1Database;
 }
@@ -62,7 +64,8 @@ export class VenueValidationError extends Error {}
  * system, out of scope for this read-only extension) — never derived from
  * `id` at query time.
  */
-const SCHEMA = `CREATE TABLE IF NOT EXISTS micropub_venues (
+const TABLES = [
+  `CREATE TABLE IF NOT EXISTS micropub_venues (
   id TEXT PRIMARY KEY,
   url TEXT NOT NULL UNIQUE,
   name TEXT NOT NULL,
@@ -71,9 +74,7 @@ const SCHEMA = `CREATE TABLE IF NOT EXISTS micropub_venues (
   description TEXT,
   category TEXT,
   updated_at INTEGER NOT NULL
-)`;
-
-const INDEXES = [
+)`,
   "CREATE INDEX IF NOT EXISTS micropub_venues_latlon ON micropub_venues (latitude, longitude)",
 ];
 
@@ -160,24 +161,10 @@ export function createMicropubVenueStore(
     );
   }
   const db = env.MICROPUB_DB;
-  let ready: Promise<void> | null = null;
-  const ensureSchema = (): Promise<void> => {
-    ready ??= db
-      .prepare(SCHEMA)
-      .run()
-      .then(async () => {
-        await db.batch(INDEXES.map((sql) => db.prepare(sql)));
-      })
-      .catch((err: unknown) => {
-        ready = null;
-        throw err;
-      });
-    return ready;
-  };
 
   return {
     async init() {
-      await ensureSchema();
+      await makeTables(db, TABLES);
     },
     /**
      * Prefilter by a lat/lon bounding box (indexed, corrected for longitude
@@ -187,26 +174,28 @@ export function createMicropubVenueStore(
      * page.
      */
     async searchNearby({ point, radiusMetres, limit, offset }) {
-      await ensureSchema();
       const latDelta = metresToLatitudeDegrees(radiusMetres);
       const lonDelta = metresToLongitudeDegrees(radiusMetres, point.latitude);
-      const { results } = await db
-        .prepare(
-          `SELECT url, name, latitude, longitude, description, category
+      const rows = await readRows<VenueRow>(
+        db,
+        TABLES,
+        db
+          .prepare(
+            `SELECT url, name, latitude, longitude, description, category
              FROM micropub_venues
             WHERE latitude BETWEEN ? AND ?
               AND longitude BETWEEN ? AND ?`,
-        )
-        .bind(
-          point.latitude - latDelta,
-          point.latitude + latDelta,
-          point.longitude - lonDelta,
-          point.longitude + lonDelta,
-        )
-        .all<VenueRow>();
+          )
+          .bind(
+            point.latitude - latDelta,
+            point.latitude + latDelta,
+            point.longitude - lonDelta,
+            point.longitude + lonDelta,
+          ),
+      );
 
       const withinRadius: Array<{ venue: Venue; distance: number }> = [];
-      for (const row of results ?? []) {
+      for (const row of rows) {
         const distance = haversineDistanceMetres(point, {
           latitude: row.latitude,
           longitude: row.longitude,

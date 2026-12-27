@@ -18,6 +18,8 @@
 
 import type { D1Database } from "@cloudflare/workers-types";
 
+import { ensureTables, readRows } from "./schema.js";
+
 /** Persistence surface for the sender's delivered-notification log. */
 export interface SentLog {
   /** Upsert a delivered notification, keyed on `(source, target)`. */
@@ -49,24 +51,17 @@ export function createD1SentLog(
     throw new Error(`@dwk/webmention: invalid sent-log table name "${table}".`);
   }
 
-  let ready: Promise<void> | null = null;
-  const ensureSchema = (): Promise<void> => {
-    ready ??= db
-      .prepare(
-        `CREATE TABLE IF NOT EXISTS ${table} (` +
-          `source TEXT NOT NULL, ` +
-          `target TEXT NOT NULL, ` +
-          `sent_at INTEGER NOT NULL, ` +
-          `PRIMARY KEY (source, target))`,
-      )
-      .run()
-      .then(() => {});
-    return ready;
-  };
+  const tables = [
+    `CREATE TABLE IF NOT EXISTS ${table} (` +
+      `source TEXT NOT NULL, ` +
+      `target TEXT NOT NULL, ` +
+      `sent_at INTEGER NOT NULL, ` +
+      `PRIMARY KEY (source, target))`,
+  ];
 
   return {
     async record(source, target, sentAt) {
-      await ensureSchema();
+      await ensureTables(db, tables);
       await db
         .prepare(
           `INSERT INTO ${table} (source, target, sent_at) ` +
@@ -78,19 +73,21 @@ export function createD1SentLog(
     },
 
     async listTargets(source) {
-      await ensureSchema();
-      const { results } = await db
-        .prepare(
-          `SELECT target FROM ${table} WHERE source = ?1 ` +
-            `ORDER BY sent_at ASC, target ASC`,
-        )
-        .bind(source)
-        .all<{ target: string }>();
-      return results.map((row) => row.target);
+      const rows = await readRows<{ target: string }>(
+        db,
+        tables,
+        db
+          .prepare(
+            `SELECT target FROM ${table} WHERE source = ?1 ` +
+              `ORDER BY sent_at ASC, target ASC`,
+          )
+          .bind(source),
+      );
+      return rows.map((row) => row.target);
     },
 
     async remove(source, target) {
-      await ensureSchema();
+      await ensureTables(db, tables);
       await db
         .prepare(`DELETE FROM ${table} WHERE source = ?1 AND target = ?2`)
         .bind(source, target)

@@ -11,6 +11,7 @@
 
 import type { Mf2Object } from "./mf2.js";
 import type { PageRequest } from "./pagination.js";
+import { ensureTables, makeTables, readRows } from "./schema.js";
 import type { SourceListCursor, SourceListFilters } from "./source-filters.js";
 
 /** Cloudflare binding required by the Micropub post store. */
@@ -111,16 +112,15 @@ export interface MicropubStore {
   ): Promise<readonly PostRecord[]>;
 }
 
-const SCHEMA = `CREATE TABLE IF NOT EXISTS posts (
+const TABLES = [
+  `CREATE TABLE IF NOT EXISTS posts (
    url TEXT PRIMARY KEY,
    type TEXT NOT NULL,
    properties TEXT NOT NULL,
    deleted INTEGER NOT NULL DEFAULT 0,
    created_at INTEGER NOT NULL,
    updated_at INTEGER NOT NULL
- )`;
-
-const INDEXES = [
+ )`,
   "CREATE INDEX IF NOT EXISTS posts_live_created_url ON posts (deleted, created_at, url)",
   "CREATE INDEX IF NOT EXISTS posts_live_type_created_url ON posts (deleted, type, created_at, url)",
 ];
@@ -156,34 +156,13 @@ export function createMicropubStore(env: MicropubStoreEnv): MicropubStore {
   }
   const db = env.MICROPUB_DB;
 
-  // Create the schema lazily on first use so a consumer that composes the
-  // package against a fresh D1 never needs a separate migration step: the first
-  // request to reach the store materialises the table. Mirrors the lazy-schema
-  // pattern the webmention/websub/microsub stores use. The cached promise is
-  // cleared on failure so a transient D1 error during the first call doesn't
-  // permanently wedge the store.
-  let ready: Promise<void> | null = null;
-  const ensureSchema = (): Promise<void> => {
-    ready ??= db
-      .prepare(SCHEMA)
-      .run()
-      .then(async () => {
-        await db.batch(INDEXES.map((sql) => db.prepare(sql)));
-      })
-      .catch((err: unknown) => {
-        ready = null;
-        throw err;
-      });
-    return ready;
-  };
-
   return {
     async init() {
-      await ensureSchema();
+      await makeTables(db, TABLES);
     },
 
     async insertPost({ url, type, properties, now }) {
-      await ensureSchema();
+      await ensureTables(db, TABLES);
       // `INSERT OR IGNORE` leaves an existing row untouched; `meta.changes`
       // tells us whether this URL was free.
       const result = await db
@@ -198,19 +177,21 @@ export function createMicropubStore(env: MicropubStoreEnv): MicropubStore {
     },
 
     async getPost(url) {
-      await ensureSchema();
-      const row = await db
-        .prepare(
-          `SELECT url, type, properties, deleted, created_at, updated_at
+      const [row] = await readRows<PostRow>(
+        db,
+        TABLES,
+        db
+          .prepare(
+            `SELECT url, type, properties, deleted, created_at, updated_at
              FROM posts WHERE url = ?`,
-        )
-        .bind(url)
-        .first<PostRow>();
+          )
+          .bind(url),
+      );
       return row ? rowToRecord(row) : null;
     },
 
     async updateProperties(url, properties, now) {
-      await ensureSchema();
+      await ensureTables(db, TABLES);
       const result = await db
         .prepare(
           `UPDATE posts SET properties = ?, updated_at = ?
@@ -222,7 +203,7 @@ export function createMicropubStore(env: MicropubStoreEnv): MicropubStore {
     },
 
     async addPropertyValues(url, property, values) {
-      await ensureSchema();
+      await ensureTables(db, TABLES);
       const isLive = async () =>
         (await db
           .prepare(`SELECT 1 FROM posts WHERE url = ? AND deleted = 0`)
@@ -247,7 +228,7 @@ export function createMicropubStore(env: MicropubStoreEnv): MicropubStore {
     },
 
     async removePropertyValues(url, property, values) {
-      await ensureSchema();
+      await ensureTables(db, TABLES);
       const path = `$.${JSON.stringify(property)}`;
       const gone = JSON.stringify(values);
       const [changed] = await db.batch([
@@ -277,7 +258,7 @@ export function createMicropubStore(env: MicropubStoreEnv): MicropubStore {
     },
 
     async setDeleted(url, deleted, now) {
-      await ensureSchema();
+      await ensureTables(db, TABLES);
       const result = await db
         .prepare(`UPDATE posts SET deleted = ?, updated_at = ? WHERE url = ?`)
         .bind(deleted ? 1 : 0, now, url)
@@ -286,7 +267,6 @@ export function createMicropubStore(env: MicropubStoreEnv): MicropubStore {
     },
 
     async listCategories(options = {}) {
-      await ensureSchema();
       const { filter, limit } = options;
       // Walk each live post's `category` array with SQLite's json_each; a post
       // without the property (or a non-array value) simply contributes no rows.
@@ -305,15 +285,15 @@ export function createMicropubStore(env: MicropubStoreEnv): MicropubStore {
         sql += " LIMIT ?";
         binds.push(limit);
       }
-      const result = await db
-        .prepare(sql)
-        .bind(...binds)
-        .all<{ category: string }>();
-      return (result.results ?? []).map((row) => row.category);
+      const rows = await readRows<{ category: string }>(
+        db,
+        TABLES,
+        db.prepare(sql).bind(...binds),
+      );
+      return rows.map((row) => row.category);
     },
 
     async listPosts({ limit, offset }, query) {
-      await ensureSchema();
       const filters = query?.filters;
       const clauses = ["deleted = 0"];
       const binds: unknown[] = [];
@@ -367,17 +347,20 @@ export function createMicropubStore(env: MicropubStoreEnv): MicropubStore {
       }
       const order = filters?.order === "asc" ? "ASC" : "DESC";
       const requestedLimit = limit + (query?.lookahead ? 1 : 0);
-      const { results } = await db
-        .prepare(
-          `SELECT url, type, properties, deleted, created_at, updated_at
+      const rows = await readRows<PostRow>(
+        db,
+        TABLES,
+        db
+          .prepare(
+            `SELECT url, type, properties, deleted, created_at, updated_at
              FROM posts
             WHERE ${clauses.join(" AND ")}
             ORDER BY created_at ${order}, url ${order}
             LIMIT ? OFFSET ?`,
-        )
-        .bind(...binds, requestedLimit, offset)
-        .all<PostRow>();
-      return results.map(rowToRecord);
+          )
+          .bind(...binds, requestedLimit, offset),
+      );
+      return rows.map(rowToRecord);
     },
   };
 }

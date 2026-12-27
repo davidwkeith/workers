@@ -2604,9 +2604,7 @@ describe("@dwk/micropub media-endpoint extensions", () => {
       expect((await handler(new Request(url), harness, ctx)).status).toBe(200);
     } finally {
       await harness.MICROPUB_DB.prepare("DROP TABLE micropub_media").run();
-      // A fresh store instance: the shared one memoizes its schema-ready
-      // promise, so its init() would no-op against the dropped table.
-      await createMicropubMediaStore(harness).init();
+      await mediaStore.init();
     }
   });
 
@@ -2626,9 +2624,7 @@ describe("@dwk/micropub media-endpoint extensions", () => {
       expect((await harness.MEDIA.list()).objects.length).toBe(0);
     } finally {
       await harness.MICROPUB_DB.prepare("DROP TABLE micropub_media").run();
-      // A fresh store instance: the shared one memoizes its schema-ready
-      // promise, so its init() would no-op against the dropped table.
-      await createMicropubMediaStore(harness).init();
+      await mediaStore.init();
     }
   });
 
@@ -2946,9 +2942,7 @@ describe("@dwk/micropub media-endpoint extensions", () => {
       expect(rows?.n).toBe(0);
     } finally {
       await harness.MICROPUB_DB.prepare("DROP TABLE micropub_media").run();
-      // A fresh store instance: the shared one memoizes its schema-ready
-      // promise, so its init() would no-op against the dropped table.
-      await createMicropubMediaStore(harness).init();
+      await mediaStore.init();
     }
   });
 });

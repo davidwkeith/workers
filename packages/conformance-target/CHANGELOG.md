@@ -1,5 +1,17 @@
 # @dwk/conformance-target
 
+## 1.0.0-beta.21
+
+### Patch Changes
+
+- Updated dependencies [4cdcc09]
+- Updated dependencies [4cdcc09]
+- Updated dependencies [96262f7]
+  - @dwk/solid-pod@1.0.0-beta.10
+  - @dwk/activitypub@1.0.0-beta.35
+  - @dwk/webmention@1.0.2-beta.0
+  - @dwk/micropub@1.0.0-beta.12
+
 ## 1.0.0-beta.20
 
 ### Patch Changes

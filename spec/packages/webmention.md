@@ -139,7 +139,11 @@ Receives and sends Webmentions for the user's domain.
 ## Bindings (declared `Env` fragment)
 
 - A **queue** for async verification.
-- Inbox storage: D1, or the `@dwk/solid-pod` DO namespace when composed.
+- Inbox storage: D1, or the `@dwk/solid-pod` DO namespace when composed. The D1
+  stores make their tables, and add the columns that an older table does not have,
+  one time for each database and isolate. A page can thus make a new store for each
+  request: a read is one request to D1, also the first one
+  (but not the one that adds the columns).
 
 ## Config
 

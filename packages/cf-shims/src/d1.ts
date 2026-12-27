@@ -154,11 +154,11 @@ class SqliteD1Statement {
   }
 
   async run<T = Record<string, unknown>>(): Promise<D1Result<T>> {
-    return this.#execute<T>();
+    return this.execute<T>();
   }
 
   async all<T = Record<string, unknown>>(): Promise<D1Result<T>> {
-    return this.#execute<T>();
+    return this.execute<T>();
   }
 
   async raw<T = unknown[]>(options?: { columnNames?: boolean }): Promise<T[]> {
@@ -175,7 +175,7 @@ class SqliteD1Statement {
   }
 
   /** Shared execution: runs the statement, returns rows + accurate meta. */
-  #execute<T>(): D1Result<T> {
+  execute<T>(): D1Result<T> {
     const stmt = this.#conn.prepareCached(this.#sql);
     const start = performance.now();
     const rows = stmt.all(...bindArgs(this.#sql, this.#params)) as T[];
@@ -208,10 +208,14 @@ class SqliteD1Database implements Pick<
   async batch<T = unknown>(
     statements: D1PreparedStatement[],
   ): Promise<D1Result<T>[]> {
-    // D1 batches are atomic: wrap in a single transaction.
+    // D1 batches are atomic: wrap in a single transaction. No `await` before its
+    // end: all requests share the connection, and a statement of another one must
+    // not go into this transaction.
     this.#conn.db.exec("BEGIN");
     try {
-      const out = await Promise.all(statements.map((s) => s.all<T>()));
+      const out = statements.map((statement) =>
+        (statement as unknown as SqliteD1Statement).execute<T>(),
+      );
       this.#conn.db.exec("COMMIT");
       return out;
     } catch (err) {

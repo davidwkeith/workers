@@ -666,6 +666,9 @@ and so on).
 - Storage for published content / post records (D1 accessed with session
   consistency, or R2, per the consuming app's model). Authoritative state in
   strongly-consistent stores only — not KV.
+- The D1 stores make their tables one time for each database and isolate. A page
+  can thus make a new store for each request: a read is one request to D1, also the
+  first one. `init()` always sends the statements.
 
 ## Config
 
