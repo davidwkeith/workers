@@ -9,6 +9,8 @@
  * @see spec/packages/micropub.md#proposed-contacts-qcontact
  */
 
+import { ensureTables, makeTables, readRows } from "./schema.js";
+
 export const INTERNAL_CONTACT_URL = "_internal_url";
 
 export interface ContactRecord {
@@ -47,7 +49,8 @@ export interface MicropubContactStoreEnv {
   readonly MICROPUB_DB: D1Database;
 }
 
-const SCHEMA = `CREATE TABLE IF NOT EXISTS micropub_contacts (
+const TABLES = [
+  `CREATE TABLE IF NOT EXISTS micropub_contacts (
   id TEXT PRIMARY KEY,
   properties TEXT NOT NULL,
   identity_url TEXT UNIQUE,
@@ -55,9 +58,7 @@ const SCHEMA = `CREATE TABLE IF NOT EXISTS micropub_contacts (
   search_text TEXT NOT NULL,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
-)`;
-
-const INDEXES = [
+)`,
   "CREATE INDEX IF NOT EXISTS micropub_contacts_order ON micropub_contacts (sort_key, id)",
 ];
 
@@ -86,38 +87,26 @@ export function createMicropubContactStore(
     throw new Error("@dwk/micropub: missing required D1 binding `MICROPUB_DB`");
   }
   const db = env.MICROPUB_DB;
-  let ready: Promise<void> | null = null;
-  const ensureSchema = (): Promise<void> => {
-    ready ??= db
-      .prepare(SCHEMA)
-      .run()
-      .then(async () => {
-        await db.batch(INDEXES.map((sql) => db.prepare(sql)));
-      })
-      .catch((err: unknown) => {
-        ready = null;
-        throw err;
-      });
-    return ready;
-  };
   const get = async (id: string): Promise<ContactRecord | null> => {
-    await ensureSchema();
-    const row = await db
-      .prepare(
-        `SELECT id, properties, identity_url, created_at, updated_at
+    const [row] = await readRows<ContactRow>(
+      db,
+      TABLES,
+      db
+        .prepare(
+          `SELECT id, properties, identity_url, created_at, updated_at
            FROM micropub_contacts WHERE id = ?`,
-      )
-      .bind(id)
-      .first<ContactRow>();
+        )
+        .bind(id),
+    );
     return row ? rowToContact(row) : null;
   };
 
   return {
     async init() {
-      await ensureSchema();
+      await makeTables(db, TABLES);
     },
     async create(contact) {
-      await ensureSchema();
+      await ensureTables(db, TABLES);
       const result = await db
         .prepare(
           `INSERT OR IGNORE INTO micropub_contacts
@@ -138,7 +127,7 @@ export function createMicropubContactStore(
     },
     get,
     async update(contact) {
-      await ensureSchema();
+      await ensureTables(db, TABLES);
       const result = await db
         .prepare(
           `UPDATE OR IGNORE micropub_contacts
@@ -159,7 +148,7 @@ export function createMicropubContactStore(
       return (await get(contact.id)) === null ? "not_found" : "conflict";
     },
     async delete(id) {
-      await ensureSchema();
+      await ensureTables(db, TABLES);
       const result = await db
         .prepare("DELETE FROM micropub_contacts WHERE id = ?")
         .bind(id)
@@ -167,18 +156,20 @@ export function createMicropubContactStore(
       return result.meta.changes > 0;
     },
     async list({ filter, limit, offset }) {
-      await ensureSchema();
-      const { results } = await db
-        .prepare(
-          `SELECT id, properties, identity_url, created_at, updated_at
+      const rows = await readRows<ContactRow>(
+        db,
+        TABLES,
+        db
+          .prepare(
+            `SELECT id, properties, identity_url, created_at, updated_at
              FROM micropub_contacts
             WHERE ? IS NULL OR instr(search_text, ?) > 0
             ORDER BY sort_key ASC, id ASC
             LIMIT ? OFFSET ?`,
-        )
-        .bind(filter ?? null, filter ?? "", limit, offset)
-        .all<ContactRow>();
-      return results.map(rowToContact);
+          )
+          .bind(filter ?? null, filter ?? "", limit, offset),
+      );
+      return rows.map(rowToContact);
     },
   };
 }

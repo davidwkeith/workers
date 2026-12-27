@@ -13,6 +13,7 @@
  */
 
 import type { PageRequest } from "./pagination.js";
+import { ensureTables, makeTables, readRows } from "./schema.js";
 
 /** Cloudflare binding required by the media metadata store. */
 export interface MediaStoreEnv {
@@ -217,15 +218,14 @@ export interface MicropubMediaStore {
   pruneExpired(cutoff: number): Promise<void>;
 }
 
-const SCHEMA = `CREATE TABLE IF NOT EXISTS micropub_media (
+const TABLES = [
+  `CREATE TABLE IF NOT EXISTS micropub_media (
   key TEXT PRIMARY KEY,
   content_type TEXT NOT NULL,
   size_bytes INTEGER NOT NULL,
   uploaded_at INTEGER NOT NULL,
   deleted_at INTEGER
-)`;
-
-const INDEXES = [
+)`,
   "CREATE INDEX IF NOT EXISTS micropub_media_live ON micropub_media (deleted_at, uploaded_at, key)",
 ];
 
@@ -252,27 +252,13 @@ export function createMicropubMediaStore(
   env: MediaStoreEnv,
 ): MicropubMediaStore {
   const db = env.MICROPUB_DB;
-  let ready: Promise<void> | null = null;
-  const ensureSchema = (): Promise<void> => {
-    ready ??= db
-      .prepare(SCHEMA)
-      .run()
-      .then(async () => {
-        await db.batch(INDEXES.map((sql) => db.prepare(sql)));
-      })
-      .catch((err: unknown) => {
-        ready = null;
-        throw err;
-      });
-    return ready;
-  };
 
   return {
     async init() {
-      await ensureSchema();
+      await makeTables(db, TABLES);
     },
     async record({ key, contentType, sizeBytes, now }) {
-      await ensureSchema();
+      await ensureTables(db, TABLES);
       await db
         .prepare(
           `INSERT INTO micropub_media (key, content_type, size_bytes, uploaded_at, deleted_at)
@@ -282,32 +268,36 @@ export function createMicropubMediaStore(
         .run();
     },
     async get(key) {
-      await ensureSchema();
-      const row = await db
-        .prepare(
-          `SELECT key, content_type, size_bytes, uploaded_at, deleted_at
+      const [row] = await readRows<MediaRow>(
+        db,
+        TABLES,
+        db
+          .prepare(
+            `SELECT key, content_type, size_bytes, uploaded_at, deleted_at
              FROM micropub_media WHERE key = ?`,
-        )
-        .bind(key)
-        .first<MediaRow>();
+          )
+          .bind(key),
+      );
       return row ? rowToRecord(row) : null;
     },
     async list(page) {
-      await ensureSchema();
-      const { results } = await db
-        .prepare(
-          `SELECT key, content_type, size_bytes, uploaded_at, deleted_at
+      const rows = await readRows<MediaRow>(
+        db,
+        TABLES,
+        db
+          .prepare(
+            `SELECT key, content_type, size_bytes, uploaded_at, deleted_at
              FROM micropub_media
             WHERE deleted_at IS NULL
             ORDER BY uploaded_at DESC, key DESC
             LIMIT ? OFFSET ?`,
-        )
-        .bind(page.limit, page.offset)
-        .all<MediaRow>();
-      return (results ?? []).map(rowToRecord);
+          )
+          .bind(page.limit, page.offset),
+      );
+      return rows.map(rowToRecord);
     },
     async setDeleted(key, deletedAt) {
-      await ensureSchema();
+      await ensureTables(db, TABLES);
       const result = await db
         .prepare("UPDATE micropub_media SET deleted_at = ? WHERE key = ?")
         .bind(deletedAt, key)
@@ -315,14 +305,14 @@ export function createMicropubMediaStore(
       return (result.meta.changes ?? 0) > 0;
     },
     async remove(key) {
-      await ensureSchema();
+      await ensureTables(db, TABLES);
       await db
         .prepare("DELETE FROM micropub_media WHERE key = ?")
         .bind(key)
         .run();
     },
     async pruneExpired(cutoff) {
-      await ensureSchema();
+      await ensureTables(db, TABLES);
       await db
         .prepare(
           "DELETE FROM micropub_media WHERE deleted_at IS NOT NULL AND deleted_at < ?",

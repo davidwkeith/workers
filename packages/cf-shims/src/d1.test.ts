@@ -88,6 +88,31 @@ describe("D1 → node:sqlite shim", () => {
     expect(second.meta.changes).toBe(0);
   });
 
+  it("runs batches that start at the same moment", async () => {
+    const add = (slug: string) =>
+      db.prepare("INSERT INTO notes (slug, n) VALUES (?, ?)").bind(slug, 1);
+    const [first, failed, last] = await Promise.allSettled([
+      db.batch([add("one"), add("two")]),
+      db.batch([add("three"), add("one")]),
+      db.batch([add("four")]),
+      add("five").run(),
+    ]);
+    expect([first?.status, failed?.status, last?.status]).toEqual([
+      "fulfilled",
+      "rejected",
+      "fulfilled",
+    ]);
+    const { results } = await db
+      .prepare("SELECT slug FROM notes ORDER BY slug")
+      .all<{ slug: string }>();
+    expect(results.map(({ slug }) => slug)).toEqual([
+      "five",
+      "four",
+      "one",
+      "two",
+    ]);
+  });
+
   it("batch() is atomic and reports per-statement meta", async () => {
     const results = await db.batch([
       db.prepare("INSERT INTO notes (slug, n) VALUES (?, ?)").bind("x", 1),

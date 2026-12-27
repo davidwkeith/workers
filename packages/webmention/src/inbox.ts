@@ -12,7 +12,10 @@
  * @packageDocumentation
  */
 
-import type { D1Database } from "@cloudflare/workers-types";
+import type {
+  D1Database,
+  D1PreparedStatement,
+} from "@cloudflare/workers-types";
 import { fnv1aBase36 } from "@dwk/mf2";
 
 import {
@@ -21,6 +24,7 @@ import {
   type MentionAuthor,
 } from "./enrich.js";
 import { isRsvpValue, type RsvpValue } from "./rsvp.js";
+import { hasTables, readRows, tablesMade } from "./schema.js";
 
 /**
  * The stable identifier for the mention keyed on `(source, target)`:
@@ -169,42 +173,59 @@ export function createD1Inbox(
     throw new Error(`@dwk/webmention: invalid inbox table name "${table}".`);
   }
 
-  let ready: Promise<void> | null = null;
-  const ensureSchema = (): Promise<void> => {
-    ready ??= db
-      .prepare(
-        `CREATE TABLE IF NOT EXISTS ${table} (` +
-          `source TEXT NOT NULL, ` +
-          `target TEXT NOT NULL, ` +
-          `verified_at INTEGER NOT NULL, ` +
-          ADDED_COLUMNS.map(([name, type]) => `${name} ${type}, `).join("") +
-          `PRIMARY KEY (source, target))`,
-      )
-      .run()
-      // Add later columns to inboxes created before they existed. `PRAGMA
-      // table_info` is consulted first so a fresh table — already created
-      // with the columns — skips the `ALTER`s rather than throwing a
-      // swallowed duplicate-column error on every init.
-      .then(async () => {
-        const { results } = await db
-          .prepare(`PRAGMA table_info(${table})`)
+  const tables = [
+    `CREATE TABLE IF NOT EXISTS ${table} (` +
+      `source TEXT NOT NULL, ` +
+      `target TEXT NOT NULL, ` +
+      `verified_at INTEGER NOT NULL, ` +
+      ADDED_COLUMNS.map(([name, type]) => `${name} ${type}, `).join("") +
+      `PRIMARY KEY (source, target))`,
+    `CREATE INDEX IF NOT EXISTS ${table}_verified_at ON ${table} (verified_at)`,
+  ];
+  const tableInfo = `PRAGMA table_info(${table})`;
+  const missingColumns = (existing: readonly { name: string }[] = []) =>
+    ADDED_COLUMNS.filter(
+      ([name]) => !existing.some((col) => col.name === name),
+    );
+
+  /** Make the table, or add the columns that an older one does not have. */
+  const ensureSchema = async (): Promise<void> => {
+    if (hasTables(db, tables)) return;
+    const results = await db.batch<{ name: string }>(
+      [...tables, tableInfo].map((sql) => db.prepare(sql)),
+    );
+    const missing = missingColumns(results[tables.length]?.results);
+    if (missing.length > 0) {
+      try {
+        await db.batch(
+          missing.map(([name, type]) =>
+            db.prepare(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`),
+          ),
+        );
+      } catch (err) {
+        // Another request can add them at the same time.
+        const { results: now } = await db
+          .prepare(tableInfo)
           .all<{ name: string }>();
-        const existing = new Set(results.map((col) => col.name));
-        for (const [name, type] of ADDED_COLUMNS) {
-          if (!existing.has(name)) {
-            await db
-              .prepare(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`)
-              .run();
-          }
-        }
-        await db
-          .prepare(
-            `CREATE INDEX IF NOT EXISTS ${table}_verified_at ` +
-              `ON ${table} (verified_at)`,
-          )
-          .run();
-      });
-    return ready;
+        if (missingColumns(now).length > 0) throw err;
+      }
+    }
+    tablesMade(db, tables);
+  };
+
+  /** Read mentions, in one request to the database also the first time. */
+  const readMentions = async (
+    statement: D1PreparedStatement,
+  ): Promise<MentionRow[]> => {
+    const known = hasTables(db, tables);
+    try {
+      return await readRows<MentionRow>(db, tables, statement);
+    } catch (err) {
+      // The table can be older than a column. Any other error is for the caller.
+      if (known || !/no such (column|table)/.test(String(err))) throw err;
+      await ensureSchema();
+      return (await statement.all<MentionRow>()).results;
+    }
   };
 
   return {
@@ -264,11 +285,13 @@ export function createD1Inbox(
     },
 
     async list(target) {
-      await ensureSchema();
-      const columns =
-        `id, source, target, verified_at, rsvp, interaction_type, ` +
-        `author_name, author_url, author_photo, content, published_at, ` +
-        `vouch_url, vouch_verified`;
+      // All added columns, so that the read fails on a table without one of them.
+      const columns = [
+        "source",
+        "target",
+        "verified_at",
+        ...ADDED_COLUMNS.map(([name]) => name),
+      ].join(", ");
       const statement =
         target === undefined
           ? db
@@ -283,8 +306,8 @@ export function createD1Inbox(
                   `WHERE target = ?1 ORDER BY verified_at DESC LIMIT ?2`,
               )
               .bind(target, listLimit);
-      const { results } = await statement.all<MentionRow>();
-      return results.map((row) => {
+      const rows = await readMentions(statement);
+      return rows.map((row) => {
         const author: MentionAuthor | undefined =
           row.author_name !== null ||
           row.author_url !== null ||
