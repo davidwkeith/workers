@@ -1,6 +1,5 @@
 ---
 "@dwk/solid-pod": patch
-"@dwk/remotestorage": patch
 ---
 
 Close two TOCTOU windows where a containment/conflict invariant was checked

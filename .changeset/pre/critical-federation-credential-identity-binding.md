@@ -1,6 +1,5 @@
 ---
 "@dwk/activitypub": patch
-"@dwk/vc": patch
 ---
 
 Close two critical identity-binding gaps found in the pre-1.0 code review, both
