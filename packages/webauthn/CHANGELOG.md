@@ -1,5 +1,20 @@
 # @dwk/webauthn
 
+## 1.0.0-beta.3
+
+### Major Changes
+
+- defedd4: **Breaking:** with no `authorize` option, `@dwk/webauthn` refuses each registration, and `@dwk/vc` refuses each issue and status request, with `401`. Before, they allowed all. Sign-in with a passkey, verification and the status lists stay open. A site that uses these calls must set one line:
+
+  - `@dwk/webauthn`: `authorize: (op, request) => op.startsWith("authenticate/") || hasSession(request)`
+  - `@dwk/vc`: `authorize: (_op, request) => hasSession(request)`
+
+  `hasSession` is the check of your site. If your Worker already checks the caller before these handlers, `authorize: () => true` keeps the old behavior. The startup warning of `@dwk/webauthn` is now `webauthn.config.registration_closed`.
+
+### Patch Changes
+
+- defedd4: A request body has a limit of 64 KB. A larger `Content-Length` gets `413`, and a body that cannot be read in full gets `400` with `body_unreadable`.
+
 ## 1.0.0-beta.2
 
 ### Patch Changes

@@ -1,5 +1,22 @@
 # @dwk/activitypub
 
+## 1.0.0-beta.34
+
+### Patch Changes
+
+- c9e9872: An alarm that wakes the actor's Durable Object knows the actor's addresses, also when it is the first work after an upgrade. Before, two things could fail when no request came first: an open app missed the live update of a quote that its author had just permitted, and a push alert for a quote came late or not at all.
+- ec58789: Read and write fewer rows, and send one copy of a post to each inbox.
+
+  - The home, public and account timelines of an app read one page of the inbox in order. Before, SQLite read and sorted almost the full inbox for each page. The timeline of a list is also in order, but still passes over the posts of other accounts.
+  - A request that changes nothing writes no rows. Before, each request to the actor's Durable Object wrote its delivery settings again, 7 rows or more. The free plan has a limit of 100,000 written rows a day.
+  - A post, and a group's boost, goes one time to an inbox that many followers share. Before, a server got one copy for each follower that it has.
+
+- Updated dependencies [defedd4]
+- Updated dependencies [c7cbbb4]
+- Updated dependencies [defedd4]
+  - @dwk/vc@1.0.0-beta.7
+  - @dwk/mastodon-api@1.0.0-beta.15
+
 ## 1.0.0-beta.33
 
 ### Minor Changes

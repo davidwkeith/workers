@@ -1,5 +1,23 @@
 # @dwk/remotestorage
 
+## 1.0.0-beta.7
+
+### Major Changes
+
+- defedd4: **Breaking:** a token opens only its own account: its subject must be the account name. If your issuer names its users in another way, set the new `authorizeAccount` option, or each request with a token gets `403`. A document is also served with `Content-Security-Policy: sandbox`, so an HTML or SVG document cannot run scripts on the storage origin.
+
+### Patch Changes
+
+- fd421f9: Keep a file that is in use again, and answer success for a write that is stored.
+
+  - `@dwk/store` uploads a streamed body again when no resource points at the object that is already in R2. Before, the object kept its old upload date, and the clean-up job could delete it when a large file was deleted and stored again more than an hour later.
+  - `@dwk/store` writes the time of the upload in the metadata of each object (`stored-at`). The clean-up job uses it to keep an object that is in use again, also when a message to `GC_DB` was lost.
+  - `@dwk/store` makes the `orphan_blobs` table when the first replaced or deleted file comes before the first run of the clean-up job.
+  - `@dwk/solid-pod` and `@dwk/remotestorage` answer success when a write is stored but `GC_DB` does not take its old file. An alarm sends it again after 5 minutes. The new events `solid.gc.forward_failed` and `remotestorage.gc.forward_failed` tell you about it.
+
+- Updated dependencies [fd421f9]
+  - @dwk/store@1.0.2-beta.0
+
 ## 1.0.0-beta.6
 
 ### Patch Changes
