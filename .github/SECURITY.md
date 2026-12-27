@@ -25,7 +25,7 @@ lines.
 - **A package on `1.0.0-beta.N`** gets the fix in its next beta.
 
 [`scripts/release-group.mjs`](../scripts/release-group.mjs) lists the groups in
-which packages go stable. Group 1 is stable.
+which packages go stable. Groups 1 and 2 are stable.
 
 ## Scope
 

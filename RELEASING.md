@@ -25,7 +25,7 @@ conformance suite(s) for any package that changed — not just once ever, but
 every time, since these suites exercise the real deployed target and a
 regression there won't show up in unit/integration tests. The mechanical
 release gate (`pnpm release:gate`) only enforces this for **stable**
-(`>=1.0.0`) versions, so today only for the packages of group 1. Treat it as
+(`>=1.0.0`) versions, so today only for the packages of groups 1 and 2. Treat it as
 required practice regardless of what the gate currently allows. See [`conformance/README.md`](./conformance/README.md) for
 the full suite list and:
 
@@ -49,8 +49,8 @@ section before proceeding to the version bump below.
 - **Changesets**, independent semver per package. Config in `.changeset/config.json`
   (`access: public`, `commit: false`, changelog via `scripts/changeset-changelog.mjs`).
 - **Pre mode is active.** `.changeset/pre.json` exists and holds only
-  `"mode": "pre"` and `"tag": "beta"`. The packages of group 1 are stable at
-  `1.0.0` (December 2026). The others sit at `1.0.0-beta.N` (each package has
+  `"mode": "pre"` and `"tag": "beta"`. The packages of groups 1 and 2 are
+  stable since `1.0.0` (December 2026). The others sit at `1.0.0-beta.N` (each package has
   its own `N`). A newly added package (at `0.0.0`) joins at whatever its first
   changeset implies: `minor` gives `0.1.0-beta.0`, `major` gives `1.0.0-beta.0`.
   Changesets 3 keeps the changesets already applied in this pre-release line
@@ -206,7 +206,7 @@ outside the group must be ignored. Changesets refuses a changeset that names
 both an ignored package and one that is not, and `.changeset/pre/` has some. The
 script splits those first.
 
-> Group 1 went out this way in December 2026, with Changesets 3.2.0.
+> Groups 1 and 2 went out this way in December 2026, with Changesets 3.2.0.
 >
 > Use a full clone. In a shallow one, `changeset version` does not finish:
 > `git fetch --unshallow` corrects that.

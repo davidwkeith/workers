@@ -12,7 +12,7 @@ an end user's **own** Cloudflare account. There is no hosted product and no
 central server: a developer `npm install`s the packages, composes them into one
 Worker behind one domain, and deploys to the user's account.
 
-**Status: implemented; 20 packages are stable (`1.0.0`), the others are in
+**Status: implemented; 25 packages are stable (`1.0.0`), the others are in
 beta.** Every package under `packages/` carries real logic with colocated tests;
 there are no remaining `501 Not Implemented` stubs.
 Two packages are never published: `@dwk/server`, the Node/Express self-hosting
@@ -22,7 +22,7 @@ every endpoint package composes into for the hosted suites.
 
 Versioning is via Changesets **pre mode** (`.changeset/pre.json`, tag `beta`;
 applied changesets move to `.changeset/pre/`), independent per package. Packages
-go stable in groups (`scripts/release-group.mjs`): group 1 is at `1.0.0`, and the
+go stable in groups (`scripts/release-group.mjs`): groups 1 and 2 are stable, and the
 others publish as `1.0.0-beta.N`. In pre mode, a package with no stable release
 publishes to the **`latest`** dist-tag, so plain `npm i @dwk/<pkg>` is the
 channel for each package. A beta of a stable package goes to `beta` instead —
