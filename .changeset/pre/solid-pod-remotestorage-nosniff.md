@@ -1,6 +1,5 @@
 ---
 "@dwk/solid-pod": patch
-"@dwk/remotestorage": patch
 ---
 
 Blob/document GET and HEAD responses now carry
