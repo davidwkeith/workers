@@ -221,8 +221,8 @@ export function createD1Inbox(
     try {
       return await readRows<MentionRow>(db, tables, statement);
     } catch (err) {
-      if (known) throw err;
-      // The table can be older than a column.
+      // The table can be older than a column. Any other error is for the caller.
+      if (known || !/no such (column|table)/.test(String(err))) throw err;
       await ensureSchema();
       return (await statement.all<MentionRow>()).results;
     }

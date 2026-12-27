@@ -112,6 +112,13 @@ describe("a table from an earlier version", () => {
     expect(await trips(() => inbox().list())).toBe(1);
     await inbox().store({ ...mention, content: "new" });
     expect((await inbox().list())[0]?.content).toBe("new");
+    // The limit of new mentions a day counts them by this index.
+    const { results } = await db
+      .prepare("PRAGMA index_list(wm_old_read)")
+      .all<{ name: string }>();
+    expect(results.map(({ name }) => name)).toContain(
+      "wm_old_read_verified_at",
+    );
   });
 
   it("gets the new columns by a write", async () => {
@@ -143,6 +150,15 @@ describe("a failure of the database", () => {
     await expect(inbox().store(mention)).rejects.toThrow("D1 is busy");
     await inbox().store(mention);
     expect(await inbox().list()).toHaveLength(1);
+  });
+
+  it("goes to the first reader after one request", async () => {
+    const { view, trips } = counted(db);
+    const list = vi.spyOn(view, "batch");
+    list.mockRejectedValue(new Error("D1 is busy"));
+    const read = () => createD1Inbox(view, { table: "wm_busy_read" }).list();
+    await trips(() => expect(read()).rejects.toThrow("D1 is busy"));
+    expect(list).toHaveBeenCalledTimes(1);
   });
 
   it("goes to the reader when the tables are there", async () => {
