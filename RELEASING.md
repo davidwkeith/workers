@@ -201,12 +201,18 @@ only that one, goes out by hand:
 
    `latest` is the tag that the workflow uses for a package with no stable release.
 
+   If the new package needs a version of another `@dwk/*` package that is not on npm
+   yet, publish that one by hand too, first and in the same way. Otherwise nobody
+   can install the new package until the workflow has published the other one.
+   Do not publish a placeholder such as `0.0.0-stage`: see
+   [Gotchas](#gotchas-learned-the-hard-way).
+
 3. Add the Trusted Publisher (see [Prerequisites](#prerequisites-one-time)) when the
    next release is near. npm
    [removes one](https://docs.npmjs.com/trusted-publishers) that has no publish in
    its first two days.
-4. Run the Release workflow for the other packages. It skips the version that is on
-   npm, and adds its git tag.
+4. Run the Release workflow for the other packages. It skips the versions that are on
+   npm, and adds their git tags.
 
 ## Cutting a stable release (exiting beta)
 
@@ -338,6 +344,16 @@ publish` sends packages that have _never had a stable release_ to the `latest`
 
   Verify this whenever a package's first real publish followed a bad one;
   every other `@dwk` package's `latest` matches its local version today.
+
+- **`@dwk/atproto-oauth` betas go to `beta`, not to `latest`.** Its first publish
+  left the placeholder `0.0.0-stage` on npm. Changesets sends a beta to `latest`
+  only if every version on npm is a `beta` one, so it uses `beta` for this package.
+  Until its `1.0.0`, move the tag after each release that has it (interactive
+  `npm login`, as above):
+
+  ```sh
+  npm dist-tag add @dwk/atproto-oauth@<version> latest
+  ```
 
 - **Changeset's git tags don't survive to the push step.** `changeset publish`
   logs `New tag: ...` but those lightweight tags are not present when the next

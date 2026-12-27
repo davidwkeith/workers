@@ -1,6 +1,6 @@
 {
   "name": "@dwk/standard-site",
-  "version": "0.0.0",
+  "version": "1.0.0-beta.0",
   "description": "Publish a site's articles as Standard.site records in its owner's AT Protocol (Bluesky) account.",
   "keywords": [
     "standard-site",
