@@ -167,10 +167,10 @@ right when adding or moving tests:
   `setupFiles`: it makes every `fetch` a test does not stub reject at once,
   so tests (Durable Object alarms and background work included) make no real
   network calls. Tests that need responses stub `fetch` themselves.
-  In `@dwk/activitypub`, no Durable Object alarm fires by itself in a test
-  (`test/hold-alarms.ts`): make the row due, then `runDurableObjectAlarm`.
   Their test secrets are throwaway values in `miniflare.bindings` in
   `vitest.config.ts`; no secret file (`.dev.vars`) is needed locally or in CI.
+  In `@dwk/activitypub`, no Durable Object alarm fires by itself in a test
+  (`test/hold-alarms.ts`): make the row due, then `runDurableObjectAlarm`.
 
 ## Code conventions
 
