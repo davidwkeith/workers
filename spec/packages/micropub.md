@@ -552,7 +552,7 @@ events alongside the existing `micropub.media.stored`.
 **Retention and purge.** Trash is retained for `mediaTrashRetentionDays`
 (default 30). Purging the blob bytes is delegated to an **R2 lifecycle rule**
 on the `.trash/` prefix, which the composed deployment configures (documented
-alongside the binding); the package does not need a cron trigger. Rows whose
+alongside the binding); the media trash does not need a cron trigger. Rows whose
 retention has passed are pruned opportunistically during media-endpoint
 writes — they are excluded from every response either way, so pruning is
 hygiene, not correctness. The public `GET` route serves only single-segment
@@ -669,6 +669,14 @@ and so on).
 - The D1 stores make their tables one time for each database and isolate. A page
   can thus make a new store for each request: a read is one request to D1, also the
   first one. `init()` always sends the statements.
+- The fediverse copies that a delete or an update must retract are in the D1 table
+  `micropub_retractions`, written in the same batch as the post. A row stays until
+  the outbox takes the `Delete`, or until the post opens again: then the copy goes
+  back to the post's `syndication`. Each authorized Micropub request tries the rows
+  that are due.
+- An optional **Cron Trigger** with `createMicropubScheduled(config)` tries them
+  too. Nothing depends on it, so `catalog.json` does not declare it. See
+  [fediverse-interop.md](../fediverse-interop.md) (Capability 3).
 
 ## Config
 

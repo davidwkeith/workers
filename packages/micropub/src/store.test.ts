@@ -272,6 +272,10 @@ describe("removePropertyValues", () => {
     expect(await store.removePropertyValues(url, "syndication", ["b"])).toBe(
       false,
     );
+    await store.updateProperties(url, { syndication: ["c"] }, 3);
+    await store.setDeleted(url, true, 4);
+    await store.removePropertyValues(url, "syndication", ["c"]);
+    expect((await store.getPost(url))?.properties).toEqual({});
   });
 });
 
@@ -308,6 +312,23 @@ describe("open retractions", () => {
     await store.addRetractions(url, ["https://ap.example/a"], 1);
     const first = await store.claimRetractions(5000, 1);
     expect(first.map(({ object }) => object)).toEqual(["https://ap.example/a"]);
+  });
+
+  it("go back to the post when it opens again, and only once", async () => {
+    const store = createMicropubStore(harness);
+    const url = "https://example.com/opens-again";
+    const nested = { type: ["h-cite"], properties: { url: ["https://a/"] } };
+    const copies = ["https://ap.example/x", "https://ap.example/y"];
+    const properties = { syndication: [nested, copies[0]!] };
+    await store.insertPost({ url, type: "h-entry", properties, now: 1 });
+    await store.setDeleted(url, true, 1, copies);
+    await store.setDeleted(url, false, 2);
+    const open = await store.getPost(url);
+    expect(open?.properties).toEqual({ syndication: [nested, ...copies] });
+    const due = await store.claimRetractions(5000, 5);
+    expect(due.filter((row) => row.url === url)).toEqual([]);
+    await store.updateProperties(url, { content: ["v"] }, 3);
+    expect((await store.getPost(url))?.properties).toEqual({ content: ["v"] });
   });
 
   it("are kept when an update of an open post finds it deleted", async () => {

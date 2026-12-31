@@ -73,7 +73,8 @@ export interface MicropubStore {
    * Overwrite a live post's properties. Returns `false` if it is
    * unknown/deleted. `retract` are the fediverse copies that the post must lose,
    * recorded with the same write (see `claimRetractions`). Without it the post
-   * is open to the public, and keeps the copies that it still has.
+   * is open to the public, and keeps the copies that it still has: those that
+   * wait for a retraction go back to its `syndication`.
    */
   updateProperties(
     url: string,
@@ -94,9 +95,10 @@ export interface MicropubStore {
     values: readonly string[],
   ): Promise<boolean>;
   /**
-   * Take values out of one of a live post's properties, as atomic as
-   * `addPropertyValues`. A property with no value left is removed. Returns
-   * `false` if nothing changed.
+   * Take values out of one of a post's properties, as atomic as
+   * `addPropertyValues`, also when the post is deleted: a copy that is gone must
+   * not be there after an undelete. A property with no value left is removed.
+   * Returns `false` if nothing changed.
    */
   removePropertyValues(
     url: string,
@@ -230,8 +232,26 @@ export function createMicropubStore(env: MicropubStoreEnv): MicropubStore {
     now: number,
   ): D1PreparedStatement[] => {
     if (retract === undefined) {
-      // Only when the write found a live post: it changes no deleted one.
+      // Only when the write found a live post: it changes no deleted one. The
+      // row can be the only record of a copy, so the post gets the copy back.
       return [
+        db
+          .prepare(
+            `UPDATE posts SET properties = json_set(properties, '$.syndication', json((
+                 SELECT json_group_array(
+                          CASE WHEN type IN ('object', 'array')
+                               THEN json(value) ELSE value END)
+                   FROM (SELECT type, value
+                           FROM json_each(posts.properties, '$.syndication')
+                         UNION ALL
+                         SELECT 'text', object FROM micropub_retractions
+                           WHERE url = ?1 AND object NOT IN (
+                             SELECT value
+                               FROM json_each(posts.properties, '$.syndication'))))))
+               WHERE url = ?1 AND deleted = 0
+                 AND EXISTS (SELECT 1 FROM micropub_retractions WHERE url = ?1)`,
+          )
+          .bind(url),
         db
           .prepare(
             `DELETE FROM micropub_retractions WHERE url = ?1
@@ -329,7 +349,7 @@ export function createMicropubStore(env: MicropubStoreEnv): MicropubStore {
                                THEN json(je.value) ELSE je.value END)
                    FROM json_each(posts.properties, ?1) je
                    WHERE je.value NOT IN (SELECT value FROM json_each(?2)))))
-               WHERE url = ?3 AND deleted = 0
+               WHERE url = ?3
                  AND EXISTS (
                    SELECT 1 FROM json_each(posts.properties, ?1)
                      WHERE value IN (SELECT value FROM json_each(?2)))`,
@@ -338,7 +358,7 @@ export function createMicropubStore(env: MicropubStoreEnv): MicropubStore {
         db
           .prepare(
             `UPDATE posts SET properties = json_remove(properties, ?1)
-               WHERE url = ?2 AND deleted = 0
+               WHERE url = ?2
                  AND json_array_length(properties, ?1) = 0`,
           )
           .bind(path, url),

@@ -1720,7 +1720,7 @@ async function doUpdate(
  * URLs that are the actor's outbox objects) with a `Delete`, in the
  * background when `waitUntil` is available. They go on the list of open
  * retractions with the delete, so one that fails is tried again. A second delete
- * tries at once. Undelete does not republish them.
+ * tries at once what is still open. Undelete does not republish them.
  * A copy of a create's still-running syndication is not recorded yet:
  * `recordSyndication` then retracts it.
  */
@@ -1871,8 +1871,8 @@ export type MicropubScheduledHandler = (
 
 /**
  * Create the handler for a Cron Trigger that tries again to retract fediverse
- * copies. It is optional: each authorized request to the Micropub endpoint does
- * the same. With it, a copy does not wait for the next time that you post.
+ * copies. It is optional, so `catalog.json` does not declare it: each authorized
+ * request to the Micropub endpoint does the same. With it, a copy does not wait for the next time that you post.
  */
 export function createMicropubScheduled(
   config: MicropubConfig,

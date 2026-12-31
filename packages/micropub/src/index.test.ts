@@ -3290,7 +3290,7 @@ describe("@dwk/micropub fediverse syndication", () => {
           answer = up ? created : () => new Response("no", { status: 503 });
         };
         outbox(false);
-        return { ...all, act, post, outbox };
+        return { ...all, url, act, post, outbox };
       };
 
       it("tries a delete again with a later request, until it is done", async () => {
@@ -3315,6 +3315,17 @@ describe("@dwk/micropub fediverse syndication", () => {
         expect(await act("delete", { action: "delete" })).toMatchObject([
           RETRACTION,
         ]);
+      });
+
+      it("sends nothing with a second delete when the first one was enough", async () => {
+        const { act, outbox, url, syndicationOf } = await failing();
+        outbox(true);
+        expect(await act("delete", { action: "delete" })).toMatchObject([
+          RETRACTION,
+        ]);
+        expect(await act("delete", { action: "delete" })).toEqual([]);
+        await act("undelete", { action: "undelete" });
+        expect(await syndicationOf(url)).toBeUndefined();
       });
 
       it("tries again from a Cron Trigger", async () => {
@@ -3354,15 +3365,27 @@ describe("@dwk/micropub fediverse syndication", () => {
           { action: "update", replace: { visibility: ["private"] } },
           { action: "update", replace: { visibility: ["public"] } },
         ],
+        [
+          "update",
+          {
+            action: "update",
+            replace: { visibility: ["private"], syndication: [] },
+          },
+          { action: "update", replace: { visibility: ["public"] } },
+        ],
       ])(
         "keeps the copy of a post that an %s opened again",
         async (scope, close, open) => {
-          const { act, post, outbox } = await failing();
+          const { act, post, outbox, url, syndicationOf } = await failing();
           expect(await act(close.action, close)).toMatchObject([RETRACTION]);
           outbox(true);
           expect(await act(scope, open)).toEqual([]);
           await wait();
           expect(await post()).toEqual([]);
+          expect(await syndicationOf(url)).toEqual([OBJECT]);
+          expect(await act("delete", { action: "delete" })).toMatchObject([
+            RETRACTION,
+          ]);
         },
       );
 
@@ -3379,7 +3402,10 @@ describe("@dwk/micropub fediverse syndication", () => {
         expect(await post()).toMatchObject([RETRACTION]);
       });
 
-      it("tries again for a copy that was on its way during the delete", async () => {
+      it.each([
+        ["tries again for a copy that was on its way during the delete", false],
+        ["knows such a copy again after an undelete", true],
+      ])("%s", async (_name, undelete) => {
         let publish = (): void => {};
         const published = new Promise<void>((resolve) => {
           publish = resolve;
@@ -3398,6 +3424,15 @@ describe("@dwk/micropub fediverse syndication", () => {
         await Promise.all(waited);
         expect(calls).toMatchObject([{ kind: "note" }, RETRACTION]);
         up = true;
+        if (undelete) {
+          await send("undelete", { action: "undelete", url });
+          await Promise.all(waited);
+          expect(calls).toHaveLength(2);
+          await send("delete", { action: "delete", url });
+          await Promise.all(waited);
+          expect(calls.slice(2)).toMatchObject([RETRACTION]);
+          return;
+        }
         await wait();
         await send("create", {
           type: ["h-entry"],
