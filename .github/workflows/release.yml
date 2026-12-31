@@ -151,8 +151,13 @@ jobs:
               echo "$name@$version is on npm already; skipping."
               continue
             fi
-            npm publish "./$file" --tag "$tag" --access "$access" \
-              --provenance --ignore-scripts
+            if ! npm publish "./$file" --tag "$tag" --access "$access" \
+              --provenance --ignore-scripts 2>&1 | tee publish.log; then
+              # `npm view` can be some minutes behind a publish that succeeded.
+              grep -qi 'cannot publish over the previously published' publish.log ||
+                exit 1
+              echo "$name@$version is on npm already; skipping."
+            fi
           done 3< plan.tsv
 
   tag:

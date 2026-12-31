@@ -313,7 +313,7 @@ For a package with no stable release, the meaningful tag is **`latest`** — it
 should equal the version you just released (`beta` stays pinned at
 `0.1.0-beta.0` and is not advanced; see the dist-tag gotcha). If `npm view` 404s or shows the old version for a package you
 _just_ published, give it a minute — registry GET-propagation lags. Confirm the
-run's **Publish to npm** step listed it as `published successfully`, and check the
+run's **Publish to npm** step has the line `+ @dwk/<pkg>@<version>`, and check the
 published **version list** (`npm view @dwk/<pkg> versions`) which updates before
 the dist-tag pointer does.
 
@@ -323,8 +323,8 @@ the dist-tag pointer does.
   successful publish, `npm view` / a direct `curl https://registry.npmjs.org/...`
   may 404 for minutes even though the publish succeeded. Sanity-check your read
   path against a known-public package (e.g. `@types/node` → 200) before
-  concluding a publish failed. Trust the workflow's `published successfully`
-  line first.
+  concluding a publish failed. Trust the `+ @dwk/<pkg>@<version>` line of the
+  workflow first.
 - **Dist-tags: betas land on `latest`, not `beta`.** In pre mode, `changeset
 publish` sends packages that have _never had a stable release_ to the `latest`
   dist-tag (it only uses the pre-mode `beta` tag for packages that already have a
