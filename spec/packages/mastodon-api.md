@@ -108,8 +108,16 @@ else under `/api/` answers `404` with Mastodon's error shape
   isolated audience (no other package accepts them), hashed at rest, RFC 7009
   revocable. Scopes are recorded as requested and **echoed as granted, never
   narrowed**; enforcement of a scope is at the endpoint, not by narrowing the
-  grant (see [Scopes](#scopes)). The exception's blast radius is **read-only by default** — see the
-  Write surface below for how it widens when a deployment opts in.
+  grant (see [Scopes](#scopes)). The exception's blast radius is **read-only by
+  default** — see the Write surface below for how it widens when a deployment
+  opts in.
+- **The owner can end the access of an app** without its token:
+  `createAppAccess(env, { streams })` has `list()`, the approved apps with their
+  name, website, scopes and last approval, and `revoke(clientId)`, which revokes
+  all the tokens and codes of the app, deletes its push subscriptions, and closes
+  its live connections. A deployment MUST show it only on a page of the owner,
+  and escape the name and the website, which are text from the app (the website is
+  an `http:` or `https:` URL, or `null`). The package has no route for it.
 
 ## Reported version
 
@@ -500,6 +508,8 @@ same.
 - **Limits:** a title has 256 characters at most and a keyword 512, as in
   Mastodon. Extra spaces go: a phone adds one after a word that it suggests, and
   the text of a post has none. Only a post that the backend holds can be added to a filter.
+  There can be 100 filters, and 500 keywords in all of them together; more is
+  `422`. Each page of posts is compared with all of them.
 - Parameters come from the query, a form or JSON. Ice Cubes puts a new keyword in
   the query of its `POST`.
 

@@ -91,6 +91,20 @@ the owner's writes, the tokens are accepted by no other package, and RFC 7009
 revocation is the lifecycle. See
 `spec/mastodon-client-api.md`.
 
+To see the apps that you approved, and to end the access of one (for example after
+the loss of a phone), call this from a page that only you can open:
+
+```ts
+import { createAppAccess } from "@dwk/mastodon-api";
+
+const access = createAppAccess(env, { streams: backend.streams });
+const apps = await access.list(); // clientId, name, website, scopes, approvedAt
+await access.revoke(clientId); // on every device
+```
+
+The name and the website are text from the app: escape them. The website is an
+`http:` or `https:` URL, or `null`.
+
 An app reads only what you approved: each route checks
 [Mastodon's scope](https://docs.joinmastodon.org/api/oauth-scopes/) for it, and
 answers `403` without it. For example, an app with only `push` cannot read your

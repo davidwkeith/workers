@@ -16,8 +16,12 @@ import type { FilterRecord } from "./filter-store.js";
 export interface StatusFilter {
   /** Its `Filter` entity, without the keywords and the posts. */
   readonly entity: Readonly<Record<string, unknown>>;
-  /** Finds any of its keywords, or `null` when it has none. */
-  readonly pattern: RegExp | null;
+  readonly keywords: readonly {
+    /** The keyword in the form of {@link folded}. */
+    readonly folded: string;
+    /** It as a regular expression, made at the first text that contains it. */
+    readonly pattern: () => RegExp;
+  }[];
   readonly statusIds: ReadonlySet<string>;
 }
 
@@ -45,13 +49,20 @@ const ENDS_WITH_WORD = new RegExp(`${WORD}$`, "u");
  * in Mastodon, that is asked only at an end that is a letter itself, so `#web`
  * and `:-)` work as whole words too.
  */
-function keywordSource(keyword: string, wholeWord: boolean): string {
+function keywordPattern(keyword: string, wholeWord: boolean): RegExp {
   const text = keyword.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&");
-  if (!wholeWord) return text;
-  const before = STARTS_WITH_WORD.test(keyword) ? `(?<!${WORD})` : "";
-  const after = ENDS_WITH_WORD.test(keyword) ? `(?!${WORD})` : "";
-  return `${before}${text}${after}`;
+  const isWordAt = (end: RegExp) => wholeWord && end.test(keyword);
+  const before = isWordAt(STARTS_WITH_WORD) ? `(?<!${WORD})` : "";
+  const after = isWordAt(ENDS_WITH_WORD) ? `(?!${WORD})` : "";
+  return new RegExp(`${before}${text}${after}`, "iu");
 }
+
+/**
+ * A text in which upper and lower case are the same. Both steps are necessary:
+ * some letters have two lower case forms, and others two upper case ones. It
+ * finds at least what a regular expression with the flag `i` finds.
+ */
+const folded = (text: string): string => text.toLowerCase().toUpperCase();
 
 /** The filters that apply at `now` (milliseconds since the epoch). */
 export function activeFilters(
@@ -62,19 +73,34 @@ export function activeFilters(
     .filter(({ expiresAt }) => expiresAt === null || expiresAt > now)
     .map((filter) => ({
       entity: filterEntity(filter),
-      pattern:
-        filter.keywords.length > 0
-          ? new RegExp(
-              filter.keywords
-                .map(({ keyword, wholeWord }) =>
-                  keywordSource(keyword, wholeWord),
-                )
-                .join("|"),
-              "iu",
-            )
-          : null,
+      keywords: filter.keywords.map(({ keyword, wholeWord }) => {
+        let pattern: RegExp | undefined;
+        return {
+          folded: folded(keyword),
+          pattern: () => (pattern ??= keywordPattern(keyword, wholeWord)),
+        };
+      }),
       statusIds: new Set(filter.statuses.map(({ statusId }) => statusId)),
     }));
+}
+
+/**
+ * What of the text one of the keywords matches first; of two at the same place,
+ * the first keyword. Few keywords are in a text, and a regular expression costs
+ * much more than a search for plain text, so only those that the text contains
+ * use theirs.
+ */
+function firstMatch(
+  keywords: StatusFilter["keywords"],
+  text: { readonly original: string; readonly folded: string },
+): string | undefined {
+  let first: RegExpExecArray | undefined;
+  for (const keyword of keywords) {
+    if (!text.folded.includes(keyword.folded)) continue;
+    const match = keyword.pattern().exec(text.original);
+    if (match && (!first || match.index < first.index)) first = match;
+  }
+  return first?.[0];
 }
 
 /**
@@ -88,9 +114,16 @@ export function filterResults(
   text: () => string,
   ids: readonly string[],
 ): Record<string, unknown>[] {
-  let searched: string | undefined;
-  return filters.flatMap(({ entity, pattern, statusIds }) => {
-    const keyword = pattern?.exec((searched ??= text()))?.[0];
+  let searched: { original: string; folded: string } | undefined;
+  const search = () => {
+    const original = text();
+    return { original, folded: folded(original) };
+  };
+  return filters.flatMap(({ entity, keywords, statusIds }) => {
+    const keyword =
+      keywords.length > 0
+        ? firstMatch(keywords, (searched ??= search()))
+        : undefined;
     const statuses = ids.filter((id) => statusIds.has(id));
     if (keyword === undefined && statuses.length === 0) return [];
     return [

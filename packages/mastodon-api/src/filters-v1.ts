@@ -14,6 +14,7 @@ import type {
   KeywordRecord,
 } from "./filter-store.js";
 import {
+  checkRoom,
   filterHandler,
   findKeyword,
   invalid,
@@ -81,12 +82,12 @@ const get: FilterRoute = async ({ filters }, id) => {
   return found && v1Entity(found.filter, found.keyword);
 };
 
-const create: FilterRoute = async ({ ctx, store }) => {
+const create: FilterRoute = async ({ ctx, store, filters }) => {
   const params = await readParams(ctx);
   const settings = newSettings(readV1Settings(params, params["phrase"]));
-  const filterId = await store.create(settings, [
-    newKeyword(readV1Keyword(params)),
-  ]);
+  const newWord = newKeyword(readV1Keyword(params));
+  checkRoom(filters, { filters: 1, keywords: 1 });
+  const filterId = await store.create(settings, [newWord]);
   const filter = (await store.list()).find(({ id }) => id === filterId);
   const [keyword] = filter?.keywords ?? [];
   return filter && keyword && v1Entity(filter, keyword);
