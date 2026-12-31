@@ -6,6 +6,7 @@ import {
   createMicropub,
   createMicropubContactStore,
   createMicropubMediaStore,
+  createMicropubScheduled,
   createMicropubStore,
   createMicropubVenueStore,
 } from "./index.js";
@@ -2997,10 +2998,11 @@ describe("@dwk/micropub fediverse syndication", () => {
 
     expect(res.status).toBe(201);
     expect(elapsed).toBeLessThan(500);
-    expect(waited).toHaveLength(1);
+    // The syndication, and the look for open retractions.
+    expect(waited).toHaveLength(2);
 
     resolveSyndication();
-    await waited[0];
+    await Promise.all(waited);
   });
 
   it("links the copy back to the post and records it as the post's syndication", async () => {
@@ -3140,20 +3142,21 @@ describe("@dwk/micropub fediverse syndication", () => {
     const setup = (answer: () => Response | Promise<Response>) => {
       const calls: Record<string, unknown>[] = [];
       const waited: Promise<unknown>[] = [];
-      const fediverseHandler = createMicropub({
+      const config = {
         baseUrl: BASE,
         me: ME,
         fediverse: {
           publishUrl: "https://social.example/users/alice/publish",
           publishToken: "s3cret",
-          fetch: async (_input, init) => {
+          fetch: async (_input: unknown, init?: RequestInit) => {
             calls.push(
               JSON.parse(String(init?.body)) as Record<string, unknown>,
             );
             return answer();
           },
         },
-      });
+      };
+      const fediverseHandler = createMicropub(config);
       const send = async (scope: string, body: unknown) => {
         const auth = await authHeaders(
           await mintToken(scope),
@@ -3189,7 +3192,7 @@ describe("@dwk/micropub fediverse syndication", () => {
       const syndicationOf = async (url: string) =>
         (await createMicropubStore(harness).getPost(url))?.properties
           .syndication;
-      return { calls, waited, send, create, syndicationOf };
+      return { config, calls, waited, send, create, syndicationOf };
     };
     const created = () =>
       Response.json({ object: { id: OBJECT } }, { status: 201 });
@@ -3257,6 +3260,152 @@ describe("@dwk/micropub fediverse syndication", () => {
         { type: "Delete", object: { id: OBJECT, type: "Tombstone" } },
       ]);
       expect(await syndicationOf(url)).toBeUndefined();
+    });
+
+    describe("when the outbox gave an error", () => {
+      const RETRACTION = {
+        type: "Delete",
+        object: { id: OBJECT, type: "Tombstone" },
+      };
+      /** Make each open retraction due, as if a day passed. */
+      const wait = () =>
+        harness.MICROPUB_DB.prepare(
+          "UPDATE micropub_retractions SET next_at = 0",
+        ).run();
+      const failing = async () => {
+        let answer: () => Response = created;
+        const all = setup(() => answer());
+        const url = await all.create({});
+        await Promise.all(all.waited);
+        const act = async (scope: string, body: Record<string, unknown>) => {
+          all.calls.length = 0;
+          const res = await all.send(scope, { url, ...body });
+          expect(res.ok).toBe(true);
+          await Promise.all(all.waited);
+          return all.calls;
+        };
+        const post = () =>
+          act("create", { type: ["h-entry"], properties: { content: ["x"] } });
+        const outbox = (up: boolean) => {
+          answer = up ? created : () => new Response("no", { status: 503 });
+        };
+        outbox(false);
+        return { ...all, act, post, outbox };
+      };
+
+      it("tries a delete again with a later request, until it is done", async () => {
+        const { act, post, outbox } = await failing();
+        expect(await act("delete", { action: "delete" })).toMatchObject([
+          RETRACTION,
+        ]);
+        expect(await post()).toEqual([]); // Not due yet.
+        await wait();
+        expect(await post()).toMatchObject([RETRACTION]);
+        outbox(true);
+        await wait();
+        expect(await post()).toMatchObject([RETRACTION]);
+        await wait();
+        expect(await post()).toEqual([]);
+      });
+
+      it("tries at once with a second delete", async () => {
+        const { act, outbox } = await failing();
+        await act("delete", { action: "delete" });
+        outbox(true);
+        expect(await act("delete", { action: "delete" })).toMatchObject([
+          RETRACTION,
+        ]);
+      });
+
+      it("tries again from a Cron Trigger", async () => {
+        const { config, act, calls, outbox } = await failing();
+        await act("delete", { action: "delete" });
+        outbox(true);
+        await wait();
+        calls.length = 0;
+        const run = () =>
+          createMicropubScheduled(config)(
+            {} as ScheduledController,
+            harness,
+            ctx,
+          );
+        await run();
+        await wait();
+        await run();
+        expect(calls).toMatchObject([RETRACTION]);
+      });
+
+      it("tries again for an update that also took the copy off the post", async () => {
+        const { act, post, outbox } = await failing();
+        const res = await act("update", {
+          action: "update",
+          replace: { visibility: ["private"], syndication: [] },
+        });
+        expect(res).toMatchObject([RETRACTION]);
+        outbox(true);
+        await wait();
+        expect(await post()).toMatchObject([RETRACTION]);
+      });
+
+      it.each([
+        ["undelete", { action: "delete" }, { action: "undelete" }],
+        [
+          "update",
+          { action: "update", replace: { visibility: ["private"] } },
+          { action: "update", replace: { visibility: ["public"] } },
+        ],
+      ])(
+        "keeps the copy of a post that an %s opened again",
+        async (scope, close, open) => {
+          const { act, post, outbox } = await failing();
+          expect(await act(close.action, close)).toMatchObject([RETRACTION]);
+          outbox(true);
+          expect(await act(scope, open)).toEqual([]);
+          await wait();
+          expect(await post()).toEqual([]);
+        },
+      );
+
+      it("tries a private post again after an undelete", async () => {
+        const { act, post, outbox } = await failing();
+        await act("update", {
+          action: "update",
+          replace: { visibility: ["private"] },
+        });
+        await act("delete", { action: "delete" });
+        await act("undelete", { action: "undelete" });
+        outbox(true);
+        await wait();
+        expect(await post()).toMatchObject([RETRACTION]);
+      });
+
+      it("tries again for a copy that was on its way during the delete", async () => {
+        let publish = (): void => {};
+        const published = new Promise<void>((resolve) => {
+          publish = resolve;
+        });
+        let up = false;
+        const { calls, waited, send, create } = setup(async () => {
+          if (calls.length === 1) {
+            await published;
+            return created();
+          }
+          return up ? created() : new Response("no", { status: 503 });
+        });
+        const url = await create({});
+        await send("delete", { action: "delete", url });
+        publish();
+        await Promise.all(waited);
+        expect(calls).toMatchObject([{ kind: "note" }, RETRACTION]);
+        up = true;
+        await wait();
+        await send("create", {
+          type: ["h-entry"],
+          properties: { content: ["x"] },
+        });
+        await Promise.all(waited);
+        expect(calls.slice(2)).toMatchObject([RETRACTION]);
+      });
     });
 
     it.each(["update", "delete"])(

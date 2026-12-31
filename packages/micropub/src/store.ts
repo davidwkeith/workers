@@ -45,6 +45,14 @@ export interface SourceListQuery {
   readonly lookahead?: boolean;
 }
 
+/** A fediverse copy that is still to be retracted. */
+export interface OpenRetraction {
+  /** The copy: an object IRI in the actor's outbox. */
+  readonly object: string;
+  /** The post that it is a copy of. */
+  readonly url: string;
+}
+
 /** Storage interface over published posts. */
 export interface MicropubStore {
   /** Create the schema if absent. Idempotent. */
@@ -61,11 +69,17 @@ export interface MicropubStore {
   }): Promise<boolean>;
   /** Read a post (including soft-deleted ones), or `null` if unknown. */
   getPost(url: string): Promise<PostRecord | null>;
-  /** Overwrite a live post's properties. Returns `false` if it is unknown/deleted. */
+  /**
+   * Overwrite a live post's properties. Returns `false` if it is
+   * unknown/deleted. `retract` are the fediverse copies that the post must lose,
+   * recorded with the same write (see `claimRetractions`). Without it the post
+   * is open to the public, and keeps the copies that it still has.
+   */
   updateProperties(
     url: string,
     properties: Record<string, unknown[]>,
     now: number,
+    retract?: readonly string[],
   ): Promise<boolean>;
   /**
    * Append values to one of a live post's properties, skipping any it already
@@ -89,8 +103,36 @@ export interface MicropubStore {
     property: string,
     values: readonly string[],
   ): Promise<boolean>;
-  /** Set a post's soft-delete flag. Returns `false` if the URL is unknown. */
-  setDeleted(url: string, deleted: boolean, now: number): Promise<boolean>;
+  /**
+   * Set a post's soft-delete flag. Returns `false` if the URL is unknown.
+   * `retract` as for `updateProperties`.
+   */
+  setDeleted(
+    url: string,
+    deleted: boolean,
+    now: number,
+    retract?: readonly string[],
+  ): Promise<boolean>;
+  /**
+   * Record fediverse copies to retract. The caller tries at once, so the first
+   * further try is due a minute after `now`.
+   */
+  addRetractions(
+    url: string,
+    objects: readonly string[],
+    now: number,
+  ): Promise<void>;
+  /**
+   * Take up to `limit` retractions that are due, oldest first. The next try of
+   * each is set in the same write, later each time and at most a day away, so no
+   * other request takes it, and one that fails or stops is tried again.
+   */
+  claimRetractions(
+    now: number,
+    limit: number,
+  ): Promise<readonly OpenRetraction[]>;
+  /** Forget retractions that are done. */
+  removeRetractions(objects: readonly string[]): Promise<void>;
   /**
    * Distinct string `category` (tag) values across all live posts, for the
    * `q=category` autocomplete extension. `filter` narrows to values that
@@ -123,7 +165,19 @@ const TABLES = [
  )`,
   "CREATE INDEX IF NOT EXISTS posts_live_created_url ON posts (deleted, created_at, url)",
   "CREATE INDEX IF NOT EXISTS posts_live_type_created_url ON posts (deleted, type, created_at, url)",
+  `CREATE TABLE IF NOT EXISTS micropub_retractions (
+   object TEXT PRIMARY KEY,
+   url TEXT NOT NULL,
+   attempts INTEGER NOT NULL DEFAULT 1,
+   next_at INTEGER NOT NULL
+ )`,
+  "CREATE INDEX IF NOT EXISTS micropub_retractions_next ON micropub_retractions (next_at)",
 ];
+
+/** Seconds until the second try of a retraction. It doubles with each try. */
+const RETRACTION_RETRY_SECONDS = 60;
+/** The longest time between two tries. */
+const RETRACTION_RETRY_MAX_SECONDS = 86_400;
 
 interface PostRow {
   readonly url: string;
@@ -155,6 +209,39 @@ export function createMicropubStore(env: MicropubStoreEnv): MicropubStore {
     throw new Error("@dwk/micropub: missing required D1 binding `MICROPUB_DB`");
   }
   const db = env.MICROPUB_DB;
+
+  const insertRetractions = (
+    url: string,
+    objects: readonly string[],
+    now: number,
+  ): D1PreparedStatement =>
+    db
+      .prepare(
+        `INSERT INTO micropub_retractions (object, url, next_at)
+           SELECT value, ?1, ?2 FROM json_each(?3) WHERE true
+         ON CONFLICT (object) DO UPDATE SET next_at = excluded.next_at`,
+      )
+      .bind(url, now + RETRACTION_RETRY_SECONDS, JSON.stringify(objects));
+
+  /** What a write of a post does to the open retractions of its copies. */
+  const retractionsOf = (
+    url: string,
+    retract: readonly string[] | undefined,
+    now: number,
+  ): D1PreparedStatement[] => {
+    if (retract === undefined) {
+      // Only when the write found a live post: it changes no deleted one.
+      return [
+        db
+          .prepare(
+            `DELETE FROM micropub_retractions WHERE url = ?1
+               AND EXISTS (SELECT 1 FROM posts WHERE url = ?1 AND deleted = 0)`,
+          )
+          .bind(url),
+      ];
+    }
+    return retract.length > 0 ? [insertRetractions(url, retract, now)] : [];
+  };
 
   return {
     async init() {
@@ -190,16 +277,18 @@ export function createMicropubStore(env: MicropubStoreEnv): MicropubStore {
       return row ? rowToRecord(row) : null;
     },
 
-    async updateProperties(url, properties, now) {
+    async updateProperties(url, properties, now, retract) {
       await ensureTables(db, TABLES);
-      const result = await db
-        .prepare(
-          `UPDATE posts SET properties = ?, updated_at = ?
-             WHERE url = ? AND deleted = 0`,
-        )
-        .bind(JSON.stringify(properties), now, url)
-        .run();
-      return result.meta.changes > 0;
+      const [updated] = await db.batch([
+        db
+          .prepare(
+            `UPDATE posts SET properties = ?, updated_at = ?
+               WHERE url = ? AND deleted = 0`,
+          )
+          .bind(JSON.stringify(properties), now, url),
+        ...retractionsOf(url, retract, now),
+      ]);
+      return updated!.meta.changes > 0;
     },
 
     async addPropertyValues(url, property, values) {
@@ -257,13 +346,55 @@ export function createMicropubStore(env: MicropubStoreEnv): MicropubStore {
       return changed!.meta.changes > 0;
     },
 
-    async setDeleted(url, deleted, now) {
+    async setDeleted(url, deleted, now, retract) {
       await ensureTables(db, TABLES);
-      const result = await db
-        .prepare(`UPDATE posts SET deleted = ?, updated_at = ? WHERE url = ?`)
-        .bind(deleted ? 1 : 0, now, url)
+      const [updated] = await db.batch([
+        db
+          .prepare(`UPDATE posts SET deleted = ?, updated_at = ? WHERE url = ?`)
+          .bind(deleted ? 1 : 0, now, url),
+        ...retractionsOf(url, retract, now),
+      ]);
+      return updated!.meta.changes > 0;
+    },
+
+    async addRetractions(url, objects, now) {
+      if (objects.length === 0) return;
+      await ensureTables(db, TABLES);
+      await insertRetractions(url, objects, now).run();
+    },
+
+    async claimRetractions(now, limit) {
+      await ensureTables(db, TABLES);
+      const { results } = await db
+        .prepare(
+          `UPDATE micropub_retractions
+              SET next_at = ?1 + MIN(?2 << MIN(attempts, 20), ?3),
+                  attempts = attempts + 1
+            WHERE object IN (
+              SELECT object FROM micropub_retractions
+               WHERE next_at <= ?1 ORDER BY next_at LIMIT ?4)
+          RETURNING object, url`,
+        )
+        .bind(
+          now,
+          RETRACTION_RETRY_SECONDS,
+          RETRACTION_RETRY_MAX_SECONDS,
+          limit,
+        )
+        .all<OpenRetraction>();
+      return results;
+    },
+
+    async removeRetractions(objects) {
+      if (objects.length === 0) return;
+      await ensureTables(db, TABLES);
+      await db
+        .prepare(
+          `DELETE FROM micropub_retractions
+             WHERE object IN (SELECT value FROM json_each(?))`,
+        )
+        .bind(JSON.stringify(objects))
         .run();
-      return result.meta.changes > 0;
     },
 
     async listCategories(options = {}) {

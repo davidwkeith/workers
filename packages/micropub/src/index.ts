@@ -17,9 +17,15 @@
  * @packageDocumentation
  */
 
-export { createMicropub, absoluteUrl, publishPost } from "./handler.js";
+export {
+  createMicropub,
+  createMicropubScheduled,
+  absoluteUrl,
+  publishPost,
+} from "./handler.js";
 export type {
   MicropubEnv,
+  MicropubScheduledHandler,
   MicropubHandler,
   PublishPostResult,
 } from "./handler.js";
@@ -47,6 +53,7 @@ export {
   deliverFediversePost,
   syndicateEntry,
   retractFediverseCopies,
+  ownFediverseCopies,
   fediverseActorUrls,
   type FediverseSyndicationConfig,
   type FediversePost,
@@ -58,6 +65,7 @@ export {
   createMicropubStore,
   recordToMf2,
   type MicropubStore,
+  type OpenRetraction,
   type MicropubStoreEnv,
   type PostRecord,
   type SourceListQuery,

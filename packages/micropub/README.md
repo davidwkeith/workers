@@ -128,6 +128,19 @@ createMicropub({
 });
 ```
 
+When the outbox does not take a retraction, the endpoint keeps it in `MICROPUB_DB`
+and tries again with a later authorized request, more and more time apart and at
+most a day. So that a copy does not wait for the next time that you post, also call
+`createMicropubScheduled` with the same config from a
+[Cron Trigger](https://developers.cloudflare.com/workers/configuration/cron-triggers/):
+
+```ts
+export default {
+  fetch: createMicropub(config),
+  scheduled: createMicropubScheduled(config),
+};
+```
+
 See [`spec/fediverse-interop.md`](../../spec/fediverse-interop.md) (Capability 3).
 
 Every request is authorized by an IndieAuth access token whose scope gates the

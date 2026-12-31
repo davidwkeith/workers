@@ -361,6 +361,20 @@ export function fediverseActorUrls(config: FediverseSyndicationConfig): {
   return { actor, outbox: config.outboxUrl ?? `${actor}/outbox` };
 }
 
+/**
+ * The `syndication` URLs that are the actor's own outbox objects: the copies
+ * that a retraction can take back.
+ */
+export function ownFediverseCopies(
+  config: FediverseSyndicationConfig,
+  syndication: readonly unknown[],
+): string[] {
+  const { outbox } = fediverseActorUrls(config);
+  return syndication.filter(
+    (s): s is string => typeof s === "string" && s.startsWith(`${outbox}/`),
+  );
+}
+
 /** One retraction attempt's outcome, for logging. */
 export interface RetractionResult {
   readonly object: string;
@@ -381,9 +395,7 @@ export async function retractFediverseCopies(
   logger?: Logger,
 ): Promise<RetractionResult[]> {
   const { actor, outbox } = fediverseActorUrls(config);
-  const copies = syndication.filter(
-    (s): s is string => typeof s === "string" && s.startsWith(`${outbox}/`),
-  );
+  const copies = ownFediverseCopies(config, syndication);
   const fetchImpl = config.fetch ?? fetch;
   return Promise.all(
     copies.map(async (object): Promise<RetractionResult> => {
