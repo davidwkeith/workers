@@ -454,7 +454,7 @@ async function handleToken(
     });
     return oauthError(
       "invalid_scope",
-      "the authorization has no scope, so it gives no access token: start a new authorization, with a scope, or exchange its code at the authorization endpoint",
+      "the authorization has no scope, so it gives no access token, and the authorization code is now spent: start a new authorization, and either request a scope or exchange the new code at the authorization endpoint",
     );
   }
 

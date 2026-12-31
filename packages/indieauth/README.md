@@ -39,7 +39,9 @@ import { createIndieAuth } from "@dwk/indieauth";
 
 const indieauth = createIndieAuth({
   baseUrl: "https://example.com",
-  scopesSupported: ["create", "update", "media"],
+  // The scopes of your resource servers; any other is dropped from the token.
+  // `@dwk/microsub` needs `read`, `follow` and `channels`.
+  scopesSupported: ["create", "update", "media", "read", "follow", "channels"],
   // The library owns all protocol mechanics; you own authentication + consent.
   async approveAuthorization(req) {
     const user = await authenticateCurrentUser(req); // your concern
@@ -111,6 +113,14 @@ if (result.valid && result.claims.cnf) {
 }
 ```
 
+With `audience`, a token without an `aud` is refused. To accept it too, leave
+`audience` out and check the claims: `tokenIsForResource(result.claims, [url])`
+is `true` for a token without an `aud`, and for one that names `url` or a base URL
+of it on the same origin.
+
+An authorization with no scope gives no access token (`invalid_scope`): it is a
+sign-in only, which the client finishes at the authorization endpoint.
+
 ### Bearer tokens (opt-in)
 
 Every token is DPoP-bound by default. For IndieWeb clients that predate DPoP,
@@ -122,7 +132,7 @@ createIndieAuth({
   // ...
   bearerTokens: {
     lifetimeSeconds: 3600, // default and maximum: accessTokenLifetimeSeconds
-    scopes: ["create", "update", "media"], // default: scopesSupported
+    scopes: ["create", "update", "media", "read"], // default: scopesSupported
   },
 });
 ```

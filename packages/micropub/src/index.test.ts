@@ -281,6 +281,27 @@ describe("@dwk/micropub queries", () => {
     expect(await status(MICROPUB, "create", ["https://pod.example/"])).toBe(
       401,
     );
+    // The media endpoint also takes a token for the Micropub endpoint, where a
+    // client starts, but not the other way round.
+    const upload = async (audience: string[]) => {
+      const minted = await mintToken("media", ME, audience);
+      const body = new FormData();
+      body.set("file", new File(["hi"], "hi.txt", { type: "text/plain" }));
+      const res = await handler(
+        new Request(MEDIA, {
+          method: "POST",
+          headers: await authHeaders(minted, "POST", MEDIA),
+          body,
+        }),
+        harness,
+        ctx,
+      );
+      return res.status;
+    };
+    expect(await upload([MEDIA])).toBe(201);
+    expect(await upload([MICROPUB])).toBe(201);
+    expect(await upload(["https://pod.example/"])).toBe(401);
+    expect(await status(MICROPUB, "create", [MEDIA])).toBe(401);
   });
 
   it("rejects an unauthenticated query", async () => {
