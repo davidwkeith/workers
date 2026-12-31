@@ -143,7 +143,8 @@ describe("a table from an earlier version", () => {
     expect(await trips(() => inbox().list())).toBe(1);
     await inbox().store({ ...mention, content: "new" });
     expect((await inbox().list())[0]?.content).toBe("new");
-    // The limit of new mentions a day counts them by this index.
+    // The daily limit counts by the first one, and the list of a page reads by the
+    // second one.
     const { results } = await db
       .prepare("PRAGMA index_list(wm_old_read)")
       .all<{ name: string }>();
