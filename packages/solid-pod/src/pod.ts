@@ -1312,10 +1312,13 @@ export class SolidPodObject extends DurableObject<SolidPodEnv> {
         preconditions: WritePreconditions,
         contentLength: number | null = null,
       ): Promise<WriteOutcome> => {
-        if (!this.#hasExistingParent(store, path)) {
-          throw new WebdavResourceConflict("missing parent collection");
-        }
-        const existed = store.head(path) !== null;
+        const isNew = (): boolean => {
+          if (!this.#hasExistingParent(store, path)) {
+            throw new WebdavResourceConflict("missing parent collection");
+          }
+          return store.head(path) === null;
+        };
+        const existed = !isNew();
         try {
           await this.#writeResolvedBody(
             store,
@@ -1324,7 +1327,8 @@ export class SolidPodObject extends DurableObject<SolidPodEnv> {
             body,
             contentType,
             contentLength,
-            webdavPreconditions(preconditions, () => store.head(path) === null),
+            // Again in the transaction: the parent can go while the body arrives.
+            webdavPreconditions(preconditions, isNew),
           );
         } catch (error) {
           throw mapStoreError(error);
