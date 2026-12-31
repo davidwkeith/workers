@@ -1,8 +1,9 @@
-import { env } from "cloudflare:test";
+import { env, runInDurableObject } from "cloudflare:test";
 import { beforeAll, describe, expect, it } from "vitest";
 
 import type { CalendarEvent } from "@dwk/calendar";
 import { parseTurtle, quadToStored, serialize, storedToQuad } from "@dwk/rdf";
+import { LockStore, resolveLockPolicy } from "@dwk/webdav";
 
 import {
   calendarEventToQuads,
@@ -1203,6 +1204,117 @@ describe("@dwk/solid-pod If-Match", () => {
       headers: { "content-type": TURTLE, "if-none-match": "*" },
     });
     expect(again.status).toBe(412);
+  });
+});
+
+describe("@dwk/solid-pod and a WebDAV lock", () => {
+  const PATCH = `_:p a <http://www.w3.org/ns/solid/terms#InsertDeletePatch> ;
+  <http://www.w3.org/ns/solid/terms#inserts> { <#x> <#y> <#z> . } .`;
+  const owner = (body?: string, headers: Record<string, string> = {}) => ({
+    webid: OWNER,
+    ...(body === undefined ? {} : { body }),
+    headers: { "content-type": TURTLE, ...headers },
+  });
+  /** Lock `path` as a WebDAV client does, and return the lock token. */
+  const lock = (pod: Pod, path: string, depth: "0" | "infinity" = "0") =>
+    runInDurableObject(
+      testEnv.POD.get(testEnv.POD.idFromName(pod.base)),
+      (_instance, state) => {
+        const taken = new LockStore(
+          state.storage.sql,
+          resolveLockPolicy(),
+        ).acquire({
+          path,
+          depth,
+          scope: "exclusive",
+          ownerHref: "",
+          webid: OWNER,
+          timeoutSeconds: 600,
+        });
+        if (!taken.ok) throw new Error("no lock");
+        return taken.lock.token;
+      },
+    );
+
+  it.each([
+    ["PUT", "/doc", owner("<#a> <#b> <#new> .")],
+    ["PATCH", "/doc", owner(PATCH, { "content-type": "text/n3" })],
+    ["DELETE", "/doc", owner()],
+  ])("refuses a %s without the lock token", async (method, path, init) => {
+    const pod = freshPod();
+    await pod.send("PUT", path, owner("<#a> <#b> <#old> ."));
+    const token = await lock(pod, path);
+    const jti = crypto.randomUUID();
+
+    const refused = await pod.send(method, path, { ...init, jti });
+    expect(refused.status).toBe(423);
+    const kept = await pod.send("GET", path, { webid: OWNER });
+    expect(await kept.text()).toMatch(/#old>?\s*\.\s*$/);
+
+    // The refusal did not use up the proof.
+    const headers = { ...init.headers, if: `(<${token}>)` };
+    const keyed = await pod.send(method, path, { ...init, headers, jti });
+    expect(keyed.status).toBe(204);
+  });
+
+  it("refuses a new resource in a locked container, but not its .acl", async () => {
+    const pod = freshPod();
+    await pod.send("PUT", "/box/", owner(""));
+    const token = await lock(pod, "/box/", "infinity");
+    expect((await pod.send("POST", "/box/", owner(""))).status).toBe(423);
+    expect((await pod.send("PUT", "/box/a", owner(""))).status).toBe(423);
+    expect((await pod.send("PUT", "/box/.acl", owner(""))).status).toBe(201);
+    expect((await pod.send("PUT", "/other", owner(""))).status).toBe(201);
+    const keyed = owner("", { if: `<${pod.base}/box/> (<${token}>)` });
+    expect((await pod.send("POST", "/box/", keyed)).status).toBe(201);
+  });
+
+  it("evaluates the other conditions of the If header", async () => {
+    const pod = freshPod();
+    const put = await pod.send("PUT", "/doc", owner(""));
+    const etag = put.headers.get("etag")!;
+    const send = async (condition: string, method = "PUT", path = "/doc") =>
+      (await pod.send(method, path, owner("", { if: condition }))).status;
+    expect(await send('(["stale"])')).toBe(412);
+    expect(await send("(<opaquelocktoken:none>)")).toBe(412);
+    expect(await send("(<opaquelocktoken:none>")).toBe(400);
+    expect(await send('(["stale"])', "DELETE")).toBe(412);
+    expect(await send(`<${pod.base}/doc> ([${etag}])`, "PUT", "/new")).toBe(
+      201,
+    );
+
+    const token = await lock(pod, "/doc");
+    expect(await send(`(<${token}> ["stale"])`)).toBe(412);
+    expect(await send(`([${etag}])`)).toBe(423);
+    expect(await send(`<https://other.example/doc> (<${token}>)`)).toBe(412);
+    expect(await send(`(<${token}> [${etag}])`)).toBe(204);
+    expect(await send(`(<${token}> [${etag}])`)).toBe(412);
+    expect(await send(`(<${token}> Not [${etag}])`)).toBe(204);
+  });
+
+  it("answers 423 before it reads the patch", async () => {
+    const pod = freshPod();
+    await pod.send("PUT", "/doc", owner(""));
+    await lock(pod, "/doc");
+    const patch = owner("not a patch", { "content-type": "text/n3" });
+    expect((await pod.send("PATCH", "/doc", patch)).status).toBe(423);
+  });
+
+  it("writes to a container although a member is locked", async () => {
+    const pod = freshPod();
+    await pod.send("PUT", "/box/a", owner(""));
+    await lock(pod, "/box/a");
+    expect((await pod.send("PUT", "/box/", owner(""))).status).toBe(204);
+    expect((await pod.send("PUT", "/box/b", owner(""))).status).toBe(201);
+  });
+
+  it("takes the lock away with the resource", async () => {
+    const pod = freshPod();
+    await pod.send("PUT", "/doc", owner(""));
+    const token = await lock(pod, "/doc");
+    const keyed = owner(undefined, { if: `(<${token}>)` });
+    expect((await pod.send("DELETE", "/doc", keyed)).status).toBe(204);
+    expect((await pod.send("PUT", "/doc", owner(""))).status).toBe(201);
   });
 });
 

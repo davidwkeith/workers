@@ -674,6 +674,11 @@ async function mkcol(
       collectionPath,
     );
   }
+  const blocking = ctx.backend.locks.blockingLock(
+    collectionPath,
+    presentedTokens(ctx.request),
+  );
+  if (blocking) return lockedResponse(blocking, resolved);
   try {
     await ctx.backend.makeCollection(collectionPath);
     return dav(null, 201);

@@ -115,13 +115,19 @@ the entire point of this package — need **Class 2** (`LOCK`/`UNLOCK`).
   Solid writes (see §3), the lock table MUST live in the **same per-pod DO** as
   the Solid write path — a separate DO could not see the pod's locks. This is the
   reason `@dwk/webdav` is a façade over `SolidPodObject`, not its own DO.
-- **Enforcement is TOCTOU-free.** A write/MOVE/DELETE against a locked resource
+- **Enforcement is TOCTOU-free.** A write/MKCOL/MOVE/DELETE against a locked resource
   without the matching token in the `If:` header is rejected `423 Locked`; the
   lock check and the mutation happen in **one SQLite transaction**, reusing the
   pod's existing precondition path. For a `PUT` this check comes after the body
   arrived (`WritePreconditions.guard`): another client can take a lock during a
   slow upload. A `PROPPATCH` too checks the lock after its body arrived, and
-  nothing waits between the check and the property writes.
+  nothing waits between the check and the property writes. The Solid door checks
+  the same locks ([solid-pod.md](solid-pod.md)).
+- **A `DELETE` destroys the locks of what it deletes, and a `MOVE` leaves them
+  behind** (RFC 4918 §9.6, §7.7). The backend adapter does this
+  (`LockStore.removeTree`), as for the dead properties. Without it, the name stays
+  locked until the timeout. A `COPY` or `MOVE` that overwrites a collection
+  destroys the locks of its old members; the lock on the destination itself stays.
 
 ### 3. Resource model — **same pod, two protocols** (not a separate tree)
 

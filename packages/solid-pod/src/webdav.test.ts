@@ -313,6 +313,95 @@ describe("@dwk/solid-pod WebDAV door", () => {
     },
   );
 
+  it("takes the locks of a deleted or moved resource away", async () => {
+    await withPod(RW, async ({ call, baseUrl }) => {
+      const locked = async (path: string) => {
+        await call("PUT", path, { body: "x" });
+        const res = await call("LOCK", path, {
+          headers: { depth: "0" },
+          body: LOCKINFO,
+        });
+        return { if: `(${res.headers.get("lock-token")!})` };
+      };
+      const headers = await locked("/a.txt");
+      expect((await call("DELETE", "/a.txt", { headers })).status).toBe(204);
+      expect((await call("PUT", "/a.txt", { body: "y" })).status).toBe(201);
+
+      const move = {
+        ...(await locked("/b.txt")),
+        destination: `${baseUrl}/c.txt`,
+      };
+      expect((await call("MOVE", "/b.txt", { headers: move })).status).toBe(
+        201,
+      );
+      expect((await call("PUT", "/b.txt", { body: "y" })).status).toBe(201);
+      expect((await call("PUT", "/c.txt", { body: "y" })).status).toBe(204);
+    });
+  });
+
+  it.each(["COPY", "MOVE"])(
+    "takes the locks of the members away that a %s overwrites",
+    async (method) => {
+      await withPod(RW, async ({ call, baseUrl }) => {
+        for (const dir of ["/src", "/dst"]) await call("MKCOL", dir);
+        await call("PUT", "/dst/a.txt", { body: "x" });
+        const token = async (path: string) => {
+          const res = await call("LOCK", path, {
+            headers: { depth: "0" },
+            body: LOCKINFO,
+          });
+          return res.headers.get("lock-token")!;
+        };
+        const member = await token("/dst/a.txt");
+        const own = await token("/dst/");
+        const tagged = `<${baseUrl}/dst/a.txt> (${member}) <${baseUrl}/dst/> (${own})`;
+        const over = await call(method, "/src/", {
+          headers: { destination: `${baseUrl}/dst/`, if: tagged },
+        });
+        expect(over.status).toBe(204);
+        expect((await call("PUT", "/dst/a.txt", { body: "y" })).status).toBe(
+          201,
+        );
+        // The holder of the lock on the destination still has it.
+        expect((await call("DELETE", "/dst/")).status).toBe(423);
+      });
+    },
+  );
+
+  it("keeps a file that a client locked during a slow Solid PUT", async () => {
+    await withPod(RW, async ({ call, baseUrl }) => {
+      await call("PUT", "/slow.txt", { body: "old" });
+      const { readable, writable } = new TransformStream();
+      const writer = writable.getWriter();
+      const text = new TextEncoder();
+      const slow = testEnv.POD.get(testEnv.POD.idFromName(baseUrl)).fetch(
+        `${baseUrl}/slow.txt`,
+        {
+          method: "PUT",
+          body: readable,
+          headers: {
+            "content-type": "text/plain",
+            [INTERNAL_HEADERS.config]: JSON.stringify({ owners: [OWNER] }),
+            [INTERNAL_HEADERS.webid]: OWNER,
+            [INTERNAL_HEADERS.jti]: crypto.randomUUID(),
+          },
+        },
+      );
+      await writer.write(text.encode("new "));
+      const lock = await call("LOCK", "/slow.txt", {
+        headers: { depth: "0" },
+        body: LOCKINFO,
+      });
+      expect(lock.status).toBe(200);
+      // Not awaited: a pod that refused the write already reads no more.
+      const sent = [writer.write(text.encode("text")), writer.close()];
+      void Promise.allSettled(sent);
+
+      expect((await slow).status).toBe(423);
+      expect(await (await call("GET", "/slow.txt")).text()).toBe("old");
+    });
+  });
+
   it("deletes a resource and protects the storage root", async () => {
     await withPod(RW, async ({ call }) => {
       await call("PUT", "/gone.txt", { body: "x" });
