@@ -1312,12 +1312,15 @@ export class SolidPodObject extends DurableObject<SolidPodEnv> {
         const destExisted = store.head(dest) !== null;
         // Overwrite is delete-then-copy (the router already 412'd a no-overwrite
         // collision), so the destination subtree never lingers under the copy.
-        if (destExisted) this.#webdavDeleteTree(store, dest);
-        await this.#webdavCopyTree(store, origin, from, dest, depth);
-        // Dead properties travel with the copy (RFC 4918 §9.8.2); Depth: 0
-        // copies only the named collection's own properties.
-        this.#webdavProperties().copyTree(from, dest, depth === "infinity");
-        this.#ensureContainerChain(store, origin, dest);
+        // One transaction: an error leaves the old destination as it was.
+        store.transaction(() => {
+          if (destExisted) this.#webdavDeleteTree(store, dest);
+          this.#webdavCopyTree(store, origin, from, dest, depth);
+          // Dead properties travel with the copy (RFC 4918 §9.8.2); Depth: 0
+          // copies only the named collection's own properties.
+          this.#webdavProperties().copyTree(from, dest, depth === "infinity");
+          this.#ensureContainerChain(store, origin, dest);
+        });
         await this.#drainOrphans(store);
         this.#broadcast(
           store,
@@ -1343,14 +1346,17 @@ export class SolidPodObject extends DurableObject<SolidPodEnv> {
           throw new WebdavResourceConflict("missing destination parent");
         }
         const destExisted = store.head(dest) !== null;
-        if (destExisted) this.#webdavDeleteTree(store, dest);
-        await this.#webdavCopyTree(store, origin, from, dest, "infinity");
-        // Dead properties MUST move with the resource (RFC 4918 §9.9.1,
-        // litmus `propmove`); the source's rows go with #webdavDeleteTree.
-        this.#webdavProperties().copyTree(from, dest, true);
-        this.#ensureContainerChain(store, origin, dest);
-        this.#webdavDeleteTree(store, from);
-        this.#removeContainment(store, origin, from);
+        // One transaction, as for COPY: the source goes only with the copy done.
+        store.transaction(() => {
+          if (destExisted) this.#webdavDeleteTree(store, dest);
+          this.#webdavCopyTree(store, origin, from, dest, "infinity");
+          // Dead properties MUST move with the resource (RFC 4918 §9.9.1,
+          // litmus `propmove`); the source's rows go with #webdavDeleteTree.
+          this.#webdavProperties().copyTree(from, dest, true);
+          this.#ensureContainerChain(store, origin, dest);
+          this.#webdavDeleteTree(store, from);
+          this.#removeContainment(store, origin, from);
+        });
         await this.#drainOrphans(store);
         this.#broadcast(
           store,
@@ -1387,22 +1393,22 @@ export class SolidPodObject extends DurableObject<SolidPodEnv> {
 
   /**
    * Recursively copy `from`→`to` over the store. A data resource is copied
-   * verbatim (the R2 blob is content-addressed, so the copy is a near-free
-   * pointer; RDF quads are copied as-is). A container is recreated fresh and its
-   * `ldp:contains` rebuilt as children copy in, so the server-managed membership
-   * reflects the new tree rather than pointing back at the source. `Depth: 0`
-   * copies only the collection itself (RFC 4918 §9.8.3).
+   * verbatim: RDF quads as they are, and of a blob only the pointer to its
+   * content-addressed R2 object, so the copy needs no R2 request. A container is
+   * recreated fresh and its `ldp:contains` rebuilt as children copy in, so the
+   * server-managed membership reflects the new tree rather than pointing back at
+   * the source. `Depth: 0` copies only the collection itself (RFC 4918 §9.8.3).
    */
-  async #webdavCopyTree(
+  #webdavCopyTree(
     store: Store,
     origin: string,
     from: string,
     to: string,
     depth: "0" | "infinity",
-  ): Promise<void> {
-    const meta = store.head(from);
-    if (!meta) return;
-    if (isContainer(from)) {
+  ): void {
+    if (!isContainer(from)) {
+      store.copy(from, to);
+    } else if (store.head(from)) {
       store.writeQuads(to, containerTypeQuads(toIri(origin, to)), {
         contentType: "text/turtle",
       });
@@ -1414,27 +1420,10 @@ export class SolidPodObject extends DurableObject<SolidPodEnv> {
         for (const childIri of children) {
           const childPath = childIri.slice(origin.length);
           const destChild = to + childPath.slice(from.length);
-          await this.#webdavCopyTree(
-            store,
-            origin,
-            childPath,
-            destChild,
-            "infinity",
-          );
+          this.#webdavCopyTree(store, origin, childPath, destChild, "infinity");
           this.#setContainment(store, origin, to, destChild, true);
         }
       }
-    } else if (meta.kind === "blob") {
-      const blob = await store.readBlob(from);
-      if (blob) {
-        await store.putBlob(to, blob.stream, {
-          contentType: blob.contentType || meta.contentType,
-        });
-      }
-    } else {
-      store.writeQuads(to, store.readQuads(from), {
-        contentType: meta.contentType,
-      });
     }
   }
 

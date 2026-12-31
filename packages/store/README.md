@@ -13,8 +13,8 @@ unit-testable. Authoritative state lives only in DO SQLite and R2 — never KV.
 
 - **One interface, two backends.** RDF triples live in the DO's SQLite quad
   store; opaque bodies live in R2. `head`, `readQuads`, `writeQuads`,
-  `patchQuads`, `putBlob`, `readBlob`, `putResource`, and `delete` hang off a
-  single `Store`. `head` returns a `ResourceMeta` that, alongside the opaque
+  `patchQuads`, `putBlob`, `readBlob`, `putResource`, `copy`, and `delete` hang
+  off a single `Store`. `head` returns a `ResourceMeta` that, alongside the opaque
   ETag, tracks per-resource byte `size` and `modifiedAt` (refreshed on every
   write) so WebDAV `PROPFIND` can serve `getcontentlength` / `getlastmodified`.
 - **Transactional writes.** `writeQuads` / `patchQuads` apply an N3-Patch's
@@ -25,6 +25,10 @@ unit-testable. Authoritative state lives only in DO SQLite and R2 — never KV.
 - **Copy-on-write blobs.** `putBlob` writes a new content-addressed R2 object,
   then atomically flips the DO pointer and outboxes any now-unreferenced
   predecessor key. Reads are streamed straight from R2 — never buffered.
+- **Copies without bytes.** `copy` points the destination at the same R2 object
+  as the source, in one transaction and with no R2 request.
+- **Several writes, one transaction.** `transaction(fn)` commits the synchronous
+  writes in `fn` together, or none of them.
 - **Size-threshold routing.** `putResource` keeps small RDF in the quad store
   and offloads anything over the ~2 MB DO-cell ceiling to R2 as an opaque blob.
 - **Sweep-free GC.** Deletes drop the pointer first and record the orphaned key

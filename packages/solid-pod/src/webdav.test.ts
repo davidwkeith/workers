@@ -435,6 +435,50 @@ describe("@dwk/solid-pod WebDAV door", () => {
     });
   });
 
+  it.each(["COPY", "MOVE"])(
+    "leaves both collections as they were when a %s fails in the middle",
+    async (method) => {
+      await withPod(RW, async ({ call, baseUrl }) => {
+        await call("MKCOL", "/new/");
+        for (const name of ["a", "b", "c"]) {
+          await call("PUT", `/new/${name}.txt`, { body: `new ${name}` });
+        }
+        await call("MKCOL", "/old/");
+        await call("PUT", "/old/b.txt", { body: "old b" });
+        await call("PUT", "/old/z.txt", { body: "old z" });
+
+        const stub = testEnv.POD.get(testEnv.POD.idFromName(baseUrl));
+        const sql = (statement: string) =>
+          runInDurableObject(stub, (_instance, state) => {
+            state.storage.sql.exec(statement);
+          });
+        await sql(
+          `CREATE TRIGGER stop BEFORE INSERT ON resources
+             WHEN NEW.key = '/old/c.txt' BEGIN SELECT RAISE(ABORT, 'stop'); END`,
+        );
+        const overwrite = () =>
+          call(method, "/new/", {
+            headers: { destination: `${baseUrl}/old/` },
+          });
+        expect((await overwrite()).status).toBe(500);
+        const list = async (path: string) =>
+          (
+            await (
+              await call("PROPFIND", path, { headers: { depth: "1" } })
+            ).text()
+          ).match(/[abcz]\.txt(?=<\/D:href>)/g);
+        expect(await list("/old/")).toEqual(["b.txt", "z.txt"]);
+        expect(await list("/new/")).toEqual(["a.txt", "b.txt", "c.txt"]);
+        expect(await (await call("GET", "/old/b.txt")).text()).toBe("old b");
+
+        await sql("DROP TRIGGER stop");
+        expect((await overwrite()).status).toBe(204);
+        expect(await list("/old/")).toEqual(["a.txt", "b.txt", "c.txt"]);
+        expect(await (await call("GET", "/old/b.txt")).text()).toBe("new b");
+      });
+    },
+  );
+
   it("MOVEs a collection subtree and drops the source", async () => {
     await withPod(RW, async ({ call, baseUrl }) => {
       await call("MKCOL", "/old");
