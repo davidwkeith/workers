@@ -18,6 +18,9 @@ Durable Object.
 - Support `GET / HEAD / OPTIONS / PUT / POST / PATCH / DELETE`.
 - A `PUT` or `POST` whose body has an RDF `Content-Type` and does not parse MUST get
   `400`, and MUST store nothing.
+- A `POST` never writes over a resource: when another request took the name in the
+  meantime, it gets `409`. A `Slug` of `.` or `..`, or one that names an auxiliary
+  resource, is not used, and the server chooses the name.
 - Full LDP resource + container semantics.
 - **The storage root container is undeletable** (Solid
   `#server-delete-protect-root-container`): a `DELETE` against it is refused
