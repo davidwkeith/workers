@@ -76,7 +76,9 @@ async function cleanHtml(html: string, baseUrl: string): Promise<string> {
 /** The text of HTML from {@link cleanHtml}, in which each `<` begins a tag. */
 function plainText(html: string): string {
   const lines = html.replace(/<br>|<\/(?:p|li|blockquote|pre)>/g, "\n");
-  return decodeEntities(lines.replace(/<[^>]*>/g, "")).trim();
+  const [first = "", ...parts] = lines.split("<");
+  const rest = parts.map((part) => part.slice(part.indexOf(">") + 1));
+  return decodeEntities(first + rest.join("")).trim();
 }
 
 /** `value` when it is an `http(s)` link; a relative one is resolved. */
