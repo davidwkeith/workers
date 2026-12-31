@@ -28,6 +28,7 @@ import {
   d1OrphanSink,
   forwardOrphans,
   PreconditionFailedError,
+  type ResourceMeta,
   type Store,
   type WriteOptions,
 } from "@dwk/store";
@@ -38,12 +39,14 @@ import { INTERNAL_HEADERS, type SolidPodEnv } from "./config.js";
 import { PodOutcome, SolidPodLogEvent } from "./log.js";
 import {
   ancestorContainers,
+  auxiliaryPaths,
   childKey,
   hasReservedAuxiliarySuffix,
   isAclPath,
   isContainer,
   parentContainer,
   resourceForAcl,
+  resourceForAuxiliary,
   toIri,
 } from "./ldp.js";
 import {
@@ -99,6 +102,8 @@ const SERIALIZE_PREFIXES: Record<string, string> = {
   solid: "http://www.w3.org/ns/solid/terms#",
   rdf: "http://www.w3.org/1999/02/22-rdf-syntax-ns#",
 };
+
+const ACL_AGENT = "http://www.w3.org/ns/auth/acl#agent";
 
 const DEFAULT_GRAPH: StoredTerm = { termType: "DefaultGraph", value: "" };
 
@@ -181,6 +186,13 @@ export class SolidPodObject extends DurableObject<SolidPodEnv> {
       `CREATE TABLE IF NOT EXISTS dpop_jti (
          jti        TEXT PRIMARY KEY,
          expires_at INTEGER NOT NULL
+       )`,
+    );
+    this.#sql.exec(
+      `CREATE TABLE IF NOT EXISTS webdav_aux_twins (
+         path TEXT PRIMARY KEY,
+         twin TEXT NOT NULL,
+         etag TEXT NOT NULL
        )`,
     );
   }
@@ -1353,6 +1365,7 @@ export class SolidPodObject extends DurableObject<SolidPodEnv> {
           // Dead properties MUST move with the resource (RFC 4918 §9.9.1,
           // litmus `propmove`); the source's rows go with #webdavDeleteTree.
           this.#webdavProperties().copyTree(from, dest, true);
+          this.#webdavCarryAuxiliaries(store, origin, from, dest);
           this.#ensureContainerChain(store, origin, dest);
           this.#webdavDeleteTree(store, from);
           this.#removeContainment(store, origin, from);
@@ -1425,6 +1438,105 @@ export class SolidPodObject extends DurableObject<SolidPodEnv> {
         }
       }
     }
+  }
+
+  /**
+   * Give the target of a `MOVE` the auxiliary resources (`.acl`, `.meta`) of the
+   * source and of its members (RFC 3744 §7.3: a `MOVE` keeps the ACL). They are
+   * not contained members, so `#webdavCopyTree` does not see them.
+   *
+   * The auxiliaries of a single file also stay at the old name. An editor saves
+   * with two moves, the old file away and the new one to its name, and that name
+   * must keep its rules. So the same auxiliary is at two names. When the file
+   * moves between these names again, and does not have it any more, the other one
+   * goes too: it is what the owner deleted.
+   */
+  #webdavCarryAuxiliaries(
+    store: Store,
+    origin: string,
+    from: string,
+    to: string,
+  ): void {
+    const single = !isContainer(from);
+    const keys = single
+      ? auxiliaryPaths(from)
+      : store
+          .list(from)
+          .map(({ key }) => key)
+          .filter(hasReservedAuxiliarySuffix);
+    for (const key of keys) {
+      const target = to + key.slice(from.length);
+      const meta = store.head(key);
+      if (meta) {
+        const etag = this.#carryAuxiliary(store, origin, meta, target);
+        if (single) {
+          this.#recordTwin(target, key, etag);
+          this.#recordTwin(key, target, meta.etag);
+        }
+      } else if (this.#isUnchangedTwin(store, target, key)) {
+        store.delete(target, {});
+      }
+    }
+  }
+
+  /**
+   * Write one auxiliary resource to its new name. In its quads, the IRIs of the
+   * resource that it is about and of itself follow; each other IRI stays. So does
+   * an `acl:agent`: a WebID is an identity, not a place.
+   */
+  #carryAuxiliary(
+    store: Store,
+    origin: string,
+    meta: ResourceMeta,
+    target: string,
+  ): string {
+    if (meta.kind === "blob") return store.copy(meta.key, target)!;
+    const [oldIri, newIri] = [toIri(origin, meta.key), toIri(origin, target)];
+    const follow = (term: StoredTerm): StoredTerm => {
+      if (term.termType !== "NamedNode") return term;
+      if (term.value === resourceForAuxiliary(oldIri)) {
+        return { ...term, value: resourceForAuxiliary(newIri) };
+      }
+      const [document, ...fragment] = term.value.split("#");
+      return document === oldIri
+        ? { ...term, value: [newIri, ...fragment].join("#") }
+        : term;
+    };
+    const quads = store.readQuads(meta.key).map((quad) => ({
+      ...quad,
+      subject: follow(quad.subject),
+      object:
+        quad.predicate.value === ACL_AGENT ? quad.object : follow(quad.object),
+    }));
+    return store.writeQuads(target, quads, {
+      contentType: meta.contentType,
+      size: meta.size,
+    });
+  }
+
+  /** Note that the auxiliary at `path` is the same as the one at `twin`. */
+  #recordTwin(path: string, twin: string, etag: string): void {
+    this.#sql.exec(
+      `INSERT OR REPLACE INTO webdav_aux_twins (path, twin, etag)
+       VALUES (?, ?, ?)`,
+      path,
+      twin,
+      etag,
+    );
+  }
+
+  /** Whether `path` still has what a `MOVE` left there or carried from `twin`. */
+  #isUnchangedTwin(store: Store, path: string, twin: string): boolean {
+    const row = this.#sql
+      .exec<{
+        etag: string;
+      }>(
+        "SELECT etag FROM webdav_aux_twins WHERE path = ? AND twin = ?",
+        path,
+        twin,
+      )
+      .toArray()[0];
+    return row !== undefined && store.head(path)?.etag === row.etag;
   }
 
   /**

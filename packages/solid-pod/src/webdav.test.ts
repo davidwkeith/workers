@@ -8,6 +8,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { createStore, ensureGcSchema } from "@dwk/store";
 import { CredentialStore, type AppPasswordScope } from "@dwk/webdav";
 
+import { INTERNAL_HEADERS } from "./config.js";
 import { createSolidPodWebdav, type SolidPodEnv } from "./index.js";
 
 /**
@@ -523,6 +524,162 @@ describe("@dwk/solid-pod WebDAV door", () => {
       expect(move.status).toBe(201);
       expect(await (await call("GET", "/new/file.txt")).text()).toBe("x");
       expect((await call("GET", "/old/file.txt")).status).toBe(404);
+    });
+  });
+
+  describe("a MOVE and the auxiliary resources", () => {
+    const BOB = "https://bob.example/profile#me";
+    /** Send a Solid request to the pod as `webid`. */
+    const solid = async (
+      baseUrl: string,
+      webid: string,
+      method: string,
+      path: string,
+      body?: string,
+    ) => {
+      const response = await testEnv.POD.get(
+        testEnv.POD.idFromName(baseUrl),
+      ).fetch(`${baseUrl}${path}`, {
+        method,
+        headers: {
+          "content-type": "text/turtle",
+          [INTERNAL_HEADERS.config]: JSON.stringify({ owners: [OWNER] }),
+          [INTERNAL_HEADERS.webid]: webid,
+          [INTERNAL_HEADERS.jti]: crypto.randomUUID(),
+        },
+        ...(body === undefined ? {} : { body }),
+      });
+      await response.arrayBuffer();
+      return response.status;
+    };
+    const acl = (iri: string, agent: string) =>
+      `@prefix acl: <http://www.w3.org/ns/auth/acl#> .
+<#r> a acl:Authorization ; acl:agent <${agent}> ; acl:mode acl:Read ;
+  acl:accessTo <${iri}> ${iri.endsWith("/") ? `; acl:default <${iri}> ` : ""}.`;
+
+    it("keeps the rules of a collection and of its members", async () => {
+      await withPod(RW, async ({ call, baseUrl }) => {
+        const put = (path: string, body: string) =>
+          solid(baseUrl, OWNER, "PUT", path, body);
+        const bob = (path: string) => solid(baseUrl, BOB, "GET", path);
+        await put("/.acl", acl(`${baseUrl}/`, BOB));
+        await call("MKCOL", "/old");
+        await call("MKCOL", "/old/shared");
+        await put("/old/a", "");
+        await put("/old/b", "");
+        await put("/old/shared/c", "");
+        await put("/old/.acl", acl(`${baseUrl}/old/`, OWNER));
+        await put("/old/b.acl", acl(`${baseUrl}/old/b`, BOB));
+        await put("/old/shared/.acl", acl(`${baseUrl}/old/shared/`, BOB));
+        const read = async (dir: string) =>
+          Promise.all([`${dir}a`, `${dir}b`, `${dir}shared/c`].map(bob));
+        expect(await read("/old/")).toEqual([403, 200, 200]);
+
+        const move = await call("MOVE", "/old/", {
+          headers: { destination: `${baseUrl}/new/` },
+        });
+        expect(move.status).toBe(201);
+        expect(await read("/new/")).toEqual([403, 200, 200]);
+        expect(await solid(baseUrl, OWNER, "GET", "/old/.acl")).toBe(404);
+      });
+    });
+
+    it("keeps the rules of a file at both names, as an editor saves", async () => {
+      await withPod(RW, async ({ call, baseUrl }) => {
+        const bob = (path: string) => solid(baseUrl, BOB, "GET", path);
+        const move = async (from: string, to: string) => {
+          const headers = { destination: `${baseUrl}${to}` };
+          const { status } = await call("MOVE", from, { headers });
+          expect(status).toBe(201);
+        };
+        await solid(baseUrl, OWNER, "PUT", "/.acl", acl(`${baseUrl}/`, BOB));
+        await call("PUT", "/doc.txt", { body: "old" });
+        const rules = acl(`${baseUrl}/doc.txt`, OWNER);
+        await solid(baseUrl, OWNER, "PUT", "/doc.txt.acl", rules);
+        await call("PUT", "/tmp.txt", { body: "new" });
+        expect(await bob("/doc.txt")).toBe(403);
+        expect(await bob("/tmp.txt")).toBe(200);
+
+        await move("/doc.txt", "/doc.bak");
+        await move("/tmp.txt", "/doc.txt");
+        expect(await bob("/doc.bak")).toBe(403);
+        expect(await bob("/doc.txt")).toBe(403);
+      });
+    });
+
+    it("does not bring rules back that the owner deleted", async () => {
+      await withPod(RW, async ({ call, baseUrl }) => {
+        const bob = (path: string) => solid(baseUrl, BOB, "GET", path);
+        const move = async (from: string, to: string) => {
+          const headers = { destination: `${baseUrl}${to}` };
+          expect((await call("MOVE", from, { headers })).ok).toBe(true);
+        };
+        const save = async (text: string) => {
+          await call("PUT", "/tmp.txt", { body: text });
+          await move("/doc.txt", "/doc.bak");
+          await move("/tmp.txt", "/doc.txt");
+        };
+        const open = (path: string) =>
+          solid(
+            baseUrl,
+            OWNER,
+            "PUT",
+            `${path}.acl`,
+            acl(`${baseUrl}${path}`, BOB),
+          );
+        await solid(baseUrl, OWNER, "PUT", "/.acl", acl(`${baseUrl}/`, OWNER));
+        await call("PUT", "/doc.txt", { body: "1" });
+        await open("/doc.txt");
+        await save("2");
+        expect(await bob("/doc.txt")).toBe(200);
+        expect(await bob("/doc.bak")).toBe(200);
+
+        await solid(baseUrl, OWNER, "DELETE", "/doc.txt.acl");
+        await save("3");
+        expect(await bob("/doc.txt")).toBe(403);
+        expect(await bob("/doc.bak")).toBe(403);
+
+        // The same after a move forth and back.
+        await open("/doc.txt");
+        await move("/doc.txt", "/other.txt");
+        await solid(baseUrl, OWNER, "DELETE", "/other.txt.acl");
+        await move("/other.txt", "/doc.txt");
+        expect(await bob("/doc.txt")).toBe(403);
+
+        // Rules that the owner wrote for the name itself stay.
+        await open("/doc.bak");
+        await save("4");
+        expect(await bob("/doc.bak")).toBe(200);
+      });
+    });
+
+    it("carries the metadata, and leaves a WebID as it is", async () => {
+      await withPod(RW, async ({ call, baseUrl }) => {
+        const me = `${baseUrl}/me/card#me`;
+        await call("MKCOL", "/me");
+        await solid(
+          baseUrl,
+          OWNER,
+          "PUT",
+          "/me/.acl",
+          acl(`${baseUrl}/me/`, me),
+        );
+        const meta = `<./> <x:maker> <./card#me> . <./card#me> <x:is> <./> .`;
+        await solid(baseUrl, OWNER, "PUT", "/me/.meta", meta);
+        await call("MOVE", "/me/", {
+          headers: { destination: `${baseUrl}/you/` },
+        });
+        expect(await solid(baseUrl, me, "GET", "/you/")).toBe(200);
+        const stub = testEnv.POD.get(testEnv.POD.idFromName(baseUrl));
+        const links = await runInDurableObject(stub, (_instance, state) =>
+          createStore(state, testEnv)
+            .readQuads("/you/.meta")
+            .map((quad) => [quad.subject.value, quad.object.value]),
+        );
+        expect(links).toHaveLength(2);
+        expect(links).toContainEqual([`${baseUrl}/you/`, me]);
+        expect(links).toContainEqual([me, `${baseUrl}/you/`]);
+      });
     });
   });
 

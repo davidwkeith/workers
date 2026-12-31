@@ -25,6 +25,16 @@ export function isAclPath(path: string): boolean {
  */
 const RESERVED_AUXILIARY_SUFFIXES = [".acl", ".meta"] as const;
 
+/** The paths of the auxiliary resources that `path` can have. */
+export function auxiliaryPaths(path: string): string[] {
+  return RESERVED_AUXILIARY_SUFFIXES.map((suffix) => path + suffix);
+}
+
+/** The path or IRI of the resource that an auxiliary resource belongs to. */
+export function resourceForAuxiliary(path: string): string {
+  return path.slice(0, path.lastIndexOf("."));
+}
+
 /** Whether a name/path ends in a reserved auxiliary suffix (`.acl`/`.meta`). */
 export function hasReservedAuxiliarySuffix(value: string): boolean {
   return RESERVED_AUXILIARY_SUFFIXES.some((suffix) => value.endsWith(suffix));
