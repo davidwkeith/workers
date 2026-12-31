@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { encodeCbor } from "./cbor.js";
+import { decodeCbor, encodeCbor } from "./cbor.js";
 import { CID, DAG_CBOR_CODEC, RAW_CODEC } from "./cid.js";
 import {
   atUri,
@@ -145,6 +145,27 @@ describe("the data model checks on an incoming record", () => {
       expect(() => jsonToCbor(json)).toThrow(message);
     });
   }
+
+  it("refuses a link whose header hides a digest of 31 bytes", () => {
+    // `raw` in two bytes (d5 00) makes room for the shorter digest: 36 in all.
+    const bytes = new Uint8Array(36);
+    bytes.set([0x01, 0xd5, 0x00, 0x12, 0x1f]);
+    const link = new CID(bytes, RAW_CODEC).toString();
+    expect(CID.parse(link).codec).toBe(RAW_CODEC);
+    expect(() => jsonToCbor({ a: { $link: link } })).toThrow("SHA-256");
+  });
+
+  it("refuses a record with too many nested levels, not one at the limit", () => {
+    const nested = (levels: number): JsonValue =>
+      JSON.parse("[".repeat(levels) + "]".repeat(levels)) as JsonValue;
+    const atLimit = jsonToCbor(nested(128));
+    expect(cborToJson(decodeCbor(encodeCbor(atLimit)))).toEqual(nested(128));
+    for (const levels of [129, 5000]) {
+      expect(() => jsonToCbor(nested(levels))).toThrow(
+        "record: more than 128 nested levels",
+      );
+    }
+  });
 
   it("takes the collection as the $type of a record that has none", () => {
     expect(

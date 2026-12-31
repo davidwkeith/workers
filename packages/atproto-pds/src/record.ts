@@ -36,6 +36,13 @@ function base64Decode(text: string): Uint8Array {
 /** Bytes in a CIDv1 with a one-byte codec and a 32-byte SHA-256 digest. */
 const CID_BYTES = 36;
 
+/**
+ * Levels of objects and arrays in a record. The data validation guide calls 32
+ * reasonable (https://atproto.com/guides/data-validation), but a record above it
+ * is still correct. This higher limit only keeps the recursion off the stack limit.
+ */
+const MAX_DEPTH = 128;
+
 /** A 400 that names the field at fault, e.g. `record.embed.size`. */
 function invalidField(path: string, reason: string): XrpcError {
   return invalidRequest(`${path}: ${reason}`);
@@ -64,9 +71,15 @@ function parseLink(text: string, path: string): CID {
   } catch {
     throw invalidField(path, "`$link` must be a CIDv1 in base32");
   }
+  // The header is checked byte by byte: `CID.parse` also reads a header value
+  // that is written in more bytes than it needs, and a digest of another length.
+  const [version, codec, hash, hashLength] = cid.bytes;
   if (
-    (cid.codec !== DAG_CBOR_CODEC && cid.codec !== RAW_CODEC) ||
-    cid.bytes.length !== CID_BYTES
+    cid.bytes.length !== CID_BYTES ||
+    version !== 0x01 ||
+    (codec !== DAG_CBOR_CODEC && codec !== RAW_CODEC) ||
+    hash !== 0x12 ||
+    hashLength !== 0x20
   ) {
     throw invalidField(
       path,
@@ -97,7 +110,7 @@ function assertBlob(blob: { [key: string]: CborValue }, path: string): void {
   }
 }
 
-function convert(value: JsonValue, path: string): CborValue {
+function convert(value: JsonValue, path: string, depth: number): CborValue {
   if (typeof value === "number") {
     if (!Number.isInteger(value)) {
       throw invalidField(path, "floats are not allowed");
@@ -108,8 +121,13 @@ function convert(value: JsonValue, path: string): CborValue {
     return value;
   }
   if (value === null || typeof value !== "object") return value;
+  if (depth > MAX_DEPTH) {
+    throw invalidField("record", `more than ${MAX_DEPTH} nested levels`);
+  }
   if (Array.isArray(value)) {
-    return value.map((item, index) => convert(item, `${path}[${index}]`));
+    return value.map((item, index) =>
+      convert(item, `${path}[${index}]`, depth + 1),
+    );
   }
   if (Object.hasOwn(value, "$link")) {
     return parseLink(onlyField(value, "$link", path), path);
@@ -125,7 +143,11 @@ function convert(value: JsonValue, path: string): CborValue {
   // own property rather than poisoning the prototype chain.
   const out: { [key: string]: CborValue } = {};
   for (const key of Object.keys(value)) {
-    assignKey(out, key, convert(value[key] as JsonValue, `${path}.${key}`));
+    assignKey(
+      out,
+      key,
+      convert(value[key] as JsonValue, `${path}.${key}`, depth + 1),
+    );
   }
   if (typed && value.$type === "blob") assertBlob(out, path);
   return out;
@@ -136,7 +158,7 @@ function convert(value: JsonValue, path: string): CborValue {
  * {@link XrpcError} (400) for a value that the data model does not allow.
  */
 export function jsonToCbor(value: JsonValue): CborValue {
-  return convert(value, "record");
+  return convert(value, "record", 1);
 }
 
 /**

@@ -94,8 +94,8 @@ secp256k1 signing curve):
   `createRecord` and `putRecord` answer 400 `InvalidRequest`, with the path of the
   field, for a record that breaks the
   [data model](https://atproto.com/specs/data-model): a float, an integer over 53
-  bits, a `$type` that is not a non-empty string, an incomplete `blob`, or an
-  incorrect `$link` or `$bytes`. The `$type` of the record must be its collection;
+  bits, a `$type` that is not a non-empty string, an incomplete `blob`, an
+  incorrect `$link` or `$bytes`, or more than 128 nested levels. The `$type` of the record must be its collection;
   a missing one is added, as the reference PDS does. The checks apply to these
   writes only. Records that are already stored, and records in an import, stay
   readable and keep their CIDs.
