@@ -101,6 +101,13 @@ export interface HostConfig {
   readonly fallback?: RequestHandler;
   /** Serve `publicDir/index.html` for unmatched GETs (SPA routing). */
   readonly spaFallback?: boolean;
+  /**
+   * The header in which the reverse proxy gives the address of the client, for
+   * example `x-real-ip`. The proxy must overwrite what a client sends in it. The
+   * handlers get the address as `cf-connecting-ip`, as on Cloudflare. Without this
+   * option they get none.
+   */
+  readonly clientAddressHeader?: string;
   /** Permit a non-localhost `http://` base URL (insecure; dev only). */
   readonly devMode?: boolean;
   /** Acquire the single-writer data-directory lock at startup (default true). */

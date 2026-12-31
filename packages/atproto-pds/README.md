@@ -33,7 +33,7 @@ self-contained and built directly on WebCrypto.
   service).
 - **XRPC surface** (`/xrpc/<nsid>`):
   - `com.atproto.server.*` — `createSession`, `getSession`, `refreshSession`,
-    `describeServer`.
+    `deleteSession`, `describeServer`.
   - `com.atproto.repo.*` — `createRecord`, `putRecord`, `deleteRecord`,
     `getRecord`, `listRecords`, `describeRepo`, `uploadBlob`.
   - `com.atproto.sync.*` — `getRepo` (CAR export), `getLatestCommit`, `getBlob`,

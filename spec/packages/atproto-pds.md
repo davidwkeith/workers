@@ -106,7 +106,7 @@ secp256k1 signing curve):
   neither `@dwk/store` nor `@dwk/rdf`, exactly as anticipated below.
 - **Scope is a single-account PDS.** One account per `baseUrl`; sessions
   authenticate the one owner via a configured password → HS256 access/refresh
-  JWTs. The firehose (`subscribeRepos` over hibernatable WebSockets) is complete
+  JWTs (see [Sessions](#sessions)). The firehose (`subscribeRepos` over hibernatable WebSockets) is complete
   (#184): the pure **frame encoder** (`firehose.ts` — the DAG-CBOR header +
   `#commit`/`#sync`/`#account`/`#identity`/`#info`/error body framing) plus the Durable
   Object WebSocket endpoint — a hibernatable `acceptWebSocket`, a monotonic
@@ -122,6 +122,25 @@ secp256k1 signing curve):
   `seq` space and backfill ring), so a subscribed Relay learns the live home or
   the handle ⇄ DID binding changed without re-polling. `did:plc` (#182) and
   account migration (#183) are complete.
+
+## Sessions
+
+- **Each sign-in is a session in the Durable Object**, and its tokens name it
+  (`sid`). `deleteSession` with the refresh token ends it, with its access
+  tokens. After a change of the configured password its tokens are refused, and
+  the next sign-in deletes it. A token that names no session is refused.
+- **A refresh gives a new refresh token.** The one before it works for 2 hours
+  more and gives the current one again, for an app that did not get the answer.
+  After that, or when it is older, its use ends the session.
+- **Wrong passwords have a limit:** 10 in 5 minutes from one address
+  (`cf-connecting-ip`, for IPv6 its /64 network), and 1000 from all of them. More
+  is `429 RateLimitExceeded`, also for the good password. A good sign-in clears the
+  count of its address. The limit for all of them is not for an address from which
+  a session began, and a session that is there goes on. **Accepted trade-off:**
+  while many addresses send wrong passwords, the owner cannot sign in from a new
+  address. A request without the header has only the limit for all: a self-hosted
+  server gives the address only when its proxy does (`clientAddressHeader` in
+  [`@dwk/server`](../self-hosting.md)).
 
 ## Why it does not fit the way the others do
 

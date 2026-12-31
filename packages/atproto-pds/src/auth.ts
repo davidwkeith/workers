@@ -48,6 +48,23 @@ export interface SessionClaims {
   readonly exp: number;
   /** Issued-at, epoch seconds. */
   readonly iat: number;
+  /** The session that the token belongs to. A token without one is refused. */
+  readonly sid?: string;
+  /** In a refresh token: which one of its session it is. */
+  readonly jti?: string;
+}
+
+/**
+ * A value that changes with the account password, to store with a session. It is
+ * keyed with the JWT secret, so it says nothing about the password without it.
+ */
+export async function passwordTag(
+  secret: string,
+  password: string,
+): Promise<string> {
+  const text = encoder.encode(`password:${password}`) as BufferSource;
+  const tag = await crypto.subtle.sign("HMAC", await hmacKey(secret), text);
+  return base64url(new Uint8Array(tag));
 }
 
 /** Mint a signed HS256 JWT for the given claims. */
