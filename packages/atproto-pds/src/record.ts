@@ -5,11 +5,16 @@
  * JSON cannot represent natively use the IPLD DAG-JSON conventions:
  * `{"$link": "<cid>"}` for a CID and `{"$bytes": "<base64>"}` for bytes.
  *
+ * JSON to DAG-CBOR also checks the record against the data model
+ * (https://atproto.com/specs/data-model), because other servers refuse a record
+ * that breaks it. DAG-CBOR to JSON does not: it reads what is already stored.
+ *
  * Pure and runtime-free.
  */
 
 import { assignKey, type CborValue } from "./cbor.js";
-import { CID } from "./cid.js";
+import { CID, DAG_CBOR_CODEC, RAW_CODEC } from "./cid.js";
+import { invalidRequest, type XrpcError } from "./xrpc.js";
 
 /** Any JSON value (records are JSON on the wire). */
 export type JsonValue =
@@ -28,34 +33,129 @@ function base64Decode(text: string): Uint8Array {
   return out;
 }
 
-/** Convert an incoming JSON record into its DAG-CBOR value model. */
-export function jsonToCbor(value: JsonValue): CborValue {
-  if (value === null || typeof value !== "object") return value;
-  if (Array.isArray(value)) return value.map(jsonToCbor);
-  const keys = Object.keys(value);
-  if (keys.length === 1 && keys[0] === "$link") {
-    const link = (value as { $link: JsonValue }).$link;
-    if (typeof link !== "string")
-      throw new Error("record: $link must be a string");
-    return CID.parse(link);
+/** Bytes in a CIDv1 with a one-byte codec and a 32-byte SHA-256 digest. */
+const CID_BYTES = 36;
+
+/** A 400 that names the field at fault, e.g. `record.embed.size`. */
+function invalidField(path: string, reason: string): XrpcError {
+  return invalidRequest(`${path}: ${reason}`);
+}
+
+/** The value of a `$link` / `$bytes` object, which has that one string field. */
+function onlyField(
+  value: { [key: string]: JsonValue },
+  key: "$link" | "$bytes",
+  path: string,
+): string {
+  if (Object.keys(value).length !== 1) {
+    throw invalidField(path, `\`${key}\` must be the only field`);
   }
-  if (keys.length === 1 && keys[0] === "$bytes") {
-    const b = (value as { $bytes: JsonValue }).$bytes;
-    if (typeof b !== "string")
-      throw new Error("record: $bytes must be a string");
-    return base64Decode(b);
+  const text = value[key];
+  if (typeof text !== "string") {
+    throw invalidField(path, `\`${key}\` must be a string`);
+  }
+  return text;
+}
+
+function parseLink(text: string, path: string): CID {
+  let cid: CID;
+  try {
+    cid = CID.parse(text);
+  } catch {
+    throw invalidField(path, "`$link` must be a CIDv1 in base32");
+  }
+  if (
+    (cid.codec !== DAG_CBOR_CODEC && cid.codec !== RAW_CODEC) ||
+    cid.bytes.length !== CID_BYTES
+  ) {
+    throw invalidField(
+      path,
+      "`$link` must use the `dag-cbor` or `raw` codec and SHA-256",
+    );
+  }
+  return cid;
+}
+
+function parseBytes(text: string, path: string): Uint8Array {
+  try {
+    return base64Decode(text);
+  } catch {
+    throw invalidField(path, "`$bytes` must be base64");
+  }
+}
+
+/** Check the fields that a converted `$type: "blob"` object must have. */
+function assertBlob(blob: { [key: string]: CborValue }, path: string): void {
+  if (!(blob.ref instanceof CID) || blob.ref.codec !== RAW_CODEC) {
+    throw invalidField(path, "blob `ref` must be a link with the `raw` codec");
+  }
+  if (typeof blob.mimeType !== "string" || blob.mimeType === "") {
+    throw invalidField(path, "blob `mimeType` must be a non-empty string");
+  }
+  if (typeof blob.size !== "number" || blob.size < 0) {
+    throw invalidField(path, "blob `size` must be a non-negative integer");
+  }
+}
+
+function convert(value: JsonValue, path: string): CborValue {
+  if (typeof value === "number") {
+    if (!Number.isInteger(value)) {
+      throw invalidField(path, "floats are not allowed");
+    }
+    if (!Number.isSafeInteger(value)) {
+      throw invalidField(path, "an integer must fit in 53 bits");
+    }
+    return value;
+  }
+  if (value === null || typeof value !== "object") return value;
+  if (Array.isArray(value)) {
+    return value.map((item, index) => convert(item, `${path}[${index}]`));
+  }
+  if (Object.hasOwn(value, "$link")) {
+    return parseLink(onlyField(value, "$link", path), path);
+  }
+  if (Object.hasOwn(value, "$bytes")) {
+    return parseBytes(onlyField(value, "$bytes", path), path);
+  }
+  const typed = Object.hasOwn(value, "$type");
+  if (typed && (typeof value.$type !== "string" || value.$type === "")) {
+    throw invalidField(path, "`$type` must be a non-empty string");
   }
   // Incoming records are untrusted: guard the `__proto__` key so it becomes an
   // own property rather than poisoning the prototype chain.
   const out: { [key: string]: CborValue } = {};
-  for (const key of keys) {
-    assignKey(
-      out,
-      key,
-      jsonToCbor((value as { [k: string]: JsonValue })[key] as JsonValue),
-    );
+  for (const key of Object.keys(value)) {
+    assignKey(out, key, convert(value[key] as JsonValue, `${path}.${key}`));
   }
+  if (typed && value.$type === "blob") assertBlob(out, path);
   return out;
+}
+
+/**
+ * Convert incoming JSON into the DAG-CBOR value model. Throws an
+ * {@link XrpcError} (400) for a value that the data model does not allow.
+ */
+export function jsonToCbor(value: JsonValue): CborValue {
+  return convert(value, "record");
+}
+
+/**
+ * Convert an incoming record for `collection`. A record is an object whose
+ * `$type` is its collection: a missing `$type` is added, as the reference PDS
+ * does, and any other value is refused.
+ */
+export function recordToCbor(collection: string, record: JsonValue): CborValue {
+  if (record === null || typeof record !== "object" || Array.isArray(record)) {
+    throw invalidField("record", "must be an object");
+  }
+  if (!Object.hasOwn(record, "$type")) {
+    return jsonToCbor({ ...record, $type: collection });
+  }
+  const value = jsonToCbor(record);
+  if (record.$type !== collection) {
+    throw invalidField("record", `\`$type\` must be \`${collection}\``);
+  }
+  return value;
 }
 
 /** Convert a stored DAG-CBOR value back into JSON for an XRPC response. */

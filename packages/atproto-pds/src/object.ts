@@ -64,8 +64,8 @@ import {
   atUri,
   cborToJson,
   extractBlobCids,
-  jsonToCbor,
   recordPath,
+  recordToCbor,
   type JsonValue,
 } from "./record.js";
 import { formatCommit } from "./repo.js";
@@ -987,7 +987,7 @@ export class AtprotoRepoObject extends DurableObject<AtprotoPdsEnv> {
     record: JsonValue,
     action: "create" | "update",
   ): Promise<{ cid: CID; rev: string }> {
-    const cborValue = jsonToCbor(record);
+    const cborValue = recordToCbor(collection, record);
     const bytes = encodeCbor(cborValue);
     const cid = await CID.create(DAG_CBOR_CODEC, bytes);
     this.#sql.exec(

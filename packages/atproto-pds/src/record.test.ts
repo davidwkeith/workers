@@ -1,13 +1,15 @@
 import { describe, expect, it } from "vitest";
 
 import { encodeCbor } from "./cbor.js";
-import { CID, DAG_CBOR_CODEC } from "./cid.js";
+import { CID, DAG_CBOR_CODEC, RAW_CODEC } from "./cid.js";
 import {
   atUri,
   cborToJson,
   extractBlobCids,
   jsonToCbor,
   recordPath,
+  recordToCbor,
+  type JsonValue,
 } from "./record.js";
 
 describe("record JSON ⇄ DAG-CBOR", () => {
@@ -61,7 +63,7 @@ describe("record JSON ⇄ DAG-CBOR", () => {
   });
 
   it("extracts blob ref CIDs from a record (and ignores non-blobs)", async () => {
-    const blobCid = await CID.create(DAG_CBOR_CODEC, encodeCbor({ b: 1 }));
+    const blobCid = await CID.create(RAW_CODEC, encodeCbor({ b: 1 }));
     const otherCid = await CID.create(DAG_CBOR_CODEC, encodeCbor({ o: 2 }));
     const record = jsonToCbor({
       $type: "app.bsky.actor.profile",
@@ -93,5 +95,72 @@ describe("record JSON ⇄ DAG-CBOR", () => {
     expect(
       extractBlobCids(jsonToCbor({ $type: "app.bsky.feed.post", text: "hi" })),
     ).toEqual([]);
+  });
+});
+
+describe("the data model checks on an incoming record", () => {
+  const blobLink =
+    "bafkreiccldh766hwcnuxnf2wh6jgzepf2nlu2lvcllt63eww5p6chi4ity";
+  const dataLink =
+    "bafyreidfayvfuwqa7qlnopdjiqrxzs6blmoeu4rujcjtnci5beludirz2a";
+  const blob = {
+    $type: "blob",
+    ref: { $link: blobLink },
+    mimeType: "image/jpeg",
+    size: 1,
+  };
+
+  it("accepts a complete blob, also an empty one", () => {
+    expect(() =>
+      jsonToCbor({ a: blob, b: { ...blob, size: 0 } }),
+    ).not.toThrow();
+  });
+
+  // The published files have one or two cases for each rule. These are the rest.
+  const refused: [string, JsonValue, string][] = [
+    ["a float", { a: [1, 1.5] }, "record.a[1]: floats are not allowed"],
+    ["a large integer", { a: 2 ** 53 }, "record.a: an integer must fit"],
+    ["bytes that are not base64", { a: { $bytes: "!" } }, "must be base64"],
+    [
+      "a link with another codec",
+      // The same digest under dag-pb (0x70).
+      {
+        a: {
+          $link: "bafybeidfayvfuwqa7qlnopdjiqrxzs6blmoeu4rujcjtnci5beludirz2a",
+        },
+      },
+      "codec",
+    ],
+    [
+      "a blob with a link to a record",
+      { a: { ...blob, ref: { $link: dataLink } } },
+      "record.a: blob `ref`",
+    ],
+    ["a blob with a text ref", { a: { ...blob, ref: blobLink } }, "blob `ref`"],
+    ["a blob with no type", { a: { ...blob, mimeType: "" } }, "`mimeType`"],
+    ["a blob with a negative size", { a: { ...blob, size: -1 } }, "`size`"],
+  ];
+  for (const [name, json, message] of refused) {
+    it(`refuses ${name}`, () => {
+      expect(() => jsonToCbor(json)).toThrow(message);
+    });
+  }
+
+  it("takes the collection as the $type of a record that has none", () => {
+    expect(
+      cborToJson(recordToCbor("com.example.note", { text: "hi" })),
+    ).toEqual({ $type: "com.example.note", text: "hi" });
+  });
+
+  it("refuses a record with the $type of another collection", () => {
+    expect(() =>
+      recordToCbor("com.example.note", { $type: "com.example.other" }),
+    ).toThrow("`$type` must be `com.example.note`");
+  });
+
+  it("refuses a list as a record", () => {
+    expect(() => recordToCbor("com.example.note", [])).toThrow(
+      "record: must be an object",
+    );
   });
 });

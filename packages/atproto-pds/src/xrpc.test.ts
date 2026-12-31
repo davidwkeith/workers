@@ -61,8 +61,11 @@ describe("XRPC helpers", () => {
     expect(isValidNsid("com.-example.foo")).toBe(false);
     // ...and the final name segment may not contain a hyphen at all.
     expect(isValidNsid("com.example.foo-bar")).toBe(false);
-    // Every segment must start with a letter (no leading-digit labels).
-    expect(isValidNsid("com.4example.foo")).toBe(false);
+    // As in a domain name, a segment can start with a digit, but not the
+    // top-level domain (which is first here) and not the name.
+    expect(isValidNsid("com.4example.foo")).toBe(true);
+    expect(isValidNsid("4com.example.foo")).toBe(false);
+    expect(isValidNsid("com.example.4foo")).toBe(false);
     // Empty segments and leading/trailing dots are rejected.
     expect(isValidNsid("com..foo")).toBe(false);
     expect(isValidNsid(".com.example.foo")).toBe(false);
