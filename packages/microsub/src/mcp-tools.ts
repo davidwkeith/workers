@@ -10,7 +10,7 @@
 
 import type { ToolCallResult, ToolDefinition } from "@dwk/mcp";
 
-import type { MicrosubStore } from "./store.js";
+import { channelsWithUnread, type MicrosubStore } from "./store.js";
 
 /** Configuration for {@link createMicrosubMcpTools}. */
 export interface MicrosubMcpToolsConfig {
@@ -69,19 +69,10 @@ export function createMicrosubMcpTools(
       },
       requiredScope,
       handler: async () => {
-        const channels = await store.listChannels();
-        const withUnread = await Promise.all(
-          channels.map(async (channel) => ({
-            uid: channel.uid,
-            name: channel.name,
-            unread: await store.unreadCount(channel.uid),
-          })),
-        );
+        const channels = await channelsWithUnread(store);
         return {
-          content: [
-            { type: "text", text: JSON.stringify({ channels: withUnread }) },
-          ],
-          structuredContent: { channels: withUnread },
+          content: [{ type: "text", text: JSON.stringify({ channels }) }],
+          structuredContent: { channels },
         };
       },
     },
