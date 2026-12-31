@@ -48,7 +48,8 @@ recorded passing.
 - [ ] Docker + Docker Compose v2 (`docker compose version`).
 - [ ] `packages/server/.env` with your own values for `DWK_S3_ACCESS_KEY_ID`,
       `DWK_S3_SECRET_ACCESS_KEY` and `DWK_TOKEN_SIGNING_KEY`. The stack does not
-      start without them.
+      start without them. If you copied `.env.example`, remove `DWK_BASE_URL` or
+      set it to `http://localhost:8000`: these steps use that origin.
 - [ ] The repo built once so the compose build stage's `pnpm build` step
       has a warm pnpm store (not required, just faster): `pnpm install &&
 pnpm build` from the repo root.
