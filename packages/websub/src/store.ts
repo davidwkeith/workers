@@ -15,6 +15,8 @@
 
 import type { D1Database } from "@cloudflare/workers-types";
 
+import { ensureTables, hasTables, readRows, tablesMade } from "./schema.js";
+
 /** A verified, active subscription. */
 export interface Subscription {
   readonly callback: string;
@@ -119,54 +121,55 @@ export function createD1SubscriptionStore(
     throw new Error(`@dwk/websub: invalid subscription table name "${table}".`);
   }
 
-  let ready: Promise<void> | null = null;
-  const ensureSchema = (): Promise<void> => {
-    // Clear the cached promise on failure so a transient D1 error during the
-    // first call doesn't permanently wedge the store: a later operation retries
-    // the DDL instead of inheriting the cached rejection.
-    ready ??= db
-      .prepare(
-        `CREATE TABLE IF NOT EXISTS ${table} (` +
-          `callback TEXT NOT NULL, ` +
-          `topic TEXT NOT NULL, ` +
-          `secret TEXT, ` +
-          `lease_seconds INTEGER NOT NULL, ` +
-          `expires_at INTEGER NOT NULL, ` +
-          `created_at INTEGER NOT NULL, ` +
-          // Not from the callback column: the same origin has many spellings.
-          `origin TEXT, ` +
-          `PRIMARY KEY (callback, topic))`,
-      )
-      .run()
-      // A table from before the column. A row there gets its origin when the
-      // subscriber renews it.
-      .then(async () => {
-        const { results } = await db
-          .prepare(`PRAGMA table_info(${table})`)
+  const subscriptions = [
+    `CREATE TABLE IF NOT EXISTS ${table} (` +
+      `callback TEXT NOT NULL, ` +
+      `topic TEXT NOT NULL, ` +
+      `secret TEXT, ` +
+      `lease_seconds INTEGER NOT NULL, ` +
+      `expires_at INTEGER NOT NULL, ` +
+      `created_at INTEGER NOT NULL, ` +
+      // Not from the callback column: the same origin has many spellings.
+      `origin TEXT, ` +
+      `PRIMARY KEY (callback, topic))`,
+  ];
+  const topics = [
+    `CREATE TABLE IF NOT EXISTS ${table}_topics ` +
+      `(topic TEXT PRIMARY KEY, digest TEXT NOT NULL)`,
+  ];
+  const tableInfo = `PRAGMA table_info(${table})`;
+  /** The subscriptions with the `origin` column, that only `upsert` uses. */
+  const withOrigin = [...subscriptions, tableInfo];
+
+  /**
+   * Make the table for a new subscription. One from before the `origin` column
+   * gets it here, and a row there gets its origin when the subscriber renews it.
+   */
+  const ensureOrigin = async (): Promise<void> => {
+    if (hasTables(db, withOrigin)) return;
+    const results = await db.batch<{ name: string }>(
+      withOrigin.map((sql) => db.prepare(sql)),
+    );
+    const hasOrigin = (columns: readonly { name: string }[] = []): boolean =>
+      columns.some(({ name }) => name === "origin");
+    if (!hasOrigin(results.at(-1)?.results)) {
+      try {
+        await db.prepare(`ALTER TABLE ${table} ADD COLUMN origin TEXT`).run();
+      } catch (err) {
+        // Another request can add it at the same time.
+        const { results: now } = await db
+          .prepare(tableInfo)
           .all<{ name: string }>();
-        if (!results.some(({ name }) => name === "origin")) {
-          await db.prepare(`ALTER TABLE ${table} ADD COLUMN origin TEXT`).run();
-        }
-      })
-      .then(() =>
-        db
-          .prepare(
-            `CREATE TABLE IF NOT EXISTS ${table}_topics ` +
-              `(topic TEXT PRIMARY KEY, digest TEXT NOT NULL)`,
-          )
-          .run(),
-      )
-      .then(() => undefined)
-      .catch((err: unknown) => {
-        ready = null;
-        throw err;
-      });
-    return ready;
+        if (!hasOrigin(now)) throw err;
+      }
+    }
+    tablesMade(db, subscriptions);
+    tablesMade(db, withOrigin);
   };
 
   return {
     async upsert(subscription) {
-      await ensureSchema();
+      await ensureOrigin();
       const expiresAt = subscription.now + subscription.leaseSeconds * 1000;
       const { origin } = new URL(subscription.callback);
       const { meta } = await db
@@ -202,7 +205,7 @@ export function createD1SubscriptionStore(
     },
 
     async remove(callback, topic, createdAt) {
-      await ensureSchema();
+      await ensureTables(db, subscriptions);
       await db
         .prepare(
           `DELETE FROM ${table} WHERE callback = ?1 AND topic = ?2 ` +
@@ -213,32 +216,36 @@ export function createD1SubscriptionStore(
     },
 
     async listActive(topic, now) {
-      await ensureSchema();
-      const { results } = await db
-        .prepare(
-          `SELECT callback, topic, secret, lease_seconds, expires_at, created_at ` +
-            `FROM ${table} WHERE topic = ?1 AND expires_at > ?2 ` +
-            `ORDER BY created_at ASC`,
-        )
-        .bind(topic, now)
-        .all<SubscriptionRow>();
-      return results.map(rowToSubscription);
+      const rows = await readRows<SubscriptionRow>(
+        db,
+        subscriptions,
+        db
+          .prepare(
+            `SELECT callback, topic, secret, lease_seconds, expires_at, created_at ` +
+              `FROM ${table} WHERE topic = ?1 AND expires_at > ?2 ` +
+              `ORDER BY created_at ASC`,
+          )
+          .bind(topic, now),
+      );
+      return rows.map(rowToSubscription);
     },
 
     async get(callback, topic) {
-      await ensureSchema();
-      const row = await db
-        .prepare(
-          `SELECT callback, topic, secret, lease_seconds, expires_at, created_at ` +
-            `FROM ${table} WHERE callback = ?1 AND topic = ?2`,
-        )
-        .bind(callback, topic)
-        .first<SubscriptionRow>();
-      return row === null ? null : rowToSubscription(row);
+      const [row] = await readRows<SubscriptionRow>(
+        db,
+        subscriptions,
+        db
+          .prepare(
+            `SELECT callback, topic, secret, lease_seconds, expires_at, created_at ` +
+              `FROM ${table} WHERE callback = ?1 AND topic = ?2`,
+          )
+          .bind(callback, topic),
+      );
+      return row === undefined ? null : rowToSubscription(row);
     },
 
     async pruneExpired(now) {
-      await ensureSchema();
+      await ensureTables(db, subscriptions);
       const result = await db
         .prepare(`DELETE FROM ${table} WHERE expires_at <= ?1`)
         .bind(now)
@@ -247,16 +254,18 @@ export function createD1SubscriptionStore(
     },
 
     async getDigest(topic) {
-      await ensureSchema();
-      const row = await db
-        .prepare(`SELECT digest FROM ${table}_topics WHERE topic = ?1`)
-        .bind(topic)
-        .first<{ digest: string }>();
+      const [row] = await readRows<{ digest: string }>(
+        db,
+        topics,
+        db
+          .prepare(`SELECT digest FROM ${table}_topics WHERE topic = ?1`)
+          .bind(topic),
+      );
       return row?.digest ?? null;
     },
 
     async setDigest(topic, digest) {
-      await ensureSchema();
+      await ensureTables(db, topics);
       await db
         .prepare(
           `INSERT INTO ${table}_topics (topic, digest) VALUES (?1, ?2) ` +

@@ -2,6 +2,7 @@ import { env } from "cloudflare:test";
 import type {
   D1Database,
   D1PreparedStatement,
+  D1Result,
 } from "@cloudflare/workers-types";
 import { describe, expect, it, vi } from "vitest";
 import { createD1Inbox } from "./inbox.js";
@@ -11,39 +12,44 @@ const db = (env as unknown as { WEBMENTION_INBOX: D1Database })
   .WEBMENTION_INBOX;
 
 /**
- * A view of `db` that counts the requests to it. It is a database of its own for
- * the store, so that no other test made the tables in it.
+ * A view of `db` that counts the requests to it and the rows that they read. It is
+ * a database of its own for the store, so that no other test made the tables in it.
  */
 function counted(db: D1Database) {
-  const count = { trips: 0 };
+  const count = { trips: 0, rows: 0 };
+  /** Count one request. */
+  const sent = async <T>(answer: Promise<T>): Promise<T> => {
+    count.trips += 1;
+    const result = await answer;
+    for (const part of [result].flat() as (Partial<D1Result> | null)[]) {
+      count.rows += part?.meta?.rows_read ?? 0;
+    }
+    return result;
+  };
   const watch = (statement: D1PreparedStatement): D1PreparedStatement => {
     const { bind } = statement;
     statement.bind = (...values) => watch(bind.apply(statement, values));
-    for (const method of ["run", "all", "first", "raw"] as const) {
-      const send = statement[method] as (...args: unknown[]) => unknown;
+    for (const method of ["run", "all", "first"] as const) {
+      const send = statement[method] as (...args: unknown[]) => Promise<object>;
       Object.assign(statement, {
-        [method]: (...args: unknown[]) => {
-          count.trips += 1;
-          return send.apply(statement, args);
-        },
+        [method]: (...args: unknown[]) => sent(send.apply(statement, args)),
       });
     }
     return statement;
   };
   const view = {
     prepare: (sql: string) => watch(db.prepare(sql)),
-    batch: (statements: D1PreparedStatement[]) => {
-      count.trips += 1;
-      return db.batch(statements);
-    },
+    batch: (statements: D1PreparedStatement[]) => sent(db.batch(statements)),
   } as D1Database;
-  /** How many requests `work` sends. */
-  const trips = async (work: () => Promise<unknown>): Promise<number> => {
-    count.trips = 0;
+  /** What `work` sends and reads. */
+  const measure = async (work: () => Promise<unknown>) => {
+    Object.assign(count, { trips: 0, rows: 0 });
     await work();
-    return count.trips;
+    return { ...count };
   };
-  return { view, trips };
+  const trips = async (work: () => Promise<unknown>) =>
+    (await measure(work)).trips;
+  return { view, measure, trips };
 }
 
 const mention = {
@@ -82,6 +88,31 @@ describe("the requests to the database", () => {
     expect(await log().listTargets(mention.source)).toEqual([mention.target]);
   });
 
+  it("read only the mentions of a page, however many there are", async () => {
+    const { view, measure } = counted(db);
+    const inbox = createD1Inbox(view, { table: "wm_rows" });
+    await inbox.store(mention);
+    await inbox.store({
+      ...mention,
+      source: "https://b.example/",
+      verifiedAt: 9,
+    });
+    await db.batch(
+      Array.from({ length: 300 }, (_, n) =>
+        db
+          .prepare(
+            `INSERT INTO wm_rows (source, target, verified_at) VALUES ('s', ?1, 5)`,
+          )
+          .bind(`https://example.com/${n}`),
+      ),
+    );
+    expect(
+      (await inbox.list(mention.target)).map(({ verifiedAt }) => verifiedAt),
+    ).toEqual([9, 1]);
+    const { rows } = await measure(() => inbox.list(mention.target));
+    expect(rows).toBeLessThan(6);
+  });
+
   it("make the tables of each inbox in one database", async () => {
     const { view } = counted(db);
     for (const table of ["wm_first", "wm_second"]) {
@@ -112,12 +143,13 @@ describe("a table from an earlier version", () => {
     expect(await trips(() => inbox().list())).toBe(1);
     await inbox().store({ ...mention, content: "new" });
     expect((await inbox().list())[0]?.content).toBe("new");
-    // The limit of new mentions a day counts them by this index.
+    // The daily limit counts by the first one, and the list of a page reads by the
+    // second one.
     const { results } = await db
       .prepare("PRAGMA index_list(wm_old_read)")
       .all<{ name: string }>();
-    expect(results.map(({ name }) => name)).toContain(
-      "wm_old_read_verified_at",
+    expect(results.map(({ name }) => name)).toEqual(
+      expect.arrayContaining(["wm_old_read_verified_at", "wm_old_read_target"]),
     );
   });
 

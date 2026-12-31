@@ -16,9 +16,13 @@
  * @packageDocumentation
  */
 
-import type { D1Database } from "@cloudflare/workers-types";
+import type {
+  D1Database,
+  D1PreparedStatement,
+} from "@cloudflare/workers-types";
 
 import type { Jf2Entry } from "./jf2.js";
+import { ensureTables, makeTables, readRows } from "./schema.js";
 
 /** The reserved channel that always exists and cannot be deleted or renamed. */
 export const NOTIFICATIONS_CHANNEL = "notifications";
@@ -35,6 +39,14 @@ export interface ChannelRecord {
   readonly name: string;
   readonly position: number;
   readonly createdAt: number;
+  /** How many of its items are unread, when {@link ListChannelsOptions.unread} asks. */
+  readonly unread?: number;
+}
+
+/** Options for {@link MicrosubStore.listChannels}. */
+export interface ListChannelsOptions {
+  /** Give each channel its `unread` count, in the same read. */
+  readonly unread?: boolean;
 }
 
 /** A subscription within a channel. */
@@ -83,7 +95,7 @@ export interface MicrosubStore {
 
   // Channels --------------------------------------------------------------
   /** List channels in sort order, the reserved `notifications` channel first. */
-  listChannels(): Promise<ChannelRecord[]>;
+  listChannels(options?: ListChannelsOptions): Promise<ChannelRecord[]>;
   /** Whether a channel with this uid exists. */
   channelExists(uid: string): Promise<boolean>;
   /** Create a channel with a freshly generated uid. */
@@ -185,6 +197,9 @@ const SCHEMA: readonly string[] = [
      created_at INTEGER NOT NULL,
      PRIMARY KEY (channel, feed_url)
    )`,
+  // The poller asks which feeds there are, and the consumer who follows one.
+  `CREATE INDEX IF NOT EXISTS microsub_follows_feed
+     ON microsub_follows (feed_url, channel)`,
   `CREATE TABLE IF NOT EXISTS microsub_items (
      seq INTEGER PRIMARY KEY AUTOINCREMENT,
      channel TEXT NOT NULL,
@@ -214,6 +229,10 @@ const SCHEMA: readonly string[] = [
      last_modified TEXT,
      last_polled INTEGER
    )`,
+  // The reserved channel is there after any use of the store: a client can ask for
+  // its timeline before it lists the channels.
+  `INSERT OR IGNORE INTO microsub_channels (uid, name, position, created_at)
+     VALUES ('${NOTIFICATIONS_CHANNEL}', 'Notifications', -1, unixepoch())`,
 ];
 
 /**
@@ -227,6 +246,7 @@ interface ChannelRow {
   readonly name: string;
   readonly position: number;
   readonly created_at: number;
+  readonly unread?: number;
 }
 
 interface FollowRow {
@@ -250,6 +270,7 @@ function channelFromRow(row: ChannelRow): ChannelRecord {
     name: row.name,
     position: row.position,
     createdAt: row.created_at,
+    ...(row.unread !== undefined ? { unread: row.unread } : {}),
   };
 }
 
@@ -277,6 +298,21 @@ function generateUid(): string {
   return crypto.randomUUID();
 }
 
+/** The channels as a client gets them, each with its unread count. */
+export async function channelsWithUnread(
+  store: MicrosubStore,
+): Promise<{ uid: string; name: string; unread: number }[]> {
+  const channels = await store.listChannels({ unread: true });
+  return Promise.all(
+    channels.map(async ({ uid, name, unread }) => ({
+      uid,
+      name,
+      // Another store can be without the option.
+      unread: unread ?? (await store.unreadCount(uid)),
+    })),
+  );
+}
+
 /**
  * Create the D1-backed {@link MicrosubStore}. Fails loudly if the required
  * `MICROSUB_DB` binding is missing — no silent degradation (composition
@@ -288,38 +324,9 @@ export function createMicrosubStore(env: MicrosubStoreEnv): MicrosubStore {
   }
   const db = env.MICROSUB_DB;
 
-  // The init promise is cached per store instance (not module-globally): the
-  // vitest-pool-workers test model resets D1 between tests while keeping one
-  // `env` singleton, so a global cache would skip re-creating the wiped tables.
-  // This matches `@dwk/websub`'s store. The reserved `notifications` channel is
-  // materialised as part of the same batch, so it always exists after any store
-  // operation — a client may hit `timeline`/`unread` for it on a fresh DB
-  // without first listing channels.
-  let ready: Promise<void> | null = null;
-  const ensureSchema = (): Promise<void> => {
-    // Clear the cached promise on failure so a transient D1 error during the
-    // first call doesn't permanently wedge the store.
-    ready ??= db
-      .batch([
-        ...SCHEMA.map((ddl) => db.prepare(ddl)),
-        db
-          .prepare(
-            `INSERT OR IGNORE INTO microsub_channels (uid, name, position, created_at)
-             VALUES (?1, ?2, -1, ?3)`,
-          )
-          .bind(
-            NOTIFICATIONS_CHANNEL,
-            "Notifications",
-            Math.floor(Date.now() / 1000),
-          ),
-      ])
-      .then(() => undefined)
-      .catch((err: unknown) => {
-        ready = null;
-        throw err;
-      });
-    return ready;
-  };
+  const read = <Row>(statement: D1PreparedStatement): Promise<Row[]> =>
+    readRows<Row>(db, SCHEMA, statement);
+  const ensureSchema = (): Promise<void> => ensureTables(db, SCHEMA);
 
   const seqOf = async (
     channel: string,
@@ -335,29 +342,28 @@ export function createMicrosubStore(env: MicrosubStoreEnv): MicrosubStore {
   };
 
   return {
-    async init() {
-      await ensureSchema();
-    },
+    init: () => makeTables(db, SCHEMA),
 
     // Channels ------------------------------------------------------------
-    async listChannels() {
-      await ensureSchema();
-      const { results } = await db
-        .prepare(
-          `SELECT uid, name, position, created_at FROM microsub_channels
-           ORDER BY position ASC, created_at ASC`,
-        )
-        .all<ChannelRow>();
-      return results.map(channelFromRow);
+    async listChannels(options) {
+      const unread = `, (SELECT COUNT(*) FROM microsub_items
+             WHERE channel = uid AND is_read = 0) AS unread`;
+      const rows = await read<ChannelRow>(
+        db.prepare(
+          `SELECT uid, name, position, created_at${options?.unread ? unread : ""}
+           FROM microsub_channels ORDER BY position ASC, created_at ASC`,
+        ),
+      );
+      return rows.map(channelFromRow);
     },
 
     async channelExists(uid) {
-      await ensureSchema();
-      const row = await db
-        .prepare(`SELECT 1 AS present FROM microsub_channels WHERE uid = ?1`)
-        .bind(uid)
-        .first<{ present: number }>();
-      return row !== null;
+      const [row] = await read<{ present: number }>(
+        db
+          .prepare(`SELECT 1 AS present FROM microsub_channels WHERE uid = ?1`)
+          .bind(uid),
+      );
+      return row !== undefined;
     },
 
     async createChannel(name, now) {
@@ -418,14 +424,14 @@ export function createMicrosubStore(env: MicrosubStoreEnv): MicrosubStore {
 
     // Follows -------------------------------------------------------------
     async listFollows(channel) {
-      await ensureSchema();
-      const { results } = await db
-        .prepare(
-          `SELECT feed_url, page_url, created_at FROM microsub_follows
+      const results = await read<FollowRow>(
+        db
+          .prepare(
+            `SELECT feed_url, page_url, created_at FROM microsub_follows
            WHERE channel = ?1 ORDER BY created_at ASC`,
-        )
-        .bind(channel)
-        .all<FollowRow>();
+          )
+          .bind(channel),
+      );
       return results.map((row) => ({
         feedUrl: row.feed_url,
         pageUrl: row.page_url,
@@ -458,19 +464,18 @@ export function createMicrosubStore(env: MicrosubStoreEnv): MicrosubStore {
     },
 
     async distinctFeedUrls() {
-      await ensureSchema();
-      const { results } = await db
-        .prepare(`SELECT DISTINCT feed_url FROM microsub_follows`)
-        .all<{ feed_url: string }>();
+      const results = await read<{ feed_url: string }>(
+        db.prepare(`SELECT DISTINCT feed_url FROM microsub_follows`),
+      );
       return results.map((row) => row.feed_url);
     },
 
     async channelsForFeed(feedUrl) {
-      await ensureSchema();
-      const { results } = await db
-        .prepare(`SELECT channel FROM microsub_follows WHERE feed_url = ?1`)
-        .bind(feedUrl)
-        .all<{ channel: string }>();
+      const results = await read<{ channel: string }>(
+        db
+          .prepare(`SELECT channel FROM microsub_follows WHERE feed_url = ?1`)
+          .bind(feedUrl),
+      );
       return results.map((row) => row.channel);
     },
 
@@ -553,37 +558,38 @@ export function createMicrosubStore(env: MicrosubStoreEnv): MicrosubStore {
     },
 
     async listItems(channel, options) {
-      await ensureSchema();
       const limit = Math.max(1, options.limit);
       let rows: ItemRow[];
       if (options.after !== undefined) {
         const after = Number.parseInt(options.after, 10);
-        const { results } = await db
-          .prepare(
-            `SELECT seq, channel, entry_id, feed_url, is_read, data
+        const results = await read<ItemRow>(
+          db
+            .prepare(
+              `SELECT seq, channel, entry_id, feed_url, is_read, data
              FROM microsub_items WHERE channel = ?1 AND seq > ?2
              ORDER BY seq ASC LIMIT ?3`,
-          )
-          .bind(channel, Number.isFinite(after) ? after : 0, limit)
-          .all<ItemRow>();
+            )
+            .bind(channel, Number.isFinite(after) ? after : 0, limit),
+        );
         rows = results.slice().reverse();
       } else {
         const before =
           options.before !== undefined
             ? Number.parseInt(options.before, 10)
             : Number.MAX_SAFE_INTEGER;
-        const { results } = await db
-          .prepare(
-            `SELECT seq, channel, entry_id, feed_url, is_read, data
+        const results = await read<ItemRow>(
+          db
+            .prepare(
+              `SELECT seq, channel, entry_id, feed_url, is_read, data
              FROM microsub_items WHERE channel = ?1 AND seq < ?2
              ORDER BY seq DESC LIMIT ?3`,
-          )
-          .bind(
-            channel,
-            Number.isFinite(before) ? before : Number.MAX_SAFE_INTEGER,
-            limit,
-          )
-          .all<ItemRow>();
+            )
+            .bind(
+              channel,
+              Number.isFinite(before) ? before : Number.MAX_SAFE_INTEGER,
+              limit,
+            ),
+        );
         rows = results;
       }
       const items = rows.map(itemFromRow);
@@ -607,13 +613,13 @@ export function createMicrosubStore(env: MicrosubStoreEnv): MicrosubStore {
     },
 
     async unreadCount(channel) {
-      await ensureSchema();
-      const row = await db
-        .prepare(
-          `SELECT COUNT(*) AS n FROM microsub_items WHERE channel = ?1 AND is_read = 0`,
-        )
-        .bind(channel)
-        .first<{ n: number }>();
+      const [row] = await read<{ n: number }>(
+        db
+          .prepare(
+            `SELECT COUNT(*) AS n FROM microsub_items WHERE channel = ?1 AND is_read = 0`,
+          )
+          .bind(channel),
+      );
       return row?.n ?? 0;
     },
 
@@ -669,30 +675,33 @@ export function createMicrosubStore(env: MicrosubStoreEnv): MicrosubStore {
     },
 
     async searchItems(channel, query, limit) {
-      await ensureSchema();
       const like = `%${query.replace(/[%_\\]/g, (ch) => `\\${ch}`)}%`;
-      const { results } = await db
-        .prepare(
-          `SELECT seq, channel, entry_id, feed_url, is_read, data
+      const results = await read<ItemRow>(
+        db
+          .prepare(
+            `SELECT seq, channel, entry_id, feed_url, is_read, data
            FROM microsub_items
            WHERE channel = ?1 AND data LIKE ?2 ESCAPE '\\'
            ORDER BY seq DESC LIMIT ?3`,
-        )
-        .bind(channel, like, Math.max(1, limit))
-        .all<ItemRow>();
+          )
+          .bind(channel, like, Math.max(1, limit)),
+      );
       return results.map(itemFromRow);
     },
 
     // Feed poll cache -----------------------------------------------------
     async getFeedCache(feedUrl) {
-      await ensureSchema();
-      const row = await db
-        .prepare(
-          `SELECT etag, last_modified FROM microsub_feeds WHERE feed_url = ?1`,
-        )
-        .bind(feedUrl)
-        .first<{ etag: string | null; last_modified: string | null }>();
-      if (row === null) return null;
+      const [row] = await read<{
+        etag: string | null;
+        last_modified: string | null;
+      }>(
+        db
+          .prepare(
+            `SELECT etag, last_modified FROM microsub_feeds WHERE feed_url = ?1`,
+          )
+          .bind(feedUrl),
+      );
+      if (row === undefined) return null;
       return { etag: row.etag, lastModified: row.last_modified };
     },
 

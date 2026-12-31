@@ -43,6 +43,7 @@ export {
   type FollowRecord,
   type StoredItem,
   type ItemPage,
+  type ListChannelsOptions,
   type ListOptions,
   type FeedCache,
 } from "./store.js";

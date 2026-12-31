@@ -67,10 +67,10 @@
     "@dwk/log": "workspace:*",
     "express": "5.3.0",
     "helmet": "9.0.0",
-    "ws": "8.23.3"
+    "ws": "8.23.4"
   },
   "devDependencies": {
-    "@cloudflare/workers-types": "5.20261214.1",
+    "@cloudflare/workers-types": "5.20261217.1",
     "@dwk/activitypub": "workspace:*",
     "@dwk/atproto-pds": "workspace:*",
     "@dwk/host-meta": "workspace:*",

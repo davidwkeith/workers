@@ -11,6 +11,7 @@
  */
 
 import type { CodeChallengeMethod } from "./pkce.js";
+import { hasTables, readRows, tablesMade } from "./schema.js";
 
 /** Cloudflare bindings required by the IndieAuth token/code store. */
 export interface IndieAuthStoreEnv {
@@ -80,7 +81,9 @@ export interface IndieAuthStore {
   revokeToken(jti: string): Promise<void>;
 }
 
-const SCHEMA = [
+// Each table has an index on its expiry for `pruneExpired`: without it, the
+// delete on each save or issuance reads the full table.
+const CODE_TABLES = [
   `CREATE TABLE IF NOT EXISTS authorization_codes (
      code TEXT PRIMARY KEY,
      client_id TEXT NOT NULL,
@@ -94,6 +97,12 @@ const SCHEMA = [
      expires_at INTEGER NOT NULL,
      used INTEGER NOT NULL DEFAULT 0
    )`,
+  `CREATE INDEX IF NOT EXISTS idx_authorization_codes_expires_at
+     ON authorization_codes(expires_at)`,
+] as const;
+
+/** Apart from the codes, so that a token check needs no look at their columns. */
+const TOKEN_TABLES = [
   `CREATE TABLE IF NOT EXISTS access_tokens (
      jti TEXT PRIMARY KEY,
      client_id TEXT NOT NULL,
@@ -104,15 +113,11 @@ const SCHEMA = [
      expires_at INTEGER NOT NULL,
      revoked INTEGER NOT NULL DEFAULT 0
    )`,
-  // Support both `pruneExpired`'s DELETE (below) and any future expiry scan —
-  // without these, deleting expired rows on every save/issuance is a
-  // full-table scan, reintroducing (now at higher frequency) the cost this
-  // pruning was meant to fix.
-  `CREATE INDEX IF NOT EXISTS idx_authorization_codes_expires_at
-     ON authorization_codes(expires_at)`,
   `CREATE INDEX IF NOT EXISTS idx_access_tokens_expires_at
      ON access_tokens(expires_at)`,
 ] as const;
+
+const CODE_COLUMNS = "PRAGMA table_info(authorization_codes)";
 
 interface AuthCodeRow {
   readonly code: string;
@@ -144,45 +149,56 @@ function rowToRecord(row: AuthCodeRow): AuthorizationCodeRecord {
 }
 
 /**
- * Add `column` to `table` when it is not already present, for backward-compatible
- * schema evolution on durable D1 databases. The table/column/type are internal
- * constants (never user input), so interpolating them into the DDL is safe; a
- * `PRAGMA table_info` check keeps this idempotent rather than relying on
- * swallowing a duplicate-column error.
+ * Make the tables. A database from before the RFC 8707 `resource` column gets it
+ * here, so that a code can be saved and redeemed.
  */
-async function addColumnIfMissing(
-  db: D1Database,
-  table: string,
-  column: string,
-  type: string,
-): Promise<void> {
-  const info = await db
-    .prepare(`PRAGMA table_info(${table})`)
-    .all<{ name: string }>();
-  if (info.results.some((row) => row.name === column)) return;
-  await db.prepare(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`).run();
+async function makeSchema(db: D1Database): Promise<void> {
+  const results = await db.batch<{ name: string }>(
+    [...TOKEN_TABLES, ...CODE_TABLES, CODE_COLUMNS].map((sql) =>
+      db.prepare(sql),
+    ),
+  );
+  const hasResource = (columns: readonly { name: string }[] = []): boolean =>
+    columns.some(({ name }) => name === "resource");
+  if (!hasResource(results.at(-1)?.results)) {
+    try {
+      await db
+        .prepare("ALTER TABLE authorization_codes ADD COLUMN resource TEXT")
+        .run();
+    } catch (err) {
+      // Another request can add it at the same time.
+      const { results: now } = await db
+        .prepare(CODE_COLUMNS)
+        .all<{ name: string }>();
+      if (!hasResource(now)) throw err;
+    }
+  }
+  tablesMade(db, TOKEN_TABLES);
+  tablesMade(db, CODE_TABLES);
 }
 
 /**
- * Delete expired rows from both tables. Called opportunistically from the two
- * insert paths (a fresh authorization code or a newly issued token) rather
- * than on a schedule — this package has no cron entrypoint of its own — so
- * `authorization_codes` and `access_tokens` don't grow unbounded and slow
- * `isTokenActive`'s scan as a deployment accumulates history. A `used`
- * authorization code or a `revoked` token is only actually reclaimed once it
- * also expires, matching `redeemAuthorizationCode`/`isTokenActive`'s own
- * expiry check — nothing here changes what those two already treat as
- * expired.
+ * The statements that delete expired rows from both tables. They go with the two
+ * inserts (a fresh authorization code or a newly issued token) rather than on a
+ * schedule — this package has no cron entrypoint of its own — so that
+ * `authorization_codes` and `access_tokens` don't grow unbounded as a deployment
+ * accumulates history. A `used` authorization code or a `revoked` token is only
+ * actually reclaimed once it also expires, matching
+ * `redeemAuthorizationCode`/`isTokenActive`'s own expiry check — nothing here
+ * changes what those two already treat as expired.
  */
-async function pruneExpired(db: D1Database, nowSeconds: number): Promise<void> {
-  await db.batch([
+function pruneExpired(
+  db: D1Database,
+  nowSeconds: number,
+): D1PreparedStatement[] {
+  return [
     db
       .prepare("DELETE FROM authorization_codes WHERE expires_at <= ?")
       .bind(nowSeconds),
     db
       .prepare("DELETE FROM access_tokens WHERE expires_at <= ?")
       .bind(nowSeconds),
-  ]);
+  ];
 }
 
 /** Parse the JSON-encoded `resource` column into a non-empty list, or `undefined`. */
@@ -213,61 +229,43 @@ export function createIndieAuthStore(env: IndieAuthStoreEnv): IndieAuthStore {
   }
   const db = env.AUTH_DB;
 
-  // Create the schema lazily on first use so a consumer that composes the
-  // package against a fresh D1 never needs a separate migration step: the first
-  // request to reach the store materialises the tables (and runs the RFC 8707
-  // column migration). Mirrors the lazy-schema pattern the
-  // webmention/websub/microsub stores use. The cached promise is cleared on
-  // failure so a transient D1 error during the first call doesn't permanently
-  // wedge the store.
-  let ready: Promise<void> | null = null;
-  const ensureSchema = (): Promise<void> => {
-    ready ??= (async () => {
-      for (const ddl of SCHEMA) await db.prepare(ddl).run();
-      // Migration: a database created before the RFC 8707 `resource` column
-      // existed still has the old `authorization_codes` shape, and
-      // `CREATE TABLE IF NOT EXISTS` above will not add the column. Patch it in
-      // when absent so saving/redeeming a code never hits `no such column`.
-      // Idempotent — a no-op once the column is present.
-      await addColumnIfMissing(db, "authorization_codes", "resource", "TEXT");
-    })().catch((err: unknown) => {
-      ready = null;
-      throw err;
-    });
-    return ready;
+  // The tables are made on first use, so that a new D1 needs no separate
+  // migration step.
+  const ensureSchema = async (): Promise<void> => {
+    if (hasTables(db, CODE_TABLES)) return;
+    await makeSchema(db);
   };
 
   return {
-    async init() {
-      await ensureSchema();
-    },
+    init: () => makeSchema(db),
 
     async saveAuthorizationCode(record) {
       await ensureSchema();
-      await pruneExpired(db, Math.floor(Date.now() / 1000));
-      await db
-        .prepare(
-          `INSERT INTO authorization_codes
+      await db.batch([
+        ...pruneExpired(db, Math.floor(Date.now() / 1000)),
+        db
+          .prepare(
+            `INSERT INTO authorization_codes
              (code, client_id, redirect_uri, scope, me,
               code_challenge, code_challenge_method, profile, resource,
               expires_at, used)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
-        )
-        .bind(
-          record.code,
-          record.clientId,
-          record.redirectUri,
-          record.scope,
-          record.me,
-          record.codeChallenge,
-          record.codeChallengeMethod,
-          record.profile,
-          record.resources && record.resources.length > 0
-            ? JSON.stringify(record.resources)
-            : null,
-          record.expiresAt,
-        )
-        .run();
+          )
+          .bind(
+            record.code,
+            record.clientId,
+            record.redirectUri,
+            record.scope,
+            record.me,
+            record.codeChallenge,
+            record.codeChallengeMethod,
+            record.profile,
+            record.resources && record.resources.length > 0
+              ? JSON.stringify(record.resources)
+              : null,
+            record.expiresAt,
+          ),
+      ]);
     },
 
     async redeemAuthorizationCode(code, now) {
@@ -293,35 +291,38 @@ export function createIndieAuthStore(env: IndieAuthStoreEnv): IndieAuthStore {
       // `record.issuedAt` is the caller's own "now" for this issuance — reuse
       // it instead of a fresh `Date.now()` read, matching the file's
       // injectable-clock convention without a public interface change.
-      await pruneExpired(db, record.issuedAt);
-      await db
-        .prepare(
-          `INSERT INTO access_tokens
+      await db.batch([
+        ...pruneExpired(db, record.issuedAt),
+        db
+          .prepare(
+            `INSERT INTO access_tokens
              (jti, client_id, me, scope, jkt, issued_at, expires_at, revoked)
            VALUES (?, ?, ?, ?, ?, ?, ?, 0)`,
-        )
-        .bind(
-          record.jti,
-          record.clientId,
-          record.me,
-          record.scope,
-          record.jkt,
-          record.issuedAt,
-          record.expiresAt,
-        )
-        .run();
+          )
+          .bind(
+            record.jti,
+            record.clientId,
+            record.me,
+            record.scope,
+            record.jkt,
+            record.issuedAt,
+            record.expiresAt,
+          ),
+      ]);
     },
 
     async isTokenActive(jti, now) {
-      await ensureSchema();
-      const row = await db
-        .prepare(
-          `SELECT 1 AS ok FROM access_tokens
+      const rows = await readRows(
+        db,
+        TOKEN_TABLES,
+        db
+          .prepare(
+            `SELECT 1 AS ok FROM access_tokens
            WHERE jti = ? AND revoked = 0 AND expires_at > ?`,
-        )
-        .bind(jti, now)
-        .first<{ ok: number }>();
-      return row !== null;
+          )
+          .bind(jti, now),
+      );
+      return rows.length > 0;
     },
 
     async revokeToken(jti) {

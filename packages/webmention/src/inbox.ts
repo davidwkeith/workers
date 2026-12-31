@@ -181,6 +181,8 @@ export function createD1Inbox(
       ADDED_COLUMNS.map(([name, type]) => `${name} ${type}, `).join("") +
       `PRIMARY KEY (source, target))`,
     `CREATE INDEX IF NOT EXISTS ${table}_verified_at ON ${table} (verified_at)`,
+    // A page asks for its own mentions, the newest first.
+    `CREATE INDEX IF NOT EXISTS ${table}_target ON ${table} (target, verified_at)`,
   ];
   const tableInfo = `PRAGMA table_info(${table})`;
   const missingColumns = (existing: readonly { name: string }[] = []) =>

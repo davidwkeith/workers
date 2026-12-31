@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { base58btcDecode } from "./bytes.js";
 import { readCar, writeCar, type CarBlock } from "./car.js";
 import { decodeCbor, encodeCbor } from "./cbor.js";
-import { CID, DAG_CBOR_CODEC } from "./cid.js";
+import { CID, DAG_CBOR_CODEC, RAW_CODEC } from "./cid.js";
 import { createRepoKeypair, loadSigner, publicKeyMultibase } from "./crypto.js";
 import { buildMst, type MstEntry } from "./mst.js";
 import { plcRetryDelayMs } from "./object.js";
@@ -311,6 +311,50 @@ describe("AT Protocol PDS", () => {
     expect(
       ((await afterDelete.json()) as { records: unknown[] }).records.length,
     ).toBe(1);
+  });
+
+  it("refuses an incorrect record with a 400 and stores nothing", async () => {
+    const host = "incorrect-record.example";
+    const handler = pds(host);
+    const token = await login(handler, host);
+    const head = async () =>
+      (
+        await call(
+          handler,
+          host,
+          `/xrpc/com.atproto.sync.getLatestCommit?did=did:web:${host}`,
+        )
+      ).json();
+    const before = await head();
+
+    for (const method of ["createRecord", "putRecord"]) {
+      const res = await call(
+        handler,
+        host,
+        `/xrpc/com.atproto.repo.${method}`,
+        {
+          body: {
+            collection: "app.bsky.feed.post",
+            rkey: "bad",
+            record: { $type: "app.bsky.feed.post", langs: [{ $link: "." }] },
+          },
+          token,
+        },
+      );
+      expect(res.status).toBe(400);
+      expect(await res.json()).toEqual({
+        error: "InvalidRequest",
+        message: "record.langs[0]: `$link` must be a CIDv1 in base32",
+      });
+    }
+
+    expect(await head()).toEqual(before);
+    const got = await call(
+      handler,
+      host,
+      "/xrpc/com.atproto.repo.getRecord?collection=app.bsky.feed.post&rkey=bad",
+    );
+    expect(await got.json()).toMatchObject({ error: "RecordNotFound" });
   });
 
   it("lists records in reverse rkey order when reverse=true", async () => {
@@ -930,7 +974,7 @@ describe("AT Protocol PDS", () => {
 
     // A record referencing a blob we never uploaded.
     const missingCid = (
-      await CID.create(DAG_CBOR_CODEC, encodeCbor({ missing: true }))
+      await CID.create(RAW_CODEC, encodeCbor({ missing: true }))
     ).toString();
     await call(handler, host, "/xrpc/com.atproto.repo.createRecord", {
       body: {
@@ -1061,11 +1105,22 @@ describe("AT Protocol PDS", () => {
     };
     const recordBytes = encodeCbor(jsonToCbor(recordValue));
     const recordCid = await CID.create(DAG_CBOR_CODEC, recordBytes);
+    // createRecord refuses this one, but an account that has it keeps it.
+    const oldValue = {
+      $type: "app.bsky.feed.post",
+      embed: { $type: "blob", mimeType: "image/png", size: "9" },
+    };
+    const oldBytes = encodeCbor(oldValue);
+    const oldCid = await CID.create(DAG_CBOR_CODEC, oldBytes);
     const entries: MstEntry[] = [
       { key: recordPath("app.bsky.feed.post", "aaa"), value: recordCid },
+      { key: recordPath("app.bsky.feed.post", "old"), value: oldCid },
     ];
     const mst = await buildMst(entries);
-    const carBlocks: CarBlock[] = [{ cid: recordCid, bytes: recordBytes }];
+    const carBlocks: CarBlock[] = [
+      { cid: recordCid, bytes: recordBytes },
+      { cid: oldCid, bytes: oldBytes },
+    ];
     for (const [cidStr, bytes] of mst.blocks) {
       carBlocks.push({ cid: CID.parse(cidStr), bytes });
     }
@@ -1126,10 +1181,10 @@ describe("AT Protocol PDS", () => {
     });
     expect(res.status).toBe(200);
     expect((await res.json()) as { importedRecords: number }).toMatchObject({
-      importedRecords: 1,
+      importedRecords: 2,
     });
 
-    // The imported record is served from our store.
+    // The imported records are served from our store.
     const got = await call(
       handler,
       host,
@@ -1138,6 +1193,16 @@ describe("AT Protocol PDS", () => {
     );
     expect(((await got.json()) as { value: JsonValue }).value).toMatchObject({
       text: "migrated post",
+    });
+    const old = await call(
+      handler,
+      host,
+      "/xrpc/com.atproto.repo.getRecord?collection=app.bsky.feed.post&rkey=old",
+      { token },
+    );
+    expect(await old.json()).toMatchObject({
+      cid: oldCid.toString(),
+      value: oldValue,
     });
 
     // The new head is signed afresh and chains `prev` to the imported head.
