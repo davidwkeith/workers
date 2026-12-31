@@ -1,5 +1,40 @@
 # @dwk/webdav
 
+## 1.1.0
+
+### Minor Changes
+
+- 9587fc4: A `Depth: 0` lock on a collection protects the list of its members
+  ([RFC 4918 §7.4](https://www.rfc-editor.org/rfc/rfc4918#section-7.4)). Before,
+  another client could add a file to the collection, or delete or move one. Now a
+  `PUT`, `MKCOL`, `COPY`, `MOVE` or `LOCK` that adds a member, and a `DELETE` or
+  `MOVE` that removes one, gets `423 Locked` without the lock token. A write to a
+  member that is there still passes.
+
+  `WritePreconditions.guard` takes an optional argument: whether the path is new in
+  the transaction. A backend that does not pass it still works.
+
+- 58fa599: Check the lock again when the body of a `PUT` has arrived, in the transaction of
+  the write. Before, a client could lock a file during a slow upload, and the upload
+  still replaced the file. Now it gets `423 Locked`. `PROPPATCH` checks the lock after
+  its body arrived.
+
+  A `WebdavBackend` of your own gets the check as the new optional `guard` in
+  `WritePreconditions`: call it in `write`, just before you change the file. A backend
+  that does not call it works as before.
+
+- b1a1204: `MKCOL` checks the locks. Before, it made a collection below one that another
+  client had locked with `Depth: infinity`. Now it answers `423 Locked`, as a `PUT`
+  does, unless the `If:` header has the lock token.
+
+  `LockStore` has three new methods. `governingLock` finds the lock that blocks a write
+  of one resource, without the locks of its members. `removeTree` drops the locks of a
+  deleted or moved resource, and `removeMembers` only those of its members.
+
+### Patch Changes
+
+- c34adc9: Files are sent with `X-Content-Type-Options: nosniff` and `Content-Security-Policy: sandbox`, so an HTML page or an SVG picture opens without scripts. A site that adds its own policy must send both.
+
 ## 1.0.1
 
 ### Patch Changes

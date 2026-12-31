@@ -170,7 +170,7 @@
         "websub.rocks/hub": {
           "status": "passing",
           "report": null,
-          "lastRun": "2026-12-27T07:10:18Z",
+          "lastRun": "2026-12-31T11:13:02Z",
           "targets": {
             "node": {
               "status": "pending",
@@ -269,8 +269,8 @@
             },
             "fedify": {
               "status": "passing",
-              "report": "https://github.com/davidwkeith/workers/actions/runs/52123233126",
-              "lastRun": "2026-12-27T14:32:40Z"
+              "report": "https://github.com/davidwkeith/workers/actions/runs/52952458838",
+              "lastRun": "2026-12-31T11:01:11Z"
             },
             "pixelfed": {
               "status": "passing",
@@ -420,8 +420,8 @@
       "suites": {
         "remotestorage-api-test-suite": {
           "status": "passing",
-          "report": "https://github.com/davidwkeith/workers/actions/runs/52123237406",
-          "lastRun": "2026-12-27T14:32:49Z",
+          "report": "https://github.com/davidwkeith/workers/actions/runs/52952469879",
+          "lastRun": "2026-12-31T11:01:20Z",
           "targets": {
             "node": {
               "status": "pending",
@@ -479,8 +479,8 @@
       "suites": {
         "litmus": {
           "status": "passing",
-          "report": "https://github.com/davidwkeith/workers/actions/runs/50815125638",
-          "lastRun": "2026-12-21T13:53:14Z",
+          "report": "https://github.com/davidwkeith/workers/actions/runs/52952447485",
+          "lastRun": "2026-12-31T11:01:25Z",
           "targets": {
             "node": {
               "status": "pending",
@@ -520,8 +520,8 @@
       "suites": {
         "ldn-test-suite": {
           "status": "passing",
-          "report": "https://github.com/davidwkeith/workers/actions/runs/52123235212",
-          "lastRun": "2026-12-27T14:32:41Z",
+          "report": "https://github.com/davidwkeith/workers/actions/runs/52952480577",
+          "lastRun": "2026-12-31T11:01:16Z",
           "targets": {
             "node": {
               "status": "pending",
