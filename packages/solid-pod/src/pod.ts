@@ -341,6 +341,9 @@ export class SolidPodObject extends DurableObject<SolidPodEnv> {
       if (error instanceof LengthRequiredError) {
         return text(411, "Length Required");
       }
+      if (error instanceof UnsupportedIfError) {
+        return text(400, "Unsupported If header");
+      }
       if (error instanceof WebdavLockedError) {
         return text(423, "Locked by a WebDAV client");
       }
@@ -462,30 +465,69 @@ export class SolidPodObject extends DurableObject<SolidPodEnv> {
   }
 
   /**
-   * Build the in-transaction guard that enforces strict single-use of a write's
-   * DPoP `jti`. The store runs it inside the write `transactionSync`, *after*
-   * the `If-Match` / `solid:where` preconditions pass, so a `jti` is consumed
-   * only when the write actually commits: a failed precondition (412/409) rolls
-   * the row back and leaves the proof reusable for a legitimate retry, and a
-   * replayed `jti` aborts the write atomically. No-op for an anonymous write
-   * (it carries no proof; admission is gated by {@link #denyAnonymousWrite}).
+   * Check the locks for a Solid write to `path`, and build its in-transaction
+   * guard. The check runs now, before the body is read, and in the guard again: a
+   * WebDAV client can take a lock while the body arrives.
+   *
+   * The guard also enforces strict single-use of the write's DPoP `jti`. The
+   * store runs it inside the write `transactionSync`, *after* the `If-Match` /
+   * `solid:where` preconditions pass, so a `jti` is consumed only when the write
+   * actually commits: a failed precondition (412/409) or a lock (423) rolls the
+   * row back and leaves the proof reusable for a legitimate retry, and a replayed
+   * `jti` aborts the write atomically. No-op for an anonymous write (it carries no
+   * proof; admission is gated by {@link #denyAnonymousWrite}).
    */
-  #replayGuard(jti: string | undefined): () => void {
-    return () => this.#consumeJti(jti);
+  #writeGuard(
+    store: Store,
+    origin: string,
+    path: string,
+    request: Request,
+    jti: string | undefined,
+  ): () => void {
+    const check = () => this.#checkLock(store, origin, path, request);
+    check();
+    return () => {
+      check();
+      this.#consumeJti(jti);
+    };
   }
 
   /**
-   * Refuse a Solid write that a WebDAV lock governs, unless the request submits
-   * the lock token in an `If:` header, as a WebDAV write does. An `.acl` is not a
-   * file of the mount: a lock must never keep an owner from changing who has
+   * Evaluate the `If:` header as the WebDAV door does (RFC 4918 §10.4): it is a
+   * precondition, and it submits the lock tokens that it names. Then refuse the
+   * write when a lock governs `path` and its token is not there. An `.acl` is not
+   * a file of the mount: a lock must never keep an owner from changing who has
    * access.
    */
-  #refuseLocked(path: string, request: Request): void {
-    if (isAclPath(path)) return;
-    const tokens = submittedLockTokens(
-      parseIfHeader(request.headers.get("if")),
-    );
-    if (this.#webdavLocks().governingLock(path, tokens)) {
+  #checkLock(
+    store: Store,
+    origin: string,
+    path: string,
+    request: Request,
+  ): void {
+    const header = parseIfHeader(request.headers.get("if"));
+    if (header.kind === "unsupported") throw new UnsupportedIfError();
+    const locks = this.#webdavLocks();
+    if (header.kind === "lists") {
+      const isTrue = header.lists.some(({ resourceTag, conditions }) => {
+        // Without a tag, a list is about the request URL.
+        const url = URL.parse(resourceTag ?? "", request.url);
+        const target = url?.origin === origin ? url.pathname : null;
+        return conditions.every(({ not, lockToken, etag }) => {
+          const holds =
+            target !== null &&
+            (lockToken !== undefined
+              ? locks.locksOn(target).some(({ token }) => token === lockToken)
+              : store.head(target)?.etag === etag);
+          return holds !== not;
+        });
+      });
+      if (!isTrue) throw new PreconditionFailedError(path);
+    }
+    if (
+      !isAclPath(path) &&
+      locks.governingLock(path, submittedLockTokens(header))
+    ) {
       throw new WebdavLockedError();
     }
   }
@@ -671,21 +713,17 @@ export class SolidPodObject extends DurableObject<SolidPodEnv> {
     const blocked = this.#denyAnonymousWrite(jti);
     if (blocked) return blocked;
 
-    this.#refuseLocked(path, request);
+    const guard = this.#writeGuard(store, origin, path, request, jti);
     const existed = store.head(path) !== null;
     // Both preconditions are threaded into the store write and re-checked
     // inside its transaction, so there is no TOCTOU window here. `existed` is
     // only used to pick the 201/204 status; it is not relied on for safety.
-    // The `jti` replay row is consumed in that same transaction (`replayGuard`),
-    // so a rejected precondition does not burn the proof. A WebDAV client can
-    // take a lock while the body arrives, so that check runs there again.
+    // The `jti` replay row is consumed in that same transaction (`guard`), so a
+    // rejected precondition does not burn the proof.
     await this.#writeBody(store, origin, path, request, {
       ifMatch: ifMatchOf(request),
       ifNoneMatch: ifNoneMatchOf(request),
-      guard: () => {
-        this.#refuseLocked(path, request);
-        this.#consumeJti(jti);
-      },
+      guard,
     });
     this.#ensureContainerChain(store, origin, path);
     await this.#drainOrphans(store);
@@ -735,15 +773,10 @@ export class SolidPodObject extends DurableObject<SolidPodEnv> {
       key = childKey(path, null, asContainer);
     }
 
-    this.#refuseLocked(key, request);
-
     // A POST always mints a fresh, non-colliding key, so it is unconditional;
     // the `jti` is still consumed inside the write transaction.
     await this.#writeBody(store, origin, key, request, {
-      guard: () => {
-        this.#refuseLocked(key, request);
-        this.#consumeJti(jti);
-      },
+      guard: this.#writeGuard(store, origin, key, request, jti),
     });
     this.#ensureContainerChain(store, origin, key);
     await this.#drainOrphans(store);
@@ -791,6 +824,7 @@ export class SolidPodObject extends DurableObject<SolidPodEnv> {
 
     const blocked = this.#denyAnonymousWrite(jti);
     if (blocked) return blocked;
+    const guard = this.#writeGuard(store, origin, path, request, jti);
 
     const contentType = request.headers.get("content-type") ?? "";
     const peeked = await readUpToLimit(request.body, store.maxInlineBytes);
@@ -858,8 +892,6 @@ export class SolidPodObject extends DurableObject<SolidPodEnv> {
       throw error;
     }
 
-    // Nothing waits between this check and the write.
-    this.#refuseLocked(path, request);
     try {
       store.patchQuads(
         path,
@@ -867,7 +899,7 @@ export class SolidPodObject extends DurableObject<SolidPodEnv> {
         {
           ifMatch: ifMatchOf(request),
           contentType: "text/turtle",
-          guard: this.#replayGuard(jti),
+          guard,
         },
       );
     } catch (error) {
@@ -908,7 +940,7 @@ export class SolidPodObject extends DurableObject<SolidPodEnv> {
 
     const meta = store.head(path);
     if (!meta) return text(404, "Not Found");
-    this.#refuseLocked(path, request);
+    const guard = this.#writeGuard(store, origin, path, request, jti);
 
     try {
       store.delete(path, {
@@ -928,7 +960,7 @@ export class SolidPodObject extends DurableObject<SolidPodEnv> {
           ) {
             throw new ContainerNotEmptyError();
           }
-          this.#consumeJti(jti);
+          guard();
         },
       });
     } catch (error) {
@@ -1475,9 +1507,10 @@ export class SolidPodObject extends DurableObject<SolidPodEnv> {
     } else {
       store.delete(path, {});
     }
-    // Deleted resources take their dead properties with them (covers the
-    // MOVE source and an overwritten COPY/MOVE destination).
+    // Deleted resources take their dead properties and locks with them (covers
+    // the MOVE source and an overwritten COPY/MOVE destination).
     this.#webdavProperties().removeTree(path);
+    this.#webdavLocks().removeMembers(path);
   }
 
   // -- write helpers ---------------------------------------------------------
@@ -1956,6 +1989,9 @@ function webdavPreconditions(
 
 /** Thrown by `#writeBody` when an unsized body is too large to buffer or stream (→ 411). */
 class LengthRequiredError extends Error {}
+
+/** Thrown before a Solid write when its `If:` header does not parse (→ 400). */
+class UnsupportedIfError extends Error {}
 
 /** Thrown before or in a Solid write when a WebDAV lock governs it (→ 423). */
 class WebdavLockedError extends Error {}

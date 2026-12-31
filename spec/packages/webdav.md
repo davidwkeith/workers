@@ -126,7 +126,8 @@ the entire point of this package — need **Class 2** (`LOCK`/`UNLOCK`).
 - **A `DELETE` destroys the locks of what it deletes, and a `MOVE` leaves them
   behind** (RFC 4918 §9.6, §7.7). The backend adapter does this
   (`LockStore.removeTree`), as for the dead properties. Without it, the name stays
-  locked until the timeout.
+  locked until the timeout. A `COPY` or `MOVE` that overwrites a collection
+  destroys the locks of its old members; the lock on the destination itself stays.
 
 ### 3. Resource model — **same pod, two protocols** (not a separate tree)
 

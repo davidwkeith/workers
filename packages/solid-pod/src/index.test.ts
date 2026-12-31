@@ -1269,6 +1269,37 @@ describe("@dwk/solid-pod and a WebDAV lock", () => {
     expect((await pod.send("POST", "/box/", keyed)).status).toBe(201);
   });
 
+  it("evaluates the other conditions of the If header", async () => {
+    const pod = freshPod();
+    const put = await pod.send("PUT", "/doc", owner(""));
+    const etag = put.headers.get("etag")!;
+    const send = async (condition: string, method = "PUT", path = "/doc") =>
+      (await pod.send(method, path, owner("", { if: condition }))).status;
+    expect(await send('(["stale"])')).toBe(412);
+    expect(await send("(<opaquelocktoken:none>)")).toBe(412);
+    expect(await send("(<opaquelocktoken:none>")).toBe(400);
+    expect(await send('(["stale"])', "DELETE")).toBe(412);
+    expect(await send(`<${pod.base}/doc> ([${etag}])`, "PUT", "/new")).toBe(
+      201,
+    );
+
+    const token = await lock(pod, "/doc");
+    expect(await send(`(<${token}> ["stale"])`)).toBe(412);
+    expect(await send(`([${etag}])`)).toBe(423);
+    expect(await send(`<https://other.example/doc> (<${token}>)`)).toBe(412);
+    expect(await send(`(<${token}> [${etag}])`)).toBe(204);
+    expect(await send(`(<${token}> [${etag}])`)).toBe(412);
+    expect(await send(`(<${token}> Not [${etag}])`)).toBe(204);
+  });
+
+  it("answers 423 before it reads the patch", async () => {
+    const pod = freshPod();
+    await pod.send("PUT", "/doc", owner(""));
+    await lock(pod, "/doc");
+    const patch = owner("not a patch", { "content-type": "text/n3" });
+    expect((await pod.send("PATCH", "/doc", patch)).status).toBe(423);
+  });
+
   it("writes to a container although a member is locked", async () => {
     const pod = freshPod();
     await pod.send("PUT", "/box/a", owner(""));

@@ -339,6 +339,35 @@ describe("@dwk/solid-pod WebDAV door", () => {
     });
   });
 
+  it.each(["COPY", "MOVE"])(
+    "takes the locks of the members away that a %s overwrites",
+    async (method) => {
+      await withPod(RW, async ({ call, baseUrl }) => {
+        for (const dir of ["/src", "/dst"]) await call("MKCOL", dir);
+        await call("PUT", "/dst/a.txt", { body: "x" });
+        const token = async (path: string) => {
+          const res = await call("LOCK", path, {
+            headers: { depth: "0" },
+            body: LOCKINFO,
+          });
+          return res.headers.get("lock-token")!;
+        };
+        const member = await token("/dst/a.txt");
+        const own = await token("/dst/");
+        const tagged = `<${baseUrl}/dst/a.txt> (${member}) <${baseUrl}/dst/> (${own})`;
+        const over = await call(method, "/src/", {
+          headers: { destination: `${baseUrl}/dst/`, if: tagged },
+        });
+        expect(over.status).toBe(204);
+        expect((await call("PUT", "/dst/a.txt", { body: "y" })).status).toBe(
+          201,
+        );
+        // The holder of the lock on the destination still has it.
+        expect((await call("DELETE", "/dst/")).status).toBe(423);
+      });
+    },
+  );
+
   it("keeps a file that a client locked during a slow Solid PUT", async () => {
     await withPod(RW, async ({ call, baseUrl }) => {
       await call("PUT", "/slow.txt", { body: "old" });

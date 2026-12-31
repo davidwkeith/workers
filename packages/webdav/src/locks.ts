@@ -241,9 +241,18 @@ export class LockStore {
    * them along (RFC 4918 §9.6, §7.7). The lock of an ancestor stays.
    */
   removeTree(path: string): void {
+    this.#sql.exec("DELETE FROM webdav_locks WHERE path = ?", path);
+    this.removeMembers(path);
+  }
+
+  /**
+   * Drop only the locks on the members of `path`, for a `COPY` or a `MOVE` that
+   * overwrites it. The lock on `path` stays: its holder still works on that name.
+   */
+  removeMembers(path: string): void {
     const prefix = subtreePrefix(path);
     for (const lock of this.#liveLocks()) {
-      if (lock.path === path || lock.path.startsWith(prefix)) {
+      if (lock.path !== path && lock.path.startsWith(prefix)) {
         this.unlock(lock.token);
       }
     }
