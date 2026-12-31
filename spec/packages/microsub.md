@@ -82,7 +82,10 @@ host cannot do:
 
 ## Bindings (declared `Env` fragment)
 
-- **D1** for channels, follows, and timeline entries (with read state).
+- **D1** for channels, follows, and timeline entries (with read state). The ids of
+  entries that a client removed, or that the per-channel ceiling reaped, stay
+  there too: a poll MUST NOT insert such an entry again while the feed has it, and
+  forgets the id when the feed has not had the entry for 30 days.
 - A **queue** (and/or Cron Trigger) for scheduled polling and parse fan-out.
 - Optional **R2** for cached source bodies / media if entries grow past the
   practical D1 row ceiling.
