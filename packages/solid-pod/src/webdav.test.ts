@@ -607,6 +607,52 @@ describe("@dwk/solid-pod WebDAV door", () => {
       });
     });
 
+    it("does not bring rules back that the owner deleted", async () => {
+      await withPod(RW, async ({ call, baseUrl }) => {
+        const bob = (path: string) => solid(baseUrl, BOB, "GET", path);
+        const move = async (from: string, to: string) => {
+          const headers = { destination: `${baseUrl}${to}` };
+          expect((await call("MOVE", from, { headers })).ok).toBe(true);
+        };
+        const save = async (text: string) => {
+          await call("PUT", "/tmp.txt", { body: text });
+          await move("/doc.txt", "/doc.bak");
+          await move("/tmp.txt", "/doc.txt");
+        };
+        const open = (path: string) =>
+          solid(
+            baseUrl,
+            OWNER,
+            "PUT",
+            `${path}.acl`,
+            acl(`${baseUrl}${path}`, BOB),
+          );
+        await solid(baseUrl, OWNER, "PUT", "/.acl", acl(`${baseUrl}/`, OWNER));
+        await call("PUT", "/doc.txt", { body: "1" });
+        await open("/doc.txt");
+        await save("2");
+        expect(await bob("/doc.txt")).toBe(200);
+        expect(await bob("/doc.bak")).toBe(200);
+
+        await solid(baseUrl, OWNER, "DELETE", "/doc.txt.acl");
+        await save("3");
+        expect(await bob("/doc.txt")).toBe(403);
+        expect(await bob("/doc.bak")).toBe(403);
+
+        // The same after a move forth and back.
+        await open("/doc.txt");
+        await move("/doc.txt", "/other.txt");
+        await solid(baseUrl, OWNER, "DELETE", "/other.txt.acl");
+        await move("/other.txt", "/doc.txt");
+        expect(await bob("/doc.txt")).toBe(403);
+
+        // Rules that the owner wrote for the name itself stay.
+        await open("/doc.bak");
+        await save("4");
+        expect(await bob("/doc.bak")).toBe(200);
+      });
+    });
+
     it("carries the metadata, and leaves a WebID as it is", async () => {
       await withPod(RW, async ({ call, baseUrl }) => {
         const me = `${baseUrl}/me/card#me`;
@@ -618,18 +664,21 @@ describe("@dwk/solid-pod WebDAV door", () => {
           "/me/.acl",
           acl(`${baseUrl}/me/`, me),
         );
-        await solid(baseUrl, OWNER, "PUT", "/me/.meta", "<./> <x:p> <x:o> .");
+        const meta = `<./> <x:maker> <./card#me> . <./card#me> <x:is> <./> .`;
+        await solid(baseUrl, OWNER, "PUT", "/me/.meta", meta);
         await call("MOVE", "/me/", {
           headers: { destination: `${baseUrl}/you/` },
         });
         expect(await solid(baseUrl, me, "GET", "/you/")).toBe(200);
         const stub = testEnv.POD.get(testEnv.POD.idFromName(baseUrl));
-        const subjects = await runInDurableObject(stub, (_instance, state) =>
+        const links = await runInDurableObject(stub, (_instance, state) =>
           createStore(state, testEnv)
             .readQuads("/you/.meta")
-            .map((quad) => quad.subject.value),
+            .map((quad) => [quad.subject.value, quad.object.value]),
         );
-        expect(subjects).toEqual([`${baseUrl}/you/`]);
+        expect(links).toHaveLength(2);
+        expect(links).toContainEqual([`${baseUrl}/you/`, me]);
+        expect(links).toContainEqual([me, `${baseUrl}/you/`]);
       });
     });
   });

@@ -28,6 +28,7 @@ import {
   d1OrphanSink,
   forwardOrphans,
   PreconditionFailedError,
+  type ResourceMeta,
   type Store,
   type WriteOptions,
 } from "@dwk/store";
@@ -45,6 +46,7 @@ import {
   isContainer,
   parentContainer,
   resourceForAcl,
+  resourceForAuxiliary,
   toIri,
 } from "./ldp.js";
 import {
@@ -101,12 +103,7 @@ const SERIALIZE_PREFIXES: Record<string, string> = {
   rdf: "http://www.w3.org/1999/02/22-rdf-syntax-ns#",
 };
 
-/** The predicates that tie an authorization to the resource it is about. */
-const ACL_TARGETS = new Set(
-  ["accessTo", "default", "defaultForNew"].map(
-    (name) => `http://www.w3.org/ns/auth/acl#${name}`,
-  ),
-);
+const ACL_AGENT = "http://www.w3.org/ns/auth/acl#agent";
 
 const DEFAULT_GRAPH: StoredTerm = { termType: "DefaultGraph", value: "" };
 
@@ -189,6 +186,13 @@ export class SolidPodObject extends DurableObject<SolidPodEnv> {
       `CREATE TABLE IF NOT EXISTS dpop_jti (
          jti        TEXT PRIMARY KEY,
          expires_at INTEGER NOT NULL
+       )`,
+    );
+    this.#sql.exec(
+      `CREATE TABLE IF NOT EXISTS webdav_aux_twins (
+         path TEXT PRIMARY KEY,
+         twin TEXT NOT NULL,
+         etag TEXT NOT NULL
        )`,
     );
   }
@@ -1439,13 +1443,13 @@ export class SolidPodObject extends DurableObject<SolidPodEnv> {
   /**
    * Give the target of a `MOVE` the auxiliary resources (`.acl`, `.meta`) of the
    * source and of its members (RFC 3744 §7.3: a `MOVE` keeps the ACL). They are
-   * not contained members, so `#webdavCopyTree` does not see them. Their quads
-   * name the resource by its IRI, so those IRIs follow. An agent IRI does not: a
-   * WebID is an identity, not a place.
+   * not contained members, so `#webdavCopyTree` does not see them.
    *
    * The auxiliaries of a single file also stay at the old name. An editor saves
    * with two moves, the old file away and the new one to its name, and that name
-   * must keep its rules.
+   * must keep its rules. So the same auxiliary is at two names. When the file
+   * moves between these names again, and does not have it any more, the other one
+   * goes too: it is what the owner deleted.
    */
   #webdavCarryAuxiliaries(
     store: Store,
@@ -1453,47 +1457,86 @@ export class SolidPodObject extends DurableObject<SolidPodEnv> {
     from: string,
     to: string,
   ): void {
-    const fromIri = toIri(origin, from);
-    const own = [fromIri, ...auxiliaryPaths(fromIri)];
-    const follow = (term: StoredTerm): StoredTerm => {
-      const moved =
-        term.termType === "NamedNode" &&
-        (isContainer(from)
-          ? term.value.startsWith(fromIri)
-          : own.includes(term.value.split("#")[0]!));
-      return moved
-        ? {
-            ...term,
-            value: toIri(origin, to) + term.value.slice(fromIri.length),
-          }
-        : term;
-    };
-    const keys = isContainer(from)
-      ? store
+    const single = !isContainer(from);
+    const keys = single
+      ? auxiliaryPaths(from)
+      : store
           .list(from)
           .map(({ key }) => key)
-          .filter(hasReservedAuxiliarySuffix)
-      : auxiliaryPaths(from);
+          .filter(hasReservedAuxiliarySuffix);
     for (const key of keys) {
-      const meta = store.head(key);
-      if (!meta) continue;
       const target = to + key.slice(from.length);
-      if (meta.kind === "blob") {
-        store.copy(key, target);
-        continue;
+      const meta = store.head(key);
+      if (meta) {
+        const etag = this.#carryAuxiliary(store, origin, meta, target);
+        if (single) {
+          this.#recordTwin(target, key, etag);
+          this.#recordTwin(key, target, meta.etag);
+        }
+      } else if (this.#isUnchangedTwin(store, target, key)) {
+        store.delete(target, {});
       }
-      const quads = store.readQuads(key).map((quad) => ({
-        ...quad,
-        subject: follow(quad.subject),
-        object: ACL_TARGETS.has(quad.predicate.value)
-          ? follow(quad.object)
-          : quad.object,
-      }));
-      store.writeQuads(target, quads, {
-        contentType: meta.contentType,
-        size: meta.size,
-      });
     }
+  }
+
+  /**
+   * Write one auxiliary resource to its new name. In its quads, the IRIs of the
+   * resource that it is about and of itself follow; each other IRI stays. So does
+   * an `acl:agent`: a WebID is an identity, not a place.
+   */
+  #carryAuxiliary(
+    store: Store,
+    origin: string,
+    meta: ResourceMeta,
+    target: string,
+  ): string {
+    if (meta.kind === "blob") return store.copy(meta.key, target)!;
+    const [oldIri, newIri] = [toIri(origin, meta.key), toIri(origin, target)];
+    const follow = (term: StoredTerm): StoredTerm => {
+      if (term.termType !== "NamedNode") return term;
+      if (term.value === resourceForAuxiliary(oldIri)) {
+        return { ...term, value: resourceForAuxiliary(newIri) };
+      }
+      const [document, ...fragment] = term.value.split("#");
+      return document === oldIri
+        ? { ...term, value: [newIri, ...fragment].join("#") }
+        : term;
+    };
+    const quads = store.readQuads(meta.key).map((quad) => ({
+      ...quad,
+      subject: follow(quad.subject),
+      object:
+        quad.predicate.value === ACL_AGENT ? quad.object : follow(quad.object),
+    }));
+    return store.writeQuads(target, quads, {
+      contentType: meta.contentType,
+      size: meta.size,
+    });
+  }
+
+  /** Note that the auxiliary at `path` is the same as the one at `twin`. */
+  #recordTwin(path: string, twin: string, etag: string): void {
+    this.#sql.exec(
+      `INSERT OR REPLACE INTO webdav_aux_twins (path, twin, etag)
+       VALUES (?, ?, ?)`,
+      path,
+      twin,
+      etag,
+    );
+  }
+
+  /** Whether `path` still has what a `MOVE` left there or carried from `twin`. */
+  #isUnchangedTwin(store: Store, path: string, twin: string): boolean {
+    const row = this.#sql
+      .exec<{
+        etag: string;
+      }>(
+        "SELECT etag FROM webdav_aux_twins WHERE path = ? AND twin = ?",
+        path,
+        twin,
+      )
+      .toArray()[0];
+    return row !== undefined && store.head(path)?.etag === row.etag;
   }
 
   /**
