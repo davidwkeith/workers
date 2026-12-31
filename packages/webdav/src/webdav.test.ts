@@ -729,6 +729,30 @@ describe("createWebdav — Class 2 locking (spec §2)", () => {
     });
   });
 
+  it("refuses a PROPPATCH when another client locked the path as the backend read it", async () => {
+    await withHandler(async ({ call, backend }) => {
+      await call("PUT", "/slow.txt", { body: "old" });
+      const stat = backend.stat.bind(backend);
+      backend.stat = async (path) => {
+        const found = await stat(path);
+        backend.locks.acquire({
+          path,
+          depth: "0",
+          scope: "exclusive",
+          ownerHref: "",
+          webid: WEBID,
+          timeoutSeconds: 60,
+        });
+        return found;
+      };
+      const res = await call("PROPPATCH", "/slow.txt", {
+        body: '<D:propertyupdate xmlns:D="DAV:"><D:set><D:prop><color xmlns="urn:x">red</color></D:prop></D:set></D:propertyupdate>',
+      });
+      expect(res.status).toBe(423);
+      expect(backend.properties.list("/slow.txt")).toEqual([]);
+    });
+  });
+
   it("locks a resource, blocks an unkeyed write with 423, and admits the keyed write", async () => {
     await withHandler(async ({ call }) => {
       await call("PUT", "/doc.txt", { body: "v1" });

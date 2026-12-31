@@ -1013,15 +1013,16 @@ async function proppatch(
   resolved: Resolved,
 ): Promise<Response> {
   if (!(await authorize(ctx, "write"))) return problem(403, "Forbidden");
-  // Read the body first: another client can take a lock while it arrives.
+  // Read the body and the resource first: another client can take a lock while
+  // they arrive. Nothing waits between the lock check and the property writes.
   const text = await ctx.request.text();
+  const stat = await ctx.backend.stat(ctx.path);
+  if (stat === null) return problem(404, "Not found");
   const blocking = ctx.backend.locks.blockingLock(
     ctx.path,
     presentedTokens(ctx.request),
   );
   if (blocking) return lockedResponse(blocking, resolved);
-  const stat = await ctx.backend.stat(ctx.path);
-  if (stat === null) return problem(404, "Not found");
 
   let root: XmlElement;
   try {
