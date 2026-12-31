@@ -129,51 +129,6 @@ async function login(
   return ((await res.json()) as { accessJwt: string }).accessJwt;
 }
 
-/**
- * A repository of `did` with the post `aaa`, as its source PDS exports it: the
- * CAR, its head, and the DID document with the source account's key.
- */
-async function exportedRepo(did: string) {
-  const source = await createRepoKeypair("secp256k1");
-  const sourceSign = await loadSigner(source.curve, source.privateKeyExport);
-  const recordValue: JsonValue = {
-    $type: "app.bsky.feed.post",
-    text: "migrated post",
-  };
-  const recordBytes = encodeCbor(jsonToCbor(recordValue));
-  const recordCid = await CID.create(DAG_CBOR_CODEC, recordBytes);
-  const entries: MstEntry[] = [
-    { key: recordPath("app.bsky.feed.post", "aaa"), value: recordCid },
-  ];
-  const mst = await buildMst(entries);
-  const carBlocks: CarBlock[] = [{ cid: recordCid, bytes: recordBytes }];
-  for (const [cidStr, bytes] of mst.blocks) {
-    carBlocks.push({ cid: CID.parse(cidStr), bytes });
-  }
-  const formatted = await formatCommit(
-    { did, version: 3, data: mst.root, rev: new TidClock().next(), prev: null },
-    sourceSign,
-  );
-  carBlocks.push({ cid: formatted.cid, bytes: formatted.bytes });
-  return {
-    car: writeCar([formatted.cid], carBlocks),
-    head: formatted.cid.toString(),
-    document: {
-      id: did,
-      verificationMethod: [
-        {
-          id: `${did}#atproto`,
-          type: "Multikey",
-          publicKeyMultibase: publicKeyMultibase(
-            source.publicKeyRaw,
-            source.curve,
-          ),
-        },
-      ],
-    },
-  };
-}
-
 describe("AT Protocol PDS", () => {
   it("serves the handle → DID binding at /.well-known/atproto-did", async () => {
     const host = "did-binding.example";
@@ -1101,12 +1056,60 @@ describe("AT Protocol PDS", () => {
     const did = "did:plc:src234src234src234src234";
     const host = "migrated.example";
 
+    // A source repository, signed by the *source* account's key.
+    const source = await createRepoKeypair("secp256k1");
+    const sourceSign = await loadSigner(source.curve, source.privateKeyExport);
+    const recordValue: JsonValue = {
+      $type: "app.bsky.feed.post",
+      text: "migrated post",
+    };
+    const recordBytes = encodeCbor(jsonToCbor(recordValue));
+    const recordCid = await CID.create(DAG_CBOR_CODEC, recordBytes);
+    const entries: MstEntry[] = [
+      { key: recordPath("app.bsky.feed.post", "aaa"), value: recordCid },
+    ];
+    const mst = await buildMst(entries);
+    const carBlocks: CarBlock[] = [{ cid: recordCid, bytes: recordBytes }];
+    for (const [cidStr, bytes] of mst.blocks) {
+      carBlocks.push({ cid: CID.parse(cidStr), bytes });
+    }
+    const formatted = await formatCommit(
+      {
+        did,
+        version: 3,
+        data: mst.root,
+        rev: new TidClock().next(),
+        prev: null,
+      },
+      sourceSign,
+    );
+    carBlocks.push({ cid: formatted.cid, bytes: formatted.bytes });
+    const car = writeCar([formatted.cid], carBlocks);
+    const importedHead = formatted.cid.toString();
+
     // The DID (still pointing at the source pre-cutover) advertises the source key.
-    const { car, head: importedHead, document } = await exportedRepo(did);
     const realFetch = globalThis.fetch;
+    const sourceMultibase = publicKeyMultibase(
+      source.publicKeyRaw,
+      source.curve,
+    );
     vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {
       const url = typeof input === "string" ? input : String(input);
-      if (url === `https://plc.test/${did}`) return Response.json(document);
+      if (url === `https://plc.test/${did}`) {
+        return new Response(
+          JSON.stringify({
+            id: did,
+            verificationMethod: [
+              {
+                id: `${did}#atproto`,
+                type: "Multikey",
+                publicKeyMultibase: sourceMultibase,
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
       return realFetch(input as RequestInfo, init);
     });
 
@@ -1317,28 +1320,77 @@ describe("an error or a stop between two writes", () => {
   );
 
   it("keeps the old records when importRepo fails", async () => {
-    const host = "stop-import.example";
-    const did = `did:web:${host}`;
-    const token = await login(pds(host), host);
-    const { write, text } = xrpc(host, token);
-    await write("createRecord", "old", "old");
-    const { car, document } = await exportedRepo(did);
-    const realFetch = globalThis.fetch;
-    vi.stubGlobal("fetch", async (input: string, init?: RequestInit) =>
-      String(input) === `https://${host}/.well-known/did.json`
-        ? Response.json(document)
-        : realFetch(input as RequestInfo, init),
+    // Two objects for one adopted DID: the source, and the one that imports.
+    const did = "did:plc:stopstopstopstopstopstop";
+    const pdsOf = (host: string) =>
+      createAtprotoPds({
+        baseUrl: `https://${host}`,
+        password: PASSWORD,
+        jwtSecret: SECRET,
+        didMethod: "plc",
+        did,
+        plcDirectoryUrl: "https://plc.example",
+      });
+    const post = async (host: string, rkey: string) => {
+      const token = await login(pdsOf(host), host);
+      const res = await call(
+        pdsOf(host),
+        host,
+        "/xrpc/com.atproto.repo.createRecord",
+        {
+          body: {
+            repo: did,
+            collection: POST,
+            rkey,
+            record: { $type: POST, text: rkey },
+          },
+          token,
+        },
+      );
+      expect(res.status).toBe(200);
+      return token;
+    };
+    const source = "import-source.example";
+    await post(source, "new");
+    const car = new Uint8Array(
+      await (
+        await call(
+          pdsOf(source),
+          source,
+          `/xrpc/com.atproto.sync.getRepo?did=${did}`,
+        )
+      ).arrayBuffer(),
     );
+    const key = (await kvOf(source)).get("pubkey_raw")!;
+    vi.stubGlobal("fetch", async () =>
+      Response.json({
+        id: did,
+        verificationMethod: [
+          {
+            id: `${did}#atproto`,
+            type: "Multikey",
+            publicKeyMultibase: publicKeyMultibase(
+              Uint8Array.from(atob(key), (c) => c.charCodeAt(0)),
+              "p256",
+            ),
+          },
+        ],
+      }),
+    );
+
+    const host = "stop-import.example";
+    const token = await post(host, "old");
     const importRepo = () =>
-      call(pds(host), host, "/xrpc/com.atproto.repo.importRepo", {
+      call(pdsOf(host), host, "/xrpc/com.atproto.repo.importRepo", {
         raw: car,
         contentType: "application/vnd.ipld.car",
         token,
       });
+    const { text } = xrpc(host, token);
     const state = async () => [
       await latest(host),
       await text("old"),
-      await text("aaa"),
+      await text("new"),
       await events(host),
     ];
     const before = await state();
@@ -1350,7 +1402,7 @@ describe("an error or a stop between two writes", () => {
 
     expect((await importRepo()).status).toBe(200);
     expect(await text("old")).toBeNull();
-    expect(await text("aaa")).toBe("migrated post");
+    expect(await text("new")).toBe("new");
   });
 
   it("stores nothing when the setup fails, and starts again", async () => {
