@@ -38,6 +38,7 @@ import { INTERNAL_HEADERS, type SolidPodEnv } from "./config.js";
 import { PodOutcome, SolidPodLogEvent } from "./log.js";
 import {
   ancestorContainers,
+  auxiliaryPaths,
   childKey,
   hasReservedAuxiliarySuffix,
   isAclPath,
@@ -99,6 +100,13 @@ const SERIALIZE_PREFIXES: Record<string, string> = {
   solid: "http://www.w3.org/ns/solid/terms#",
   rdf: "http://www.w3.org/1999/02/22-rdf-syntax-ns#",
 };
+
+/** The predicates that tie an authorization to the resource it is about. */
+const ACL_TARGETS = new Set(
+  ["accessTo", "default", "defaultForNew"].map(
+    (name) => `http://www.w3.org/ns/auth/acl#${name}`,
+  ),
+);
 
 const DEFAULT_GRAPH: StoredTerm = { termType: "DefaultGraph", value: "" };
 
@@ -1353,6 +1361,7 @@ export class SolidPodObject extends DurableObject<SolidPodEnv> {
           // Dead properties MUST move with the resource (RFC 4918 §9.9.1,
           // litmus `propmove`); the source's rows go with #webdavDeleteTree.
           this.#webdavProperties().copyTree(from, dest, true);
+          this.#webdavCarryAuxiliaries(store, origin, from, dest);
           this.#ensureContainerChain(store, origin, dest);
           this.#webdavDeleteTree(store, from);
           this.#removeContainment(store, origin, from);
@@ -1424,6 +1433,66 @@ export class SolidPodObject extends DurableObject<SolidPodEnv> {
           this.#setContainment(store, origin, to, destChild, true);
         }
       }
+    }
+  }
+
+  /**
+   * Give the target of a `MOVE` the auxiliary resources (`.acl`, `.meta`) of the
+   * source and of its members (RFC 3744 §7.3: a `MOVE` keeps the ACL). They are
+   * not contained members, so `#webdavCopyTree` does not see them. Their quads
+   * name the resource by its IRI, so those IRIs follow. An agent IRI does not: a
+   * WebID is an identity, not a place.
+   *
+   * The auxiliaries of a single file also stay at the old name. An editor saves
+   * with two moves, the old file away and the new one to its name, and that name
+   * must keep its rules.
+   */
+  #webdavCarryAuxiliaries(
+    store: Store,
+    origin: string,
+    from: string,
+    to: string,
+  ): void {
+    const fromIri = toIri(origin, from);
+    const own = [fromIri, ...auxiliaryPaths(fromIri)];
+    const follow = (term: StoredTerm): StoredTerm => {
+      const moved =
+        term.termType === "NamedNode" &&
+        (isContainer(from)
+          ? term.value.startsWith(fromIri)
+          : own.includes(term.value.split("#")[0]!));
+      return moved
+        ? {
+            ...term,
+            value: toIri(origin, to) + term.value.slice(fromIri.length),
+          }
+        : term;
+    };
+    const keys = isContainer(from)
+      ? store
+          .list(from)
+          .map(({ key }) => key)
+          .filter(hasReservedAuxiliarySuffix)
+      : auxiliaryPaths(from);
+    for (const key of keys) {
+      const meta = store.head(key);
+      if (!meta) continue;
+      const target = to + key.slice(from.length);
+      if (meta.kind === "blob") {
+        store.copy(key, target);
+        continue;
+      }
+      const quads = store.readQuads(key).map((quad) => ({
+        ...quad,
+        subject: follow(quad.subject),
+        object: ACL_TARGETS.has(quad.predicate.value)
+          ? follow(quad.object)
+          : quad.object,
+      }));
+      store.writeQuads(target, quads, {
+        contentType: meta.contentType,
+        size: meta.size,
+      });
     }
   }
 

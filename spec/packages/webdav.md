@@ -157,6 +157,11 @@ files you reach in Finder *are* your pod.
   just hidden-from-listing or read-only. Surfacing an ACL as a readable/movable
   file risks leaking or corrupting access control; WAC remains the only way to
   change permissions, and it still governs everything underneath.
+  A `MOVE` carries them along with their resource
+  ([RFC 3744 §7.3](https://www.rfc-editor.org/rfc/rfc3744#section-7.3)), with the
+  IRIs of that resource changed to the new name. For a single file they also stay
+  at the old name, because an editor saves with two moves. A `COPY` does not take
+  them (§7.4): the copy gets the rules of its new place.
 - **OS litter** (`.DS_Store`, `._*`, `Thumbs.db`, `desktop.ini`) is accepted as
   ordinary blob resources by default — silently dropping a `PUT` that returns
   `201` confuses clients. An **optional** configurable denylist MAY refuse or
