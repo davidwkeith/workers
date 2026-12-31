@@ -618,6 +618,7 @@ describe("@dwk/solid-pod WebDAV door", () => {
 
   describe("a MOVE and the auxiliary resources", () => {
     const BOB = "https://bob.example/profile#me";
+    const CAROL = "https://carol.example/profile#me";
     /** Send a Solid request to the pod as `webid`. */
     const solid = async (
       baseUrl: string,
@@ -741,6 +742,92 @@ describe("@dwk/solid-pod WebDAV door", () => {
         expect(await bob("/doc.bak")).toBe(200);
       });
     });
+
+    it.each(["Solid", "WebDAV"])(
+      "keeps the rules of a file after a %s DELETE at its other name",
+      async (door) => {
+        await withPod(RW, async ({ call, baseUrl }) => {
+          const move = async (from: string, to: string) => {
+            const headers = { destination: `${baseUrl}${to}` };
+            expect((await call("MOVE", from, { headers })).ok).toBe(true);
+          };
+          await call("MKCOL", "/old");
+          await solid(baseUrl, OWNER, "PUT", "/.acl", acl(`${baseUrl}/`, BOB));
+          await call("PUT", "/doc.txt", { body: "1" });
+          const rules = acl(`${baseUrl}/doc.txt`, OWNER);
+          await solid(baseUrl, OWNER, "PUT", "/doc.txt.acl", rules);
+
+          for (const [name, remove] of [
+            ["/doc.bak", "/doc.bak"],
+            ["/old/doc", door === "Solid" ? "/old/doc" : "/old/"],
+          ] as const) {
+            await move("/doc.txt", name);
+            await call("PUT", "/doc.txt", { body: "2" });
+            if (door === "Solid") {
+              await solid(baseUrl, OWNER, "DELETE", remove);
+            } else await call("DELETE", remove);
+            // Another file, which never had rules.
+            await call("MKCOL", "/old");
+            await call("PUT", name, { body: "3" });
+            await move(name, "/doc.txt");
+            expect(await solid(baseUrl, BOB, "GET", "/doc.txt")).toBe(403);
+          }
+        });
+      },
+    );
+
+    it.each([
+      ["a Solid DELETE", "DELETE", "/secret.txt"],
+      ["a DELETE", "DELETE", "/secret.txt"],
+      ["a DELETE", "DELETE", "/secret/"],
+      ["a MOVE", "MOVE", "/secret/"],
+    ])(
+      "tells only who could read it about %s (%s %s)",
+      async (name, method, path) => {
+        await withPod(RW, async ({ call, baseUrl }) => {
+          const put = (at: string, agent: string) =>
+            solid(baseUrl, OWNER, "PUT", `${at}.acl`, acl(baseUrl + at, agent));
+          await put("/", BOB);
+          await (path.endsWith("/")
+            ? call("MKCOL", path)
+            : call("PUT", path, { body: "x" }));
+          await put(path, CAROL);
+          const events = await Promise.all(
+            [BOB, CAROL].map(async (webid) => {
+              const { webSocket } = await testEnv.POD.get(
+                testEnv.POD.idFromName(baseUrl),
+              ).fetch(`${baseUrl}/`, {
+                headers: {
+                  upgrade: "websocket",
+                  [INTERNAL_HEADERS.config]: JSON.stringify({
+                    owners: [OWNER],
+                  }),
+                  [INTERNAL_HEADERS.webid]: webid,
+                },
+              });
+              const received: string[] = [];
+              webSocket!.accept();
+              webSocket!.addEventListener("message", ({ data }) => {
+                const { type, object } = JSON.parse(String(data)) as {
+                  type: string;
+                  object: string;
+                };
+                if (object === baseUrl + path) received.push(type);
+              });
+              return received;
+            }),
+          );
+          if (name === "a Solid DELETE") {
+            expect(await solid(baseUrl, OWNER, method, path)).toBe(204);
+          } else {
+            const headers = { destination: `${baseUrl}/other/` };
+            expect((await call(method, path, { headers })).ok).toBe(true);
+          }
+          await new Promise((resolve) => setTimeout(resolve, 0));
+          expect(events).toEqual([[], ["Delete"]]);
+        });
+      },
+    );
 
     it("carries the metadata, and leaves a WebID as it is", async () => {
       await withPod(RW, async ({ call, baseUrl }) => {

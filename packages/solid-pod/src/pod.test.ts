@@ -619,6 +619,13 @@ _:p a solid:InsertDeletePatch ;
     const stub = freshStub();
     await putBlob(stub, "/c/own.txt", "own");
     expect((await putBlob(stub, "/c/", "page")).status).toBe(415);
+    const large = await run(stub, "PUT", "/c/", {
+      webid: OWNER,
+      jti: crypto.randomUUID(),
+      headers: { "content-type": TURTLE, "content-length": "99999999" },
+      body: "<> a <x:y> .",
+    });
+    expect(large.status).toBe(413);
     // An empty body only asks for the container, whatever its type.
     expect((await putBlob(stub, "/c/", "")).status).toBe(204);
     const res = await run(stub, "DELETE", "/c/", {

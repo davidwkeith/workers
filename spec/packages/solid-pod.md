@@ -69,7 +69,8 @@ Durable Object.
 - A resource that is not stored as RDF, and a patch that adds or removes an
   `ldp:contains` of the container itself, give **`409`**: the server alone manages
   the members of a container. For the same reason, a body that is not RDF gives
-  **`415`** on a container, unless it is empty.
+  **`415`** on a container, unless it is empty, and one that is too large to parse
+  gives **`413`**.
 - **Bounded solver (DoS guard).** The conjunctive `where` matcher runs inside
   the single-threaded per-pod DO, so its cost is capped: the pattern may have at
   most a small number of triples, and the total candidate-match work across the
