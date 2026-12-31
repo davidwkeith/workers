@@ -135,7 +135,8 @@ large media; bodies **MUST** stream and **MUST NOT** be buffered in the DO.
   that can be one (`notableRows`), and `idx_inbox_notable` has only those, so a
   page or a count does not read the posts in between. A mark says no more than
   that: each read still applies `notificationRows`. A row MUST get its mark when it
-  arrives, or when the owner's post that it is about arrives later. The first read
+  arrives, when the owner's post that it is about arrives later, or when its stored
+  `json` changes so that it can be one (the permission of a quote). The first read
   marks the rows from before the column, or from before a new address of the actor.
 - **A like or a boost names the post by an address**, and the client reads add
   the post from the copy that the actor holds. They never use a copy inside the

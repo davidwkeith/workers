@@ -2740,6 +2740,8 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       return false;
     }
     this.#quotes.patch("inbox", iri, author, fields);
+    // The permission names the owner, where the post perhaps did not.
+    this.#markNotable("json_extract(json, '$.object.id') = ?", iri);
     this.#keepQuote(activity, false);
     await this.#armAlarm();
     return true;
