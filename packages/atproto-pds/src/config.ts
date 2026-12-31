@@ -81,7 +81,8 @@ export interface AtprotoPdsConfig {
   /**
    * The account password (a secret binding's value) accepted by
    * `com.atproto.server.createSession`. Required to issue sessions; omit it for
-   * a read-only deployment that serves the repository but accepts no writes.
+   * a read-only deployment that serves the repository but accepts no writes. A
+   * change of the password ends the sessions that are there.
    */
   readonly password?: string;
 

@@ -20,6 +20,7 @@ import {
   constantTimeEqual,
   signJwt,
   verifyJwt,
+  passwordTag,
   type SessionClaims,
 } from "./auth.js";
 import { readJsonBodyCapped, readRequestBodyCapped } from "./body.js";
@@ -83,6 +84,15 @@ import {
 
 const ACCESS_SCOPE = "com.atproto.access";
 const REFRESH_SCOPE = "com.atproto.refresh";
+/**
+ * How long the refresh token before the current one still works: an app that did
+ * not get the answer to a refresh sends the same token again.
+ */
+const REFRESH_GRACE_MS = 2 * 60 * 60 * 1000;
+/** Wrong passwords in this time, from one address and from all of them. */
+const LOGIN_WINDOW_MS = 5 * 60 * 1000;
+const MAX_FAILURES_PER_ADDRESS = 10;
+const MAX_FAILURES = 100;
 const CAR_CONTENT_TYPE = "application/vnd.ipld.car";
 
 // Content types safe to serve inline with their declared type when a public,
@@ -134,6 +144,15 @@ const PLC_SUBMIT_BASE_MS = 10_000; // 10s
 const PLC_SUBMIT_CAP_MS = 3_600_000; // 1h
 /** The time between two tries after the first {@link PLC_SUBMIT_MAX_ATTEMPTS}. */
 const PLC_SUBMIT_SLOW_MS = 86_400_000; // 1 day
+
+interface SessionRow extends Record<string, SqlStorageValue> {
+  readonly id: string;
+  readonly refresh_id: string;
+  /** The refresh token before the current one, and when it was replaced. */
+  readonly previous_id: string | null;
+  readonly rotated_at: number;
+  readonly password_tag: string;
+}
 
 /** Backoff delay before the Nth PLC-submission retry (1-based), capped. */
 export function plcRetryDelayMs(attempt: number): number {
@@ -265,6 +284,16 @@ export class AtprotoRepoObject extends DurableObject<AtprotoPdsEnv> {
     this.#sql.exec(
       `CREATE TABLE IF NOT EXISTS firehose (
          seq INTEGER PRIMARY KEY, frame TEXT NOT NULL)`,
+    );
+    this.#sql.exec(
+      `CREATE TABLE IF NOT EXISTS sessions (
+         id TEXT PRIMARY KEY, refresh_id TEXT NOT NULL, previous_id TEXT,
+         rotated_at INTEGER NOT NULL, password_tag TEXT NOT NULL,
+         expires_at INTEGER NOT NULL)`,
+    );
+    this.#sql.exec(
+      `CREATE TABLE IF NOT EXISTS login_attempts (
+         address TEXT NOT NULL, at INTEGER NOT NULL)`,
     );
   }
 
@@ -603,6 +632,8 @@ export class AtprotoRepoObject extends DurableObject<AtprotoPdsEnv> {
         return this.#getSession(request);
       case "com.atproto.server.refreshSession":
         return this.#refreshSession(request);
+      case "com.atproto.server.deleteSession":
+        return this.#deleteSession(request);
       case "com.atproto.server.activateAccount":
         return this.#setAccountActive(request, true);
       case "com.atproto.server.deactivateAccount":
@@ -798,6 +829,8 @@ export class AtprotoRepoObject extends DurableObject<AtprotoPdsEnv> {
       "Request body exceeds the size limit",
     );
     if (!body.password) throw invalidRequest("`password` is required");
+    const address = request.headers.get("cf-connecting-ip") ?? "";
+    this.#recordLoginAttempt(address);
     if (!(await constantTimeEqual(body.password, cfg.password))) {
       throw namedError(
         401,
@@ -805,7 +838,57 @@ export class AtprotoRepoObject extends DurableObject<AtprotoPdsEnv> {
         "Invalid identifier or password",
       );
     }
-    const tokens = await this.#issueTokens();
+    this.#sql.exec("DELETE FROM login_attempts WHERE address = ?", address);
+    const tag = await passwordTag(cfg.jwtSecret, cfg.password);
+    const [id, refreshId] = [crypto.randomUUID(), crypto.randomUUID()];
+    const now = Date.now();
+    this.#sql.exec("DELETE FROM sessions WHERE expires_at <= ?", now);
+    this.#sql.exec(
+      `INSERT INTO sessions
+         (id, refresh_id, previous_id, rotated_at, password_tag, expires_at)
+       VALUES (?, ?, NULL, ?, ?, ?)`,
+      ...[id, refreshId, now, tag, this.#refreshExpiry(now)],
+    );
+    return this.#sessionResponse(id, refreshId);
+  }
+
+  /**
+   * Count a sign-in before its password is compared, so that requests at the same
+   * time count too. A good one takes the attempts of its address away again.
+   */
+  #recordLoginAttempt(address: string): void {
+    const now = Date.now();
+    this.#sql.exec(
+      "DELETE FROM login_attempts WHERE at <= ?",
+      now - LOGIN_WINDOW_MS,
+    );
+    const { total, own } = this.#sql
+      .exec<{ total: number; own: number }>(
+        `SELECT COUNT(*) AS total, COUNT(CASE WHEN address = ? THEN 1 END) AS own
+           FROM login_attempts`,
+        address,
+      )
+      .one();
+    if (own >= MAX_FAILURES_PER_ADDRESS || total >= MAX_FAILURES) {
+      throw namedError(
+        429,
+        "RateLimitExceeded",
+        "Too many sign-ins with a wrong password. Try again in some minutes",
+      );
+    }
+    this.#sql.exec(
+      "INSERT INTO login_attempts (address, at) VALUES (?, ?)",
+      ...[address, now],
+    );
+  }
+
+  #refreshExpiry(now: number): number {
+    return now + this.#cfg.refreshTokenTtlSeconds * 1000;
+  }
+
+  /** The answer with new tokens of a session. */
+  async #sessionResponse(sid: string, refreshId: string): Promise<Response> {
+    const tokens = await this.#issueTokens(sid, refreshId);
     return jsonResponse({
       did: this.#accountDid(),
       handle: this.#handle(),
@@ -814,11 +897,14 @@ export class AtprotoRepoObject extends DurableObject<AtprotoPdsEnv> {
     });
   }
 
-  async #issueTokens(): Promise<{ access: string; refresh: string }> {
+  async #issueTokens(
+    sid: string,
+    refreshId: string,
+  ): Promise<{ access: string; refresh: string }> {
     const cfg = this.#cfg;
     const secret = cfg.jwtSecret as string;
     const nowSec = Math.floor(Date.now() / 1000);
-    const base = { sub: this.#accountDid(), iat: nowSec };
+    const base = { sub: this.#accountDid(), iat: nowSec, sid };
     const access = await signJwt(secret, {
       ...base,
       scope: ACCESS_SCOPE,
@@ -826,6 +912,7 @@ export class AtprotoRepoObject extends DurableObject<AtprotoPdsEnv> {
     });
     const refresh = await signJwt(secret, {
       ...base,
+      jti: refreshId,
       scope: REFRESH_SCOPE,
       exp: nowSec + cfg.refreshTokenTtlSeconds,
     });
@@ -838,14 +925,62 @@ export class AtprotoRepoObject extends DurableObject<AtprotoPdsEnv> {
   }
 
   async #refreshSession(request: Request): Promise<Response> {
-    await this.#requireAuth(request, REFRESH_SCOPE);
-    const tokens = await this.#issueTokens();
-    return jsonResponse({
-      did: this.#accountDid(),
-      handle: this.#handle(),
-      accessJwt: tokens.access,
-      refreshJwt: tokens.refresh,
-    });
+    const { sid, jti } = await this.#requireAuth(request, REFRESH_SCOPE);
+    // Read again: another refresh can have finished since the check.
+    const session = this.#session(sid);
+    if (!session) throw authRequired("Invalid or expired token");
+    if (jti !== session.refresh_id) {
+      // The token before the current one, in its grace time.
+      return this.#sessionResponse(session.id, session.refresh_id);
+    }
+    const next = crypto.randomUUID();
+    const now = Date.now();
+    this.#sql.exec(
+      `UPDATE sessions
+          SET refresh_id = ?, previous_id = ?, rotated_at = ?, expires_at = ?
+        WHERE id = ?`,
+      ...[next, session.refresh_id, now, this.#refreshExpiry(now), session.id],
+    );
+    return this.#sessionResponse(session.id, next);
+  }
+
+  /** Ends the session of a refresh token, with all its tokens. */
+  async #deleteSession(request: Request): Promise<Response> {
+    const { sid } = await this.#requireAuth(request, REFRESH_SCOPE);
+    this.#endSession(sid as string);
+    return new Response(null, { status: 200 });
+  }
+
+  #session(id: string | undefined): SessionRow | null {
+    const [row] = this.#sql
+      .exec<SessionRow>("SELECT * FROM sessions WHERE id = ?", id ?? "")
+      .toArray();
+    return row ?? null;
+  }
+
+  #endSession(id: string): void {
+    this.#sql.exec("DELETE FROM sessions WHERE id = ?", id);
+  }
+
+  /**
+   * Whether the session of a verified token goes on. It ends with a change of the
+   * password, and when an old refresh token comes back: two clients then have the
+   * tokens of one.
+   */
+  async #isSessionValid({ sid, jti, scope }: SessionClaims): Promise<boolean> {
+    const { jwtSecret, password } = this.#cfg;
+    if (!jwtSecret || !password) return false;
+    const tag = await passwordTag(jwtSecret, password);
+    const session = this.#session(sid);
+    if (!session) return false;
+    const isCurrent =
+      scope !== REFRESH_SCOPE ||
+      jti === session.refresh_id ||
+      (jti === session.previous_id &&
+        Date.now() < session.rotated_at + REFRESH_GRACE_MS);
+    if (isCurrent && session.password_tag === tag) return true;
+    this.#endSession(session.id);
+    return false;
   }
 
   async #requireAuth(request: Request, scope: string): Promise<SessionClaims> {
@@ -858,7 +993,8 @@ export class AtprotoRepoObject extends DurableObject<AtprotoPdsEnv> {
     if (
       !claims ||
       claims.scope !== scope ||
-      claims.sub !== this.#accountDid()
+      claims.sub !== this.#accountDid() ||
+      !(await this.#isSessionValid(claims))
     ) {
       throw authRequired("Invalid or expired token");
     }
