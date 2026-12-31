@@ -61,9 +61,10 @@ composer-injected secret — never read from the environment by the package.
 - **Single-use codes** via a conditional `UPDATE … RETURNING` (D1, strongly
   consistent); codes are stored SHA-256-hashed, never in plaintext.
 - Client/redirect validated before any redirect (no open-redirect error sink).
-  A `redirect_uri` must be on the origin of the `client_id`, or in the
-  `redirect_uris` of the [Client ID Document](https://solidproject.org/TR/solid-oidc)
-  there. `redirectUriPolicy` replaces this rule.
+  A `redirect_uri` must be in the `redirect_uris` of the
+  [Client ID Document](https://solidproject.org/TR/solid-oidc) at the `client_id`.
+  For a client that publishes none, it must be on the origin of the `client_id`.
+  `redirectUriPolicy` replaces this rule.
 
 ## Scope / deferred
 

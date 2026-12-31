@@ -796,11 +796,43 @@ describe("the redirect_uri of a client", () => {
     vi.fn(async (_input: string) => Response.json(document, { status }));
 
   it("needs no document on the origin of the client_id", async () => {
-    const fetch = serving({});
-    expect(
-      await authorize(DOCUMENT, "https://apps.example/back", { fetch }),
-    ).toEqual({ status: 302, asked: 1 });
-    expect(fetch).not.toHaveBeenCalled();
+    for (const fetch of [
+      serving({}),
+      serving({}, 404),
+      vi.fn(async () => Promise.reject(new Error("no answer"))),
+    ]) {
+      expect(
+        await authorize(DOCUMENT, "https://apps.example/back", { fetch }),
+      ).toEqual({ status: 302, asked: 1 });
+    }
+  });
+
+  it("must be in the document also on the same origin", async () => {
+    const status = async (redirect: string, document: object) =>
+      (
+        await authorize(DOCUMENT, redirect, {
+          fetch: serving({ client_id: DOCUMENT, ...document }),
+        })
+      ).status;
+    const back = "https://apps.example/back";
+    expect(await status(back, { redirect_uris: [back] })).toBe(302);
+    expect(await status(`${back}/2`, { redirect_uris: [back] })).toBe(400);
+    expect(await status(back, {})).toBe(400);
+  });
+
+  it("does not take a document from where the client_id redirects", async () => {
+    const id = "https://apps.example/out?to=https%3A%2F%2Fother.example%2Fid";
+    const redirect = "https://other.example/back";
+    const fetch = vi.fn(async (input: string) =>
+      input === id
+        ? Response.redirect("https://other.example/id", 302)
+        : Response.json({ client_id: id, redirect_uris: [redirect] }),
+    );
+    expect(await authorize(id, redirect, { fetch })).toEqual({
+      status: 400,
+      asked: 0,
+    });
+    expect(fetch).toHaveBeenCalledTimes(1);
   });
 
   it("must be in the document when it is on another origin", async () => {

@@ -84,14 +84,17 @@ well-known path):
   match (a deliberate reading of
   [RFC 6749 §4.1.3](https://www.rfc-editor.org/rfc/rfc6749#section-4.1.3)'s
   "identical"). A value that does not parse never matches.
-- **The client must name its redirect.** A `redirect_uri` is accepted when it is on
-  the origin of the `client_id`, or when the Client ID Document at the
+- **The client must name its redirect.** The Client ID Document at the
   `client_id` (fetched through [`@dwk/safe-fetch`](safe-fetch.md), at most
-  64 KiB) has the same `client_id` and lists it in `redirect_uris`. The
+  64 KiB, with no HTTP redirect followed) must have the same `client_id` and list
+  the `redirect_uri` in `redirect_uris`, also when it is on the same origin. The
   comparison uses normalized URLs; for a listed `http://127.0.0.1` or
-  `http://[::1]` URL the port can differ (RFC 8252 §7.3). Another redirect, or a
-  document that cannot be read, is a direct `400` before the approval hook runs.
-  A deployment MAY set its own `redirectUriPolicy`.
+  `http://[::1]` URL the port can differ (RFC 8252 §7.3). Another redirect is a
+  direct `400` before the approval hook runs. **Deviation from
+  [Solid-OIDC §5.1](https://solidproject.org/TR/oidc#clientids-document):** a
+  client with no document that can be read is not refused, but then its
+  `redirect_uri` must be on the origin of the `client_id`. A deployment MAY set
+  its own `redirectUriPolicy`, for example for a `client_id` that redirects.
 - The **ID token** carries `webid`/`sub` and echoes the request `nonce`.
 
 ## Deferred (follow-up increments)

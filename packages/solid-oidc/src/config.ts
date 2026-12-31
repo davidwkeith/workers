@@ -98,8 +98,9 @@ export interface SolidOidcConfig {
   /** Authorization-code lifetime in seconds. Defaults to 600. */
   readonly authorizationCodeLifetimeSeconds?: number;
   /**
-   * Which `redirect_uri` a client may use. By default one on the origin of the
-   * `client_id`, or one that the Client ID Document at the `client_id` lists.
+   * Which `redirect_uri` a client may use. By default one that the Client ID
+   * Document at the `client_id` lists, or, for a client that publishes none, one
+   * on the origin of the `client_id`.
    */
   readonly redirectUriPolicy?: SolidOidcRedirectUriPolicy;
   /** `fetch` for Client ID Documents; defaults to the global one. */

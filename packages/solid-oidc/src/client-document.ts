@@ -1,6 +1,7 @@
 /**
- * The default check of a `redirect_uri` (Solid-OIDC § Client ID Document): it is
- * on the origin of the `client_id`, or the document at the `client_id` lists it.
+ * The default check of a `redirect_uri` (Solid-OIDC § Client ID Document): the
+ * document at the `client_id` lists it. For a client that publishes no document,
+ * it is on the origin of the `client_id`.
  *
  * @packageDocumentation
  */
@@ -29,15 +30,29 @@ export async function isClientRedirect(
 ): Promise<boolean> {
   const client = new URL(clientId);
   const redirect = new URL(redirectUri);
-  if (redirect.origin === client.origin) return true;
+  const document = await readDocument(client, deps);
+  if (document?.client_id !== clientId)
+    return redirect.origin === client.origin;
+  const { redirect_uris: uris } = document;
+  return (
+    Array.isArray(uris) &&
+    uris.some((uri) => typeof uri === "string" && matches(uri, redirect))
+  );
+}
 
-  let document: unknown;
+/** The JSON object at the URL of a client, or `null` when there is none. */
+async function readDocument(
+  client: URL,
+  deps: ClientDocumentDeps,
+): Promise<{ client_id?: unknown; redirect_uris?: unknown } | null> {
   try {
-    document = await safeFetchJson(
+    const document: unknown = await safeFetchJson(
       deps.fetch,
       client.href,
       { headers: { accept: "application/ld+json, application/json" } },
       {
+        // The document of a client is at its own address, and nowhere else.
+        maxRedirects: 0,
         maxBodyBytes: MAX_DOCUMENT_BYTES,
         logger: deps.logger,
         metrics: deps.metrics,
@@ -47,16 +62,10 @@ export async function isClientRedirect(
           : {}),
       },
     );
+    return typeof document === "object" ? document : null;
   } catch {
-    return false;
+    return null;
   }
-  if (typeof document !== "object" || document === null) return false;
-  const { client_id: id, redirect_uris: uris } = document as {
-    client_id?: unknown;
-    redirect_uris?: unknown;
-  };
-  if (id !== clientId || !Array.isArray(uris)) return false;
-  return uris.some((uri) => typeof uri === "string" && matches(uri, redirect));
 }
 
 /**
