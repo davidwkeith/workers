@@ -445,6 +445,19 @@ async function handleToken(
   const redeemed = await redeemCode(form, store, config);
   if (redeemed instanceof Response) return redeemed;
 
+  // IndieAuth §5.3: a code issued with no scope gives no access token; such a
+  // client exchanges it at the authorization endpoint.
+  if (redeemed.scope.trim() === "") {
+    emit(config, "warn", IndieAuthLogEvent.TokenRejected, {
+      reason: "scope_missing",
+      clientHost: hostFromUrl(redeemed.clientId),
+    });
+    return oauthError(
+      "invalid_scope",
+      "the authorization has no scope, so it gives no access token: start a new authorization, with a scope, or exchange its code at the authorization endpoint",
+    );
+  }
+
   // RFC 8707 audience selection. The token request MAY narrow the audience to a
   // subset of the resources authorized at the code; any resource not authorized
   // there is rejected with `invalid_target`. With no token-request `resource`,

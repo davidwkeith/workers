@@ -36,6 +36,7 @@ export {
   verifyAccessToken,
   signAccessToken,
   accessTokenHash,
+  tokenIsForResource,
   type AccessTokenClaims,
   type Confirmation,
   type VerifyAccessTokenResult,

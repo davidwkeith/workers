@@ -17,6 +17,7 @@
 import { DEFAULT_MAX_AGE_SECONDS, verifyDpopProof } from "@dwk/dpop";
 import {
   createIndieAuthStore,
+  tokenIsForResource,
   verifyAccessToken,
   type AccessTokenClaims,
   type IndieAuthStoreEnv,
@@ -252,6 +253,16 @@ export async function authorize(
       "invalid_token",
       "access token subject is not the owner of this site",
       403,
+    );
+  }
+
+  // RFC 8707: a token that names other resource servers is not for this one.
+  if (!tokenIsForResource(claims, [expectedHtu, config.micropubEndpoint])) {
+    return unauthorized(
+      request,
+      config,
+      "invalid_token",
+      "access token is for another resource",
     );
   }
 

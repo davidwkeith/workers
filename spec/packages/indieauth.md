@@ -92,6 +92,12 @@ redirect to an external IdP, …).
   another. DPoP's `cnf.jkt` mitigates but does not replace this. The audience is
   bound at authorization (where consent happens) and may only be narrowed at the
   token request; an unacceptable `resource` is rejected with `invalid_target`.
+  `tokenIsForResource(claims, resources)` is the check for a resource server that
+  also accepts tokens without an `aud`: a value covers a URL when it is that URL
+  or a base of it on the same origin.
+- The token endpoint issues no access token for an authorization with no scope
+  (`invalid_scope`), per IndieAuth; the client exchanges such a code at the
+  authorization endpoint.
 - Publish a metadata endpoint sufficient for clients to discover the
   authorization/token endpoints and supported PKCE methods.
 

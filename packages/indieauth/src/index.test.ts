@@ -693,6 +693,23 @@ describe("@dwk/indieauth hardening (issue #41)", () => {
     );
   }
 
+  it("gives no access token for an authorization with no scope", async () => {
+    const handler = autoApproveHandler([]);
+    const authRes = await handler(
+      new Request(await authorizeUrl(await s256(CODE_VERIFIER)), {
+        redirect: "manual",
+      }),
+      harness,
+      ctx,
+    );
+    const code = new URL(authRes.headers.get("location")!).searchParams.get(
+      "code",
+    )!;
+    const tokenRes = await exchange(handler, code);
+    expect(tokenRes.status).toBe(400);
+    expect(await tokenRes.json()).toMatchObject({ error: "invalid_scope" });
+  });
+
   it("drops granted scopes the server does not advertise as supported", async () => {
     // scopesSupported is ["create", "update", "media"]; the hook tries to grant
     // an unsupported "delete" scope alongside a supported "create".

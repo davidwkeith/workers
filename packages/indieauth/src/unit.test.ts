@@ -6,6 +6,7 @@ import {
   parseRelMeLinks,
   relMeLinksBack,
   signAccessToken,
+  tokenIsForResource,
   verifyAccessToken,
   verifyPkce,
 } from "./index.js";
@@ -232,6 +233,23 @@ describe("access token audience restriction (RFC 8707 / RFC 9700 §2.3)", () => 
       lifetimeSeconds: 3600,
     });
   }
+
+  it("finds the resources that a token is for", () => {
+    const at = "https://site.example/api/micropub";
+    const isFor = (...aud: string[]) => tokenIsForResource({ aud }, [at]);
+    expect(tokenIsForResource({}, [at])).toBe(true);
+    expect(isFor(at)).toBe(true);
+    expect(isFor(OTHER_RS, "https://site.example/")).toBe(true);
+    expect(isFor("https://site.example")).toBe(true);
+    expect(isFor("https://site.example/api")).toBe(true);
+    expect(isFor("https://site.example/api/")).toBe(true);
+
+    expect(isFor(OTHER_RS)).toBe(false);
+    expect(isFor("https://site.example/ap")).toBe(false);
+    expect(isFor("https://site.example/api/microsub")).toBe(false);
+    expect(isFor("http://site.example/")).toBe(false);
+    expect(isFor("not a url")).toBe(false);
+  });
 
   it("omits aud when no audience is requested", async () => {
     const { token, claims } = await mint();

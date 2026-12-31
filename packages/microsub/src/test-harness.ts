@@ -103,6 +103,7 @@ export async function mintToken(
   env: AuthEnv,
   scope: string,
   me: string = ME,
+  audience?: readonly string[],
 ): Promise<MintedToken> {
   const key = await makeDpopKey();
   const now = Math.floor(Date.now() / 1000);
@@ -112,6 +113,7 @@ export async function mintToken(
     clientId: CLIENT_ID,
     scope,
     jkt: key.jkt,
+    ...(audience ? { audience } : {}),
     lifetimeSeconds: 3600,
     now,
   });

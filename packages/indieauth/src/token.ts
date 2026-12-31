@@ -329,6 +329,36 @@ function readAudienceClaim(
   return INVALID_AUDIENCE;
 }
 
+/**
+ * Whether a token may be used at one of `resources` (the URLs of a resource
+ * server). A token without an `aud` may: its client asked for no restriction.
+ * Else an `aud` value must be one of the URLs, or a base of one of them on the
+ * same origin (`https://site.example/` covers `https://site.example/micropub`).
+ */
+export function tokenIsForResource(
+  claims: Pick<AccessTokenClaims, "aud">,
+  resources: readonly string[],
+): boolean {
+  if (claims.aud === undefined) return true;
+  return claims.aud.some((audience) =>
+    resources.some((resource) => coversUrl(audience, resource)),
+  );
+}
+
+/** Whether `base` is `url`, or one of the folders above it on the same origin. */
+function coversUrl(base: string, url: string): boolean {
+  if (base === url) return true;
+  if (!URL.canParse(base) || !URL.canParse(url)) return false;
+  const above = new URL(base);
+  const { origin, pathname } = new URL(url);
+  const folder = above.pathname.replace(/\/$/, "");
+  return (
+    above.origin === origin &&
+    above.search === "" &&
+    (pathname === folder || pathname.startsWith(`${folder}/`))
+  );
+}
+
 /** Compute the `base64url(SHA-256(token))` access-token hash (DPoP `ath`). */
 export function accessTokenHash(token: string): Promise<string> {
   return sha256Base64url(token);

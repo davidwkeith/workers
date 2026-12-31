@@ -108,7 +108,11 @@ interface MintedToken {
 }
 
 /** Mint a DPoP-bound access token and record it in the issued-token store. */
-async function mintToken(scope: string, me: string = ME): Promise<MintedToken> {
+async function mintToken(
+  scope: string,
+  me: string = ME,
+  audience?: readonly string[],
+): Promise<MintedToken> {
   const key = await makeDpopKey();
   const now = Math.floor(Date.now() / 1000);
   const minted = await signAccessToken(harness.TOKEN_SIGNING_KEY, {
@@ -117,6 +121,7 @@ async function mintToken(scope: string, me: string = ME): Promise<MintedToken> {
     clientId: CLIENT_ID,
     scope,
     jkt: key.jkt,
+    ...(audience ? { audience } : {}),
     lifetimeSeconds: 3600,
     now,
   });
@@ -234,6 +239,48 @@ describe("@dwk/micropub queries", () => {
     );
     const body = (await res.json()) as Record<string, unknown>;
     expect(body["syndicate-to"]).toHaveLength(1);
+  });
+
+  it("serves the owner's posts only to a token that can work with posts", async () => {
+    const status = async (scope: string, query: string) => {
+      const minted = await mintToken(scope);
+      const res = await handler(
+        new Request(`${MICROPUB}?${query}`, {
+          headers: await authHeaders(minted, "GET", MICROPUB),
+        }),
+        harness,
+        ctx,
+      );
+      return res.status;
+    };
+    for (const scope of ["create", "update", "delete", "profile post"]) {
+      expect(await status(scope, "q=source")).toBe(200);
+    }
+    for (const scope of ["profile", "read", "media"]) {
+      expect(await status(scope, "q=source")).toBe(401);
+      expect(await status(scope, "q=category")).toBe(401);
+      expect(await status(scope, "q=config")).toBe(200);
+      expect(await status(scope, "q=syndicate-to")).toBe(200);
+    }
+  });
+
+  it("refuses a token that names another resource", async () => {
+    const status = async (url: string, scope: string, audience: string[]) => {
+      const minted = await mintToken(scope, ME, audience);
+      const res = await handler(
+        new Request(`${url}?q=source`, {
+          headers: await authHeaders(minted, "GET", url),
+        }),
+        harness,
+        ctx,
+      );
+      return res.status;
+    };
+    expect(await status(MICROPUB, "create", [MICROPUB])).toBe(200);
+    expect(await status(MICROPUB, "create", [`${BASE}/`])).toBe(200);
+    expect(await status(MICROPUB, "create", ["https://pod.example/"])).toBe(
+      401,
+    );
   });
 
   it("rejects an unauthenticated query", async () => {
@@ -2213,7 +2260,7 @@ describe("@dwk/micropub proposed contacts", () => {
       harness,
       ctx,
     );
-    expect(mediaScopedRead.status).toBe(200);
+    expect(mediaScopedRead.status).toBe(401);
     const updater = await mintToken("update");
     const protectedMetadata = await contactsHandler(
       new Request(`${MICROPUB}?q=contact`, {
