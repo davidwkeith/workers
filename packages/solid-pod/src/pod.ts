@@ -1903,8 +1903,11 @@ function refuseOwnCollection(from: string, to: string): void {
 /** Narrow WebDAV write preconditions to the store's write options. */
 function webdavPreconditions(
   preconditions: WritePreconditions,
-): Pick<WriteOptions, "ifMatch" | "ifNoneMatch"> {
+): Pick<WriteOptions, "ifMatch" | "ifNoneMatch" | "guard"> {
   return {
+    ...(preconditions.guard !== undefined
+      ? { guard: preconditions.guard }
+      : {}),
     ...(preconditions.ifMatch !== undefined
       ? { ifMatch: preconditions.ifMatch }
       : {}),

@@ -499,6 +499,14 @@ async function evaluateIf(
   return false;
 }
 
+/** Thrown by a write's guard when a lock blocks it: `423 Locked`. */
+class LockedError extends Error {
+  constructor(readonly lock: LockRecord) {
+    super("locked");
+    this.name = "LockedError";
+  }
+}
+
 /** Translate a thrown backend error into the right WebDAV status. */
 function mapWriteError(error: unknown): Response {
   if (error instanceof PreconditionFailed)
@@ -554,10 +562,8 @@ async function put(ctx: RequestContext, resolved: Resolved): Promise<Response> {
   }
   if (!(await authorize(ctx, "write"))) return problem(403, "Forbidden");
 
-  const blocking = ctx.backend.locks.blockingLock(
-    ctx.path,
-    presentedTokens(ctx.request),
-  );
+  const tokens = presentedTokens(ctx.request);
+  const blocking = ctx.backend.locks.blockingLock(ctx.path, tokens);
   if (blocking) return lockedResponse(blocking, resolved);
 
   const contentType = inferContentType(
@@ -569,11 +575,21 @@ async function put(ctx: RequestContext, resolved: Resolved): Promise<Response> {
       ctx.path,
       ctx.request.body,
       contentType,
-      preconditionsOf(ctx.request),
+      {
+        ...preconditionsOf(ctx.request),
+        // Another client can take a lock while the body arrives.
+        guard: () => {
+          const lock = ctx.backend.locks.blockingLock(ctx.path, tokens);
+          if (lock) throw new LockedError(lock);
+        },
+      },
       contentLengthOf(ctx.request),
     );
     return dav(null, outcome.created ? 201 : 204, etagHeader(outcome.etag));
   } catch (error) {
+    if (error instanceof LockedError) {
+      return lockedResponse(error.lock, resolved);
+    }
     return mapWriteError(error);
   }
 }
@@ -997,17 +1013,19 @@ async function proppatch(
   resolved: Resolved,
 ): Promise<Response> {
   if (!(await authorize(ctx, "write"))) return problem(403, "Forbidden");
+  // Read the body and the resource first: another client can take a lock while
+  // they arrive. Nothing waits between the lock check and the property writes.
+  const text = await ctx.request.text();
+  const stat = await ctx.backend.stat(ctx.path);
+  if (stat === null) return problem(404, "Not found");
   const blocking = ctx.backend.locks.blockingLock(
     ctx.path,
     presentedTokens(ctx.request),
   );
   if (blocking) return lockedResponse(blocking, resolved);
-  const stat = await ctx.backend.stat(ctx.path);
-  if (stat === null) return problem(404, "Not found");
 
   let root: XmlElement;
   try {
-    const text = await ctx.request.text();
     guardCharset(ctx.request);
     root = parseXml(text, XML_LIMITS);
   } catch (error) {

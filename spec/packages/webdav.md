@@ -118,7 +118,10 @@ the entire point of this package — need **Class 2** (`LOCK`/`UNLOCK`).
 - **Enforcement is TOCTOU-free.** A write/MOVE/DELETE against a locked resource
   without the matching token in the `If:` header is rejected `423 Locked`; the
   lock check and the mutation happen in **one SQLite transaction**, reusing the
-  pod's existing precondition path.
+  pod's existing precondition path. For a `PUT` this check comes after the body
+  arrived (`WritePreconditions.guard`): another client can take a lock during a
+  slow upload. A `PROPPATCH` too checks the lock after its body arrived, and
+  nothing waits between the check and the property writes.
 
 ### 3. Resource model — **same pod, two protocols** (not a separate tree)
 

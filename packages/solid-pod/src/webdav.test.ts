@@ -48,7 +48,11 @@ interface Caller {
   call: (
     method: string,
     path: string,
-    init?: { headers?: Record<string, string>; body?: string; auth?: boolean },
+    init?: {
+      headers?: Record<string, string>;
+      body?: BodyInit;
+      auth?: boolean;
+    },
   ) => Promise<Response>;
   baseUrl: string;
 }
@@ -277,6 +281,36 @@ describe("@dwk/solid-pod WebDAV door", () => {
       expect((await call("PUT", "/doc.txt", { body: "v3" })).status).toBe(204);
     });
   });
+
+  it.each(["application/octet-stream", "text/turtle"])(
+    "keeps a file that another client locked during a slow PUT of %s",
+    async (type) => {
+      await withPod(RW, async ({ call }) => {
+        const old = "<https://a.example/s> <https://a.example/p> <x:old> .";
+        const headers = { "content-type": type };
+        await call("PUT", "/slow.ttl", { body: old, headers });
+
+        const { readable, writable } = new TransformStream();
+        const writer = writable.getWriter();
+        const text = new TextEncoder();
+        const slow = call("PUT", "/slow.ttl", { body: readable, headers });
+        // The pod reads the first part, then waits for the rest.
+        await writer.write(text.encode("<https://a.example/s> "));
+        const lock = await call("LOCK", "/slow.ttl", {
+          headers: { depth: "0" },
+          body: LOCKINFO,
+        });
+        expect(lock.status).toBe(200);
+        await writer.write(text.encode("<https://a.example/p> <x:new> ."));
+        await writer.close();
+
+        expect((await slow).status).toBe(423);
+        expect(await (await call("GET", "/slow.ttl")).text()).toContain(
+          "x:old",
+        );
+      });
+    },
+  );
 
   it("deletes a resource and protects the storage root", async () => {
     await withPod(RW, async ({ call }) => {
