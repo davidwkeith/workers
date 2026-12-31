@@ -225,6 +225,23 @@ export interface Store {
    */
   delete(key: string, options?: DeleteOptions): void;
 
+  /**
+   * Copy the record of `from` to `to` in one transaction, and replace what was
+   * at `to`. Returns the new ETag, or `null` if `from` does not exist. A blob is
+   * content-addressed, so the copy points at the same R2 object: no byte is read
+   * or written, and the call needs no R2 request.
+   */
+  copy(from: string, to: string): string | null;
+
+  /**
+   * Run `fn` as one SQLite transaction: each write of this store in it, and each
+   * statement on the same Durable Object's SQLite, commits together or not at
+   * all. A throw rolls everything back and propagates, also when `fn` caught the
+   * error of one write and went on. `fn` must not be async: {@link Store.putBlob}
+   * writes to R2 first, so it can't take part.
+   */
+  transaction<T>(fn: () => T): T;
+
   /** Read not-yet-forwarded orphan rows from the transactional outbox. */
   collectOrphans(limit?: number): OrphanRecord[];
 
@@ -572,6 +589,37 @@ export function createStore(
     );
   }
 
+  // The transaction that is open, if any. A write inside `store.transaction`
+  // joins it: `transactionSync` doesn't nest on each host that runs this package.
+  let open: { failed: boolean; error: unknown } | null = null;
+
+  /** Run `fn` in the open transaction, or in one of its own. */
+  function atomic<T>(fn: () => T): T {
+    if (open === null) {
+      const own = { failed: false, error: undefined as unknown };
+      open = own;
+      try {
+        return state.storage.transactionSync(() => {
+          const result = fn();
+          // A joined write that failed can have left a part of its rows.
+          if (own.failed) throw own.error;
+          return result;
+        });
+      } finally {
+        open = null;
+      }
+    }
+    try {
+      return fn();
+    } catch (error) {
+      if (!open.failed) {
+        open.failed = true;
+        open.error = error;
+      }
+      throw error;
+    }
+  }
+
   const store: Store = {
     maxInlineBytes,
 
@@ -635,7 +683,7 @@ export function createStore(
     writeQuads(key, quads, options = {}) {
       const etag = randomEtag();
       const contentType = options.contentType ?? "text/turtle";
-      state.storage.transactionSync(() => {
+      atomic(() => {
         const current = readResourceRow(key);
         assertPreconditions(key, current, options);
         options.guard?.();
@@ -668,7 +716,7 @@ export function createStore(
 
     patchQuads(key, patch, options = {}) {
       const etag = randomEtag();
-      state.storage.transactionSync(() => {
+      atomic(() => {
         const current = readResourceRow(key);
         assertPreconditions(key, current, options);
         options.guard?.();
@@ -714,7 +762,7 @@ export function createStore(
 
       // 2. Atomically flip the pointer and outbox the displaced key.
       try {
-        state.storage.transactionSync(() => {
+        atomic(() => {
           const current = readResourceRow(key);
           assertPreconditions(key, current, options);
           options.guard?.();
@@ -765,7 +813,7 @@ export function createStore(
         // GC cannot discover. Record it to the outbox so GC can reclaim it.
         // Best-effort: suppress a secondary failure so it cannot mask `err`.
         try {
-          state.storage.transactionSync(() => outboxIfUnreferenced(blobKey));
+          atomic(() => outboxIfUnreferenced(blobKey));
         } catch {
           // ignore — rethrow the original error below
         }
@@ -803,7 +851,7 @@ export function createStore(
     },
 
     delete(key, options = {}) {
-      state.storage.transactionSync(() => {
+      atomic(() => {
         const current = readResourceRow(key);
         assertPreconditions(key, current, options);
         if (!current) return;
@@ -817,6 +865,44 @@ export function createStore(
           outboxIfUnreferenced(current.blobKey);
         }
       });
+    },
+
+    copy(from, to) {
+      return atomic(() => {
+        const source = readResourceRow(from);
+        if (!source) return null;
+        if (from === to) return source.etag;
+        const quads = store.readQuads(from);
+        const replaced = readResourceRow(to);
+        const etag = randomEtag();
+        sql.exec("DELETE FROM quads WHERE resource = ?", to);
+        sql.exec(
+          `INSERT INTO resources (key, kind, etag, content_type, blob_key, updated_at, size)
+           VALUES (?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(key) DO UPDATE SET
+             kind = excluded.kind, etag = excluded.etag,
+             content_type = excluded.content_type, blob_key = excluded.blob_key,
+             updated_at = excluded.updated_at, size = excluded.size`,
+          to,
+          source.kind,
+          etag,
+          source.contentType,
+          source.blobKey,
+          Date.now(),
+          source.size,
+        );
+        insertQuads(to, quads);
+        // `source` points at its blob key, so that key is not an orphan: only
+        // the one that `to` had before can be.
+        if (replaced?.blobKey && replaced.blobKey !== source.blobKey) {
+          outboxIfUnreferenced(replaced.blobKey);
+        }
+        return etag;
+      });
+    },
+
+    transaction(fn) {
+      return atomic(fn);
     },
 
     collectOrphans(limit = 100) {
@@ -835,7 +921,7 @@ export function createStore(
     },
 
     markOrphansForwarded(ids, forwardedAt) {
-      state.storage.transactionSync(() => {
+      atomic(() => {
         for (const id of ids) {
           sql.exec(
             "UPDATE orphan_outbox SET forwarded_at = ? WHERE id = ?",
@@ -864,7 +950,7 @@ export function createStore(
     },
 
     removeForwardedCancels(ids) {
-      state.storage.transactionSync(() => {
+      atomic(() => {
         for (const id of ids) {
           sql.exec("DELETE FROM orphan_cancels WHERE id = ?", id);
         }

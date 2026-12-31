@@ -43,6 +43,11 @@ unit-testable.
 - Support transactional writes so `solid-pod` can apply N3 Patch
   `deletes`+`inserts` in **one SQLite transaction**, and so `If-Match`/ETag
   check-and-write is **TOCTOU-free**.
+- Copy a resource as a **record, not as bytes** (`copy`): the copy of a blob
+  points at the same content-addressed R2 object. `transaction` runs several
+  writes as **one SQLite transaction**, so that `solid-pod` can replace a whole
+  collection or leave it as it was. A failed write in it rolls all of it back,
+  also when the caller caught the error.
 - Track **per-resource byte size and last-modified time** (`ResourceMeta.size` /
   `modifiedAt`, refreshed on every write), so consumers like the WebDAV façade
   can serve real `getcontentlength` / `getlastmodified` PROPFIND properties
