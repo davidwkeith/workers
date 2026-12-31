@@ -1,5 +1,12 @@
 # @dwk/webauthn
 
+## 1.0.1
+
+### Patch Changes
+
+- Updated dependencies [f1fbc2a]
+  - @dwk/safe-fetch@1.1.0
+
 ## 1.0.0
 
 ### Major Changes

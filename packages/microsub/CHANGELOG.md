@@ -1,5 +1,50 @@
 # @dwk/microsub
 
+## 1.1.0
+
+### Minor Changes
+
+- b09d0be: Read from D1 in one request, and read fewer rows.
+
+  - The store makes its tables one time for each database and isolate, and the first read sends those statements in the same request. Before, each new store sent them in a request of their own. `init()` sends its statements each time you call it, so it also makes a table that was deleted.
+  - The list of channels gets all unread counts in one read. Before, it sent one count for each channel. `listChannels({ unread: true })` gives each channel its `unread` count; a store of your own can be without that option.
+  - A new index finds the channels that follow a feed. Before, each poll of a feed read all follows. The index writes one more row when you follow or unfollow a feed. An existing database gets it with the first request.
+
+- d8b0fb5: **Behaviour change for clients with narrow tokens.** Each query now needs a scope that fits it, and a token with an `aud` is accepted only at the resource that it names.
+
+  - Microsub: reads need `read`. The channel list also takes `channels`, and the follow list, preview and search take `follow`. The MCP tools need `read` by default too.
+  - Micropub: `q=source`, `q=category`, `q=contact` and `q=geo` need one of `create`, `post`, `update`, `delete` or `undelete`. `q=config` and `q=syndicate-to` need no particular scope, as before.
+  - IndieAuth: an authorization with no scope gives no access token, as the specification says. The new export `tokenIsForResource(claims, resources)` compares the `aud` of a token with the URLs of a resource server.
+
+  These are the rules of the specifications, so the versions of the stable packages are minor and not major.
+
+  What to do:
+
+  - On a site with `@dwk/microsub`, add `read` to the `scopesSupported` of `createIndieAuth`, with `follow` and `channels` for a reader that manages feeds and channels, and also to `bearerTokens.scopes` when you set it. A scope that is not in these lists is dropped from the token.
+  - In a reader, ask for the `read` scope. A client that asks for a `resource` must use the URL of the endpoint, or a base URL of it such as the site.
+
+### Patch Changes
+
+- f1fbc2a: Entries from JSON Feed, Atom and RSS sources get the same HTML allowlist as entries from HTML pages, and links that are not `http(s)` are left out. A `summary` is always plain text.
+- 3f44afb: An entry that you removed no longer comes back as unread at the next poll while the
+  feed still has it. The same goes for the entries that `maxItemsPerChannel` takes
+  out: with a feed that is longer than the ceiling, each poll replaced the newest
+  entries of the channel with the oldest ones. Because of this, a higher
+  `maxItemsPerChannel` applies only to entries that arrive after the change: the ones
+  that the old value took out do not come back.
+
+  The store keeps the ids of these entries in one new table, `microsub_removed`, which
+  it makes on first use. It forgets an id when no feed of the channel has had the entry
+  for 30 days. The other tables do not change, and nothing is necessary at the upgrade.
+
+- f1fbc2a: Each endpoint has a limit on the size of a JSON or form body: 64 KiB for the IndieAuth, OAuth, WebSub and Webmention forms, 256 KiB for Microsub, 1 MiB for the Mastodon API (a form with pictures has its own limit, as before), and 2 MiB for MCP and Micropub (`maxMediaBytes` for a multipart body, as before). A larger body gets the answer of a body that cannot be parsed. MCP reads the body after the token check. `@dwk/safe-fetch` exports `limitRequestBody(request, maxBytes)` for this.
+- Updated dependencies [f1fbc2a]
+- Updated dependencies [d8b0fb5]
+- Updated dependencies [6505b81]
+  - @dwk/safe-fetch@1.1.0
+  - @dwk/indieauth@1.1.0
+  - @dwk/mcp@1.0.1
+
 ## 1.0.1
 
 ### Patch Changes

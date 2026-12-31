@@ -1,5 +1,15 @@
 # @dwk/webmention
 
+## 1.0.3
+
+### Patch Changes
+
+- f1fbc2a: Each endpoint has a limit on the size of a JSON or form body: 64 KiB for the IndieAuth, OAuth, WebSub and Webmention forms, 256 KiB for Microsub, 1 MiB for the Mastodon API (a form with pictures has its own limit, as before), and 2 MiB for MCP and Micropub (`maxMediaBytes` for a multipart body, as before). A larger body gets the answer of a body that cannot be parsed. MCP reads the body after the token check. `@dwk/safe-fetch` exports `limitRequestBody(request, maxBytes)` for this.
+- 92d958e: Read only the mentions of one page. `createD1Inbox(db).list(target)` has a new index on the target. Before, each such read examined all mentions, and D1 charges for each row that it reads. The index writes one more row for each mention that arrives or is verified again. An existing inbox gets the index with its first request.
+- Updated dependencies [f1fbc2a]
+  - @dwk/safe-fetch@1.1.0
+  - @dwk/mcp@1.0.1
+
 ## 1.0.2
 
 ### Patch Changes

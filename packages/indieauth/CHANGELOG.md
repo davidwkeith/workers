@@ -1,5 +1,34 @@
 # @dwk/indieauth
 
+## 1.1.0
+
+### Minor Changes
+
+- d8b0fb5: **Behaviour change for clients with narrow tokens.** Each query now needs a scope that fits it, and a token with an `aud` is accepted only at the resource that it names.
+
+  - Microsub: reads need `read`. The channel list also takes `channels`, and the follow list, preview and search take `follow`. The MCP tools need `read` by default too.
+  - Micropub: `q=source`, `q=category`, `q=contact` and `q=geo` need one of `create`, `post`, `update`, `delete` or `undelete`. `q=config` and `q=syndicate-to` need no particular scope, as before.
+  - IndieAuth: an authorization with no scope gives no access token, as the specification says. The new export `tokenIsForResource(claims, resources)` compares the `aud` of a token with the URLs of a resource server.
+
+  These are the rules of the specifications, so the versions of the stable packages are minor and not major.
+
+  What to do:
+
+  - On a site with `@dwk/microsub`, add `read` to the `scopesSupported` of `createIndieAuth`, with `follow` and `channels` for a reader that manages feeds and channels, and also to `bearerTokens.scopes` when you set it. A scope that is not in these lists is dropped from the token.
+  - In a reader, ask for the `read` scope. A client that asks for a `resource` must use the URL of the endpoint, or a base URL of it such as the site.
+
+### Patch Changes
+
+- f1fbc2a: Each endpoint has a limit on the size of a JSON or form body: 64 KiB for the IndieAuth, OAuth, WebSub and Webmention forms, 256 KiB for Microsub, 1 MiB for the Mastodon API (a form with pictures has its own limit, as before), and 2 MiB for MCP and Micropub (`maxMediaBytes` for a multipart body, as before). A larger body gets the answer of a body that cannot be parsed. MCP reads the body after the token check. `@dwk/safe-fetch` exports `limitRequestBody(request, maxBytes)` for this.
+- 6505b81: Read from D1 in one request. Before, each new store checked its tables first, one statement after the other. A check of a token in `@dwk/indieauth` sent 6 requests, a read of the subscriptions in `@dwk/websub` sent 4, and a status list in `@dwk/vc` sent 3. `@dwk/micropub` and `@dwk/microsub` check a token with the `@dwk/indieauth` store, so their requests are faster too.
+
+  Now the stores make their tables one time for each database and isolate, as those of `@dwk/webmention` and `@dwk/micropub` do. The first read sends those statements in the same request. A database from an earlier version still gets its new columns. A new code or token and the removal of the expired ones also go in one request. The check of a credential's status in `@dwk/vc` still fails when its table is missing.
+
+  `init()` of the `@dwk/indieauth` and `@dwk/vc` stores sends its statements each time you call it, so it also makes a table that was deleted. The `@dwk/websub` store has no `init()`: after you delete one of its tables, deploy the Worker again.
+
+- Updated dependencies [f1fbc2a]
+  - @dwk/safe-fetch@1.1.0
+
 ## 1.0.0
 
 ### Major Changes
