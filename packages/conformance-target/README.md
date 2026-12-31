@@ -297,7 +297,7 @@ arrives.
 
 The site keeps no public report, so write the verdicts here and the date in
 `conformance/status.json` (`@dwk/websub` → suites → `websub.rocks/hub`).
-Results of the run on 2026-12-27 (UTC):
+Results of the run on 2026-12-31 (UTC):
 
 | Test | Subject                                            | Result |
 | ---- | -------------------------------------------------- | ------ |

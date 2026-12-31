@@ -170,7 +170,7 @@
         "websub.rocks/hub": {
           "status": "passing",
           "report": null,
-          "lastRun": "2026-12-27T07:10:18Z",
+          "lastRun": "2026-12-31T11:13:02Z",
           "targets": {
             "node": {
               "status": "pending",
