@@ -136,7 +136,9 @@ export interface MicrosubStore {
   /**
    * Append entries to a channel, deduped by entry id. Returns the count newly
    * inserted. Entries should be passed newest-last so the newest gets the
-   * highest `seq`. Reaps beyond `maxItems` oldest items afterwards.
+   * highest `seq`. Reaps beyond `maxItems` oldest items afterwards. `entries` is
+   * all that the feed has now: an entry that was removed or reaped is not
+   * inserted again while the feed still has it.
    */
   insertItems(
     channel: string,
@@ -157,7 +159,10 @@ export interface MicrosubStore {
   ): Promise<void>;
   /** Mark every item up to and including `entryId` (by `seq`) as read. */
   markReadThrough(channel: string, entryId: string): Promise<void>;
-  /** Remove an item from a channel. Returns `false` if it was not present. */
+  /**
+   * Remove an item from a channel, also for the later polls of its feed. Returns
+   * `false` if it was not present.
+   */
   removeItem(channel: string, entryId: string): Promise<boolean>;
   /** Substring search over a channel's items (name + content). */
   searchItems(
@@ -208,6 +213,16 @@ const SCHEMA: readonly string[] = [
    )`,
   `CREATE INDEX IF NOT EXISTS microsub_items_channel_seq
      ON microsub_items (channel, seq)`,
+  // The entries that a client removed or that the ceiling reaped, so that the
+  // next poll does not insert them again: one row for each feed that can still
+  // have the entry. `seen_at` is the last time that a poll of that feed found it.
+  `CREATE TABLE IF NOT EXISTS microsub_removed (
+     channel TEXT NOT NULL,
+     entry_id TEXT NOT NULL,
+     feed_url TEXT NOT NULL,
+     seen_at INTEGER NOT NULL,
+     PRIMARY KEY (channel, entry_id, feed_url)
+   )`,
   `CREATE TABLE IF NOT EXISTS microsub_feeds (
      feed_url TEXT PRIMARY KEY,
      etag TEXT,
@@ -219,6 +234,12 @@ const SCHEMA: readonly string[] = [
   `INSERT OR IGNORE INTO microsub_channels (uid, name, position, created_at)
      VALUES ('${NOTIFICATIONS_CHANNEL}', 'Notifications', -1, unixepoch())`,
 ];
+
+/**
+ * How long a removed entry stays known after its feed last had it (30 days). A
+ * feed can leave an entry out for a time and then bring it back.
+ */
+const REMOVED_RETENTION_SECONDS = 30 * 86_400;
 
 interface ChannelRow {
   readonly uid: string;
@@ -386,6 +407,7 @@ export function createMicrosubStore(env: MicrosubStoreEnv): MicrosubStore {
         db.prepare(`DELETE FROM microsub_channels WHERE uid = ?1`).bind(uid),
         db.prepare(`DELETE FROM microsub_follows WHERE channel = ?1`).bind(uid),
         db.prepare(`DELETE FROM microsub_items WHERE channel = ?1`).bind(uid),
+        db.prepare(`DELETE FROM microsub_removed WHERE channel = ?1`).bind(uid),
       ]);
       return (result[0]?.meta.changes ?? 0) > 0;
     },
@@ -466,7 +488,9 @@ export function createMicrosubStore(env: MicrosubStoreEnv): MicrosubStore {
           .prepare(
             `INSERT OR IGNORE INTO microsub_items
                (channel, entry_id, feed_url, published, is_read, data, created_at)
-             VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6)`,
+             SELECT ?1, ?2, ?3, ?4, 0, ?5, ?6
+              WHERE NOT EXISTS (
+                SELECT 1 FROM microsub_removed WHERE channel = ?1 AND entry_id = ?2)`,
           )
           .bind(
             channel,
@@ -477,22 +501,58 @@ export function createMicrosubStore(env: MicrosubStoreEnv): MicrosubStore {
             now,
           ),
       );
-      const results = await db.batch(statements);
-      const added = results.reduce((sum, r) => sum + (r.meta.changes ?? 0), 0);
+      // Note which removed entries this feed still has, then forget the ones that
+      // it has not had for a long time, and those of a feed that nobody follows.
+      // The row of another feed stays: a `304` does not tell what that feed has.
+      const results = await db.batch([
+        ...statements,
+        db
+          .prepare(
+            `INSERT INTO microsub_removed (channel, entry_id, feed_url, seen_at)
+             SELECT DISTINCT channel, entry_id, ?3, ?4 FROM microsub_removed
+              WHERE channel = ?1 AND entry_id IN (SELECT value FROM json_each(?2))
+             ON CONFLICT (channel, entry_id, feed_url)
+               DO UPDATE SET seen_at = excluded.seen_at`,
+          )
+          .bind(
+            channel,
+            JSON.stringify(entries.map(({ _id }) => _id)),
+            feedUrl,
+            now,
+          ),
+        db
+          .prepare(
+            `DELETE FROM microsub_removed
+              WHERE channel = ?1 AND seen_at < ?3
+                AND (feed_url = ?2 OR feed_url NOT IN (
+                  SELECT feed_url FROM microsub_follows WHERE channel = ?1))`,
+          )
+          .bind(channel, feedUrl, now - REMOVED_RETENTION_SECONDS),
+      ]);
+      const added = results
+        .slice(0, statements.length)
+        .reduce((sum, r) => sum + (r.meta.changes ?? 0), 0);
 
       // Retention: reap the oldest items past the ceiling so a runaway feed
       // can't fill the store unbounded.
       if (added > 0) {
-        await db
-          .prepare(
-            `DELETE FROM microsub_items
-             WHERE channel = ?1 AND seq NOT IN (
+        const isOverCeiling = `channel = ?1 AND seq NOT IN (
                SELECT seq FROM microsub_items WHERE channel = ?1
                ORDER BY seq DESC LIMIT ?2
-             )`,
-          )
-          .bind(channel, maxItems)
-          .run();
+             )`;
+        await db.batch([
+          db
+            .prepare(
+              `INSERT OR REPLACE INTO microsub_removed
+                 (channel, entry_id, feed_url, seen_at)
+               SELECT channel, entry_id, feed_url, ?3
+                 FROM microsub_items WHERE ${isOverCeiling}`,
+            )
+            .bind(channel, maxItems, now),
+          db
+            .prepare(`DELETE FROM microsub_items WHERE ${isOverCeiling}`)
+            .bind(channel, maxItems),
+        ]);
       }
       return added;
     },
@@ -591,13 +651,27 @@ export function createMicrosubStore(env: MicrosubStoreEnv): MicrosubStore {
 
     async removeItem(channel, entryId) {
       await ensureSchema();
-      const result = await db
-        .prepare(
-          `DELETE FROM microsub_items WHERE channel = ?1 AND entry_id = ?2`,
-        )
-        .bind(channel, entryId)
-        .run();
-      return (result.meta.changes ?? 0) > 0;
+      // Any feed of the channel can have the entry too, so each gets a row.
+      const [, deleted] = await db.batch([
+        db
+          .prepare(
+            `INSERT OR REPLACE INTO microsub_removed
+               (channel, entry_id, feed_url, seen_at)
+             SELECT channel, entry_id, feed_url, ?3
+               FROM microsub_items WHERE channel = ?1 AND entry_id = ?2
+             UNION
+             SELECT i.channel, i.entry_id, f.feed_url, ?3
+               FROM microsub_items i JOIN microsub_follows f USING (channel)
+              WHERE i.channel = ?1 AND i.entry_id = ?2`,
+          )
+          .bind(channel, entryId, Math.floor(Date.now() / 1000)),
+        db
+          .prepare(
+            `DELETE FROM microsub_items WHERE channel = ?1 AND entry_id = ?2`,
+          )
+          .bind(channel, entryId),
+      ]);
+      return (deleted?.meta.changes ?? 0) > 0;
     },
 
     async searchItems(channel, query, limit) {

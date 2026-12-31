@@ -77,7 +77,8 @@ The single endpoint dispatches on the `action` (and `method`) parameter:
   immediately and primes the poll cache.
 - **Timeline** (`action=timeline`): JF2 entries with `before` / `after` opaque
   cursors, `mark_read` / `mark_unread` (`entry`, `entry[]`, or
-  `last_read_entry`), `remove`, and per-channel unread counts.
+  `last_read_entry`), `remove`, and per-channel unread counts. A removed entry
+  does not come back while its feed still has it.
 - **Search / preview** (`action=search` / `action=preview`): discover or preview
   a feed's entries without subscribing.
 
