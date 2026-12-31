@@ -40,6 +40,9 @@ import {
 /** Mastodon's own limits. */
 const MAX_TITLE_CHARS = 256;
 const MAX_KEYWORD_CHARS = 512;
+/** More than an owner needs. Each post is compared with all of them. */
+const MAX_FILTERS = 100;
+const MAX_KEYWORDS = 500;
 /** Far more than an app offers, and always a date that can be written. */
 const MAX_EXPIRES_IN_SECONDS = 100 * 366 * 24 * 60 * 60;
 
@@ -258,6 +261,20 @@ const reread = async (
   return filter ? fullEntity(filter) : null;
 };
 
+/** Refuses a request that adds more than an owner can have. */
+export function checkRoom(
+  filters: readonly FilterRecord[],
+  added: { readonly filters?: number; readonly keywords: number },
+): void {
+  if (added.filters && filters.length + added.filters > MAX_FILTERS) {
+    invalid(`There can be ${MAX_FILTERS} filters at most`);
+  }
+  const keywords = filters.reduce((sum, row) => sum + row.keywords.length, 0);
+  if (added.keywords > 0 && keywords + added.keywords > MAX_KEYWORDS) {
+    invalid(`There can be ${MAX_KEYWORDS} keywords at most, in all filters`);
+  }
+}
+
 const listFilters: FilterRoute = async ({ filters }) => filters.map(fullEntity);
 
 const getFilter: FilterRoute = async ({ filters }, id) => {
@@ -265,11 +282,13 @@ const getFilter: FilterRoute = async ({ filters }, id) => {
   return filter ? fullEntity(filter) : null;
 };
 
-const createFilter: FilterRoute = async ({ ctx, store }) => {
+const createFilter: FilterRoute = async ({ ctx, store, filters }) => {
   const params = await readParams(ctx);
   const settings = newSettings(readSettings(params, Date.now()));
   const keywords = readKeywordChanges(params["keywords_attributes"], []);
-  return keywords && reread(store, await store.create(settings, keywords.add));
+  if (!keywords) return null;
+  checkRoom(filters, { filters: 1, keywords: keywords.add.length });
+  return reread(store, await store.create(settings, keywords.add));
 };
 
 const updateFilter: FilterRoute = async ({ ctx, store, filters }, id) => {
@@ -281,6 +300,9 @@ const updateFilter: FilterRoute = async ({ ctx, store, filters }, id) => {
     filter.keywords,
   );
   if (!keywords) return null;
+  checkRoom(filters, {
+    keywords: keywords.add.length - keywords.remove.length,
+  });
   await store.update(filter.id, readSettings(params, Date.now()), keywords);
   return reread(store, filter.id);
 };
@@ -299,6 +321,7 @@ const addKeyword: FilterRoute = async ({ ctx, store, filters }, filterId) => {
   const filter = byId(filters, filterId);
   if (!filter) return null;
   const keyword = newKeyword(readKeyword(await readParams(ctx)));
+  checkRoom(filters, { keywords: 1 });
   const id = await store.addKeyword(filter.id, keyword);
   return id === null ? null : keywordEntity({ id, ...keyword });
 };

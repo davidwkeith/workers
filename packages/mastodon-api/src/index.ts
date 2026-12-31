@@ -20,6 +20,11 @@
 
 export { createMastodonApi } from "./handler.js";
 export {
+  createAppAccess,
+  type AppAccess,
+  type ApprovedApp,
+} from "./app-access.js";
+export {
   OWNER_ACCOUNT_ID,
   type MastodonApiConfig,
   type MastodonApiEnv,

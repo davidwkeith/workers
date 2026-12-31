@@ -54,6 +54,30 @@ describe("filterResults", () => {
     expect(matched(text, keyword, true)).toEqual(result);
   });
 
+  it.each([
+    ["ΟΔΟΣ", "οδος"],
+    ["οδος", "ΟΔΟΣ"],
+    ["STRASSE und Straße", "straße"],
+    ["\u212Aelvin", "kelvin"],
+  ])("takes upper and lower case as the same in %j: %j", (text, keyword) => {
+    expect(matched(text, keyword, true)).toHaveLength(1);
+  });
+
+  it("compares a post with many keywords", () => {
+    const keywords = Array.from({ length: 20_000 }, (_, id) => ({
+      id,
+      keyword: `keyword number ${id}`,
+      wholeWord: true,
+    }));
+    const filters = activeFilters([filter({ keywords })], NOW);
+    const match = (text: string) =>
+      filterResults(filters, () => text, ["1"])[0]?.["keyword_matches"];
+    expect(match("nothing here")).toBeUndefined();
+    expect(match("see Keyword number 19999.")).toEqual([
+      "Keyword number 19999",
+    ]);
+  });
+
   it("gives one result for each filter, with what matched first", () => {
     const filters = activeFilters(
       [

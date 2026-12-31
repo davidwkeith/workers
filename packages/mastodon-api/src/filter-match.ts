@@ -16,8 +16,12 @@ import type { FilterRecord } from "./filter-store.js";
 export interface StatusFilter {
   /** Its `Filter` entity, without the keywords and the posts. */
   readonly entity: Readonly<Record<string, unknown>>;
-  /** Finds any of its keywords, or `null` when it has none. */
-  readonly pattern: RegExp | null;
+  readonly keywords: readonly {
+    /** The keyword in the form of {@link folded}. */
+    readonly folded: string;
+    /** It as a regular expression. */
+    readonly source: string;
+  }[];
   readonly statusIds: ReadonlySet<string>;
 }
 
@@ -53,6 +57,13 @@ function keywordSource(keyword: string, wholeWord: boolean): string {
   return `${before}${text}${after}`;
 }
 
+/**
+ * A text in which upper and lower case are the same. Both steps are necessary:
+ * some letters have two lower case forms, and others two upper case ones. It
+ * finds at least what a regular expression with the flag `i` finds.
+ */
+const folded = (text: string): string => text.toLowerCase().toUpperCase();
+
 /** The filters that apply at `now` (milliseconds since the epoch). */
 export function activeFilters(
   filters: readonly FilterRecord[],
@@ -62,19 +73,29 @@ export function activeFilters(
     .filter(({ expiresAt }) => expiresAt === null || expiresAt > now)
     .map((filter) => ({
       entity: filterEntity(filter),
-      pattern:
-        filter.keywords.length > 0
-          ? new RegExp(
-              filter.keywords
-                .map(({ keyword, wholeWord }) =>
-                  keywordSource(keyword, wholeWord),
-                )
-                .join("|"),
-              "iu",
-            )
-          : null,
+      keywords: filter.keywords.map(({ keyword, wholeWord }) => ({
+        folded: folded(keyword),
+        source: keywordSource(keyword, wholeWord),
+      })),
       statusIds: new Set(filter.statuses.map(({ statusId }) => statusId)),
     }));
+}
+
+/**
+ * What of the text one of the keywords matches first. Few keywords are in a
+ * text, and a regular expression costs much more than a search for plain text.
+ * So it has only the keywords that the text contains.
+ */
+function firstMatch(
+  keywords: StatusFilter["keywords"],
+  text: { readonly original: string; readonly folded: string },
+): string | undefined {
+  const contained = keywords.filter((keyword) =>
+    text.folded.includes(keyword.folded),
+  );
+  if (contained.length === 0) return undefined;
+  const pattern = contained.map(({ source }) => source).join("|");
+  return new RegExp(pattern, "iu").exec(text.original)?.[0];
 }
 
 /**
@@ -88,9 +109,16 @@ export function filterResults(
   text: () => string,
   ids: readonly string[],
 ): Record<string, unknown>[] {
-  let searched: string | undefined;
-  return filters.flatMap(({ entity, pattern, statusIds }) => {
-    const keyword = pattern?.exec((searched ??= text()))?.[0];
+  let searched: { original: string; folded: string } | undefined;
+  const search = () => {
+    const original = text();
+    return { original, folded: folded(original) };
+  };
+  return filters.flatMap(({ entity, keywords, statusIds }) => {
+    const keyword =
+      keywords.length > 0
+        ? firstMatch(keywords, (searched ??= search()))
+        : undefined;
     const statuses = ids.filter((id) => statusIds.has(id));
     if (keyword === undefined && statuses.length === 0) return [];
     return [

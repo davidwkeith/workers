@@ -264,6 +264,36 @@ describe("/api/v2/filters", () => {
     );
   });
 
+  it("has a limit on the number of filters and keywords", async () => {
+    const words = (count: number, from = 0) =>
+      Array.from({ length: count }, (_, i) => ({ keyword: `word${from + i}` }));
+    const { id, keywords } = await sport({ keywords_attributes: words(499) });
+    await ok(`POST v2/filters/${id}/keywords`, { keyword: "the last one" });
+
+    const one = { title: "More", context: ["home"] };
+    for (const [call, body] of [
+      ["POST v2/filters", { ...one, keywords_attributes: words(1) }],
+      [`PUT v2/filters/${id}`, { keywords_attributes: words(1) }],
+      [`POST v2/filters/${id}/keywords`, { keyword: "x" }],
+      ["POST v1/filters", { phrase: "x", context: ["home"] }],
+    ] as const) {
+      expect((await send(call, body)).status, call).toBe(422);
+    }
+    // One goes and another comes.
+    const [first] = keywords as Json[];
+    await ok(`PUT v2/filters/${id}`, {
+      keywords_attributes: [{ id: first!["id"], _destroy: true }, ...words(1)],
+    });
+
+    const store = createFilterStore(testEnv);
+    const settings = { ...one, action: "warn", expiresAt: null } as const;
+    for (let count = 1; count < 100; count++) {
+      await store.create({ ...settings, context: ["home"] }, []);
+    }
+    expect((await send("POST v2/filters", one)).status).toBe(422);
+    await ok(`PUT v2/filters/${id}`, { title: "Still can change" });
+  });
+
   it("deletes a filter with all that is in it", async () => {
     await sport();
     await ok("POST v2/filters/1/statuses", { status_id: "11" });

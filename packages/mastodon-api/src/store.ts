@@ -38,6 +38,16 @@ export interface MastodonTokenRecord {
   readonly revoked: boolean;
 }
 
+/** One approval of an app by the owner. */
+export interface MastodonApproval {
+  readonly clientId: string;
+  /** What the app registered. */
+  readonly metadata: Readonly<Record<string, unknown>>;
+  readonly scope: string;
+  /** Seconds since the epoch. */
+  readonly createdAt: number;
+}
+
 /** A saved read position for one timeline (`/api/v1/markers`). */
 export interface MastodonMarkerRecord {
   readonly timeline: "home" | "notifications";
@@ -102,6 +112,13 @@ export interface MastodonStore extends ClientStore {
    * unknown (RFC 7009 semantics).
    */
   revokeToken(tokenHash: string): Promise<void>;
+  /** The valid tokens that the owner approved, the newest first. */
+  listApprovals(): Promise<readonly MastodonApproval[]>;
+  /**
+   * Revoke every token and code of an app, and delete its push subscriptions.
+   * Answers the hashes of the tokens that were valid.
+   */
+  revokeApp(clientId: string): Promise<readonly string[]>;
   /** Saved markers for the requested timelines (missing ones omitted). */
   getMarkers(
     timelines: readonly string[],
@@ -461,6 +478,53 @@ export function createMastodonStore(env: MastodonApiEnv): MastodonStore {
           )
           .bind(tokenHash),
       ]);
+    },
+
+    async listApprovals() {
+      await ensureSchema();
+      const { results } = await db
+        .prepare(
+          `SELECT token.client_id, token.scope, token.created_at, app.metadata
+             FROM mastodon_tokens AS token
+             JOIN mastodon_apps AS app ON app.client_id = token.client_id
+            WHERE token.account_id IS NOT NULL AND token.revoked = 0
+            ORDER BY token.created_at DESC, token.rowid DESC`,
+        )
+        .all<{
+          client_id: string;
+          scope: string;
+          created_at: number;
+          metadata: string;
+        }>();
+      return results.map((row) => ({
+        clientId: row.client_id,
+        metadata: JSON.parse(row.metadata) as Record<string, unknown>,
+        scope: row.scope,
+        createdAt: row.created_at,
+      }));
+    },
+
+    async revokeApp(clientId) {
+      await ensureSchema();
+      const [, , revoked] = await db.batch<{ token_hash: string }>([
+        // First the codes: one of them could still give a new token.
+        db
+          .prepare("UPDATE mastodon_codes SET used = 1 WHERE client_id = ?")
+          .bind(clientId),
+        db
+          .prepare(
+            `DELETE FROM mastodon_push_subscriptions WHERE token_hash IN (
+               SELECT token_hash FROM mastodon_tokens WHERE client_id = ?)`,
+          )
+          .bind(clientId),
+        db
+          .prepare(
+            `UPDATE mastodon_tokens SET revoked = 1
+              WHERE client_id = ? AND revoked = 0 RETURNING token_hash`,
+          )
+          .bind(clientId),
+      ]);
+      return revoked!.results.map((row) => row.token_hash);
     },
 
     async getMarkers(timelines) {
