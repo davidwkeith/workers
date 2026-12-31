@@ -62,7 +62,8 @@ export interface MicrosubConfig {
   /**
    * Per-channel retention ceiling: when a poll pushes a channel above this, the
    * oldest items are reaped. Defaults to 5000. Keeps a runaway feed from filling
-   * the D1 store unbounded.
+   * the D1 store unbounded. A reaped item does not come back while its feed has
+   * it, so a higher value only applies to items that arrive after the change.
    */
   readonly maxItemsPerChannel?: number;
   /**

@@ -199,14 +199,14 @@ const SCHEMA: readonly string[] = [
   `CREATE INDEX IF NOT EXISTS microsub_items_channel_seq
      ON microsub_items (channel, seq)`,
   // The entries that a client removed or that the ceiling reaped, so that the
-  // next poll does not insert them again. `seen_at` is the last time that a poll
-  // found the entry in its feed.
+  // next poll does not insert them again: one row for each feed that can still
+  // have the entry. `seen_at` is the last time that a poll of that feed found it.
   `CREATE TABLE IF NOT EXISTS microsub_removed (
      channel TEXT NOT NULL,
      entry_id TEXT NOT NULL,
      feed_url TEXT NOT NULL,
      seen_at INTEGER NOT NULL,
-     PRIMARY KEY (channel, entry_id)
+     PRIMARY KEY (channel, entry_id, feed_url)
    )`,
   `CREATE TABLE IF NOT EXISTS microsub_feeds (
      feed_url TEXT PRIMARY KEY,
@@ -496,16 +496,25 @@ export function createMicrosubStore(env: MicrosubStoreEnv): MicrosubStore {
             now,
           ),
       );
-      // Note which removed entries the feed still has, then forget the ones that
+      // Note which removed entries this feed still has, then forget the ones that
       // it has not had for a long time, and those of a feed that nobody follows.
+      // The row of another feed stays: a `304` does not tell what that feed has.
       const results = await db.batch([
         ...statements,
         db
           .prepare(
-            `UPDATE microsub_removed SET seen_at = ?3
-              WHERE channel = ?1 AND entry_id IN (SELECT value FROM json_each(?2))`,
+            `INSERT INTO microsub_removed (channel, entry_id, feed_url, seen_at)
+             SELECT DISTINCT channel, entry_id, ?3, ?4 FROM microsub_removed
+              WHERE channel = ?1 AND entry_id IN (SELECT value FROM json_each(?2))
+             ON CONFLICT (channel, entry_id, feed_url)
+               DO UPDATE SET seen_at = excluded.seen_at`,
           )
-          .bind(channel, JSON.stringify(entries.map(({ _id }) => _id)), now),
+          .bind(
+            channel,
+            JSON.stringify(entries.map(({ _id }) => _id)),
+            feedUrl,
+            now,
+          ),
         db
           .prepare(
             `DELETE FROM microsub_removed
@@ -636,13 +645,18 @@ export function createMicrosubStore(env: MicrosubStoreEnv): MicrosubStore {
 
     async removeItem(channel, entryId) {
       await ensureSchema();
+      // Any feed of the channel can have the entry too, so each gets a row.
       const [, deleted] = await db.batch([
         db
           .prepare(
             `INSERT OR REPLACE INTO microsub_removed
                (channel, entry_id, feed_url, seen_at)
              SELECT channel, entry_id, feed_url, ?3
-               FROM microsub_items WHERE channel = ?1 AND entry_id = ?2`,
+               FROM microsub_items WHERE channel = ?1 AND entry_id = ?2
+             UNION
+             SELECT i.channel, i.entry_id, f.feed_url, ?3
+               FROM microsub_items i JOIN microsub_follows f USING (channel)
+              WHERE i.channel = ?1 AND i.entry_id = ?2`,
           )
           .bind(channel, entryId, Math.floor(Date.now() / 1000)),
         db

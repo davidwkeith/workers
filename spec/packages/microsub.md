@@ -84,8 +84,11 @@ host cannot do:
 
 - **D1** for channels, follows, and timeline entries (with read state). The ids of
   entries that a client removed, or that the per-channel ceiling reaped, stay
-  there too: a poll MUST NOT insert such an entry again while the feed has it, and
-  forgets the id when the feed has not had the entry for 30 days.
+  there too: a poll MUST NOT insert such an entry again while a feed of the channel
+  has it. The id is kept for each feed that can have the entry, and forgotten when
+  polls of that feed have not found the entry for 30 days. A higher ceiling does
+  not bring reaped entries back. Limit: a reaped entry can come back once when a
+  second feed has it too and answered only `304` since the entry was reaped.
 - A **queue** (and/or Cron Trigger) for scheduled polling and parse fan-out.
 - Optional **R2** for cached source bodies / media if entries grow past the
   practical D1 row ceiling.

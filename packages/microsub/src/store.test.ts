@@ -275,6 +275,50 @@ describe("items", () => {
       expect(await marks()).toEqual([]);
     });
 
+    it("does not come back from a second feed that has it too", async () => {
+      const { uid } = await store.createChannel("C", 1);
+      const [a, b, c] = ["a", "b", "c"].map((n) => `https://${n}.example/atom`);
+      const now = Math.floor(Date.now() / 1000);
+      const pollOf = (url: string, day: number, ...entries: string[]) =>
+        store.insertItems(
+          uid,
+          url,
+          entries.map((id) => entry(id)),
+          now + day * DAY,
+          5000,
+        );
+      for (const url of [a!, b!, c!]) await store.addFollow(uid, url, url, now);
+      await pollOf(a!, 0, "x", "y");
+      await pollOf(b!, 0, "x", "y");
+      await store.removeItem(uid, "x");
+      await store.removeItem(uid, "y");
+
+      // `b` answers only 304 for 40 days, and `a` does not have `x` any more.
+      await pollOf(a!, 40, "y");
+      expect(await pollOf(b!, 41, "x", "y")).toBe(0);
+
+      await store.removeFollow(uid, a!);
+      await pollOf(c!, 80, "z");
+      expect(await pollOf(b!, 81, "x", "y")).toBe(0);
+
+      // A feed that somebody follows after the remove.
+      const late = "https://late.example/atom";
+      await store.addFollow(uid, late, late, now);
+      expect(await pollOf(late, 82, "x")).toBe(0);
+      await store.removeFollow(uid, b!);
+      await pollOf(c!, 115, "z");
+      expect(await pollOf(late, 116, "x")).toBe(0);
+      expect(await ids(uid)).toEqual(["z"]);
+    });
+
+    it("does not come back with a higher ceiling", async () => {
+      const { uid } = await store.createChannel("C", 1);
+      const all = ["1", "2", "3", "4", "5"].map((id) => entry(id));
+      await store.insertItems(uid, feed, all, 10, 3);
+      await store.insertItems(uid, feed, [...all, entry("6")], 20, 10);
+      expect(await ids(uid)).toEqual(["6", "5", "4", "3"]);
+    });
+
     it("goes with its channel", async () => {
       const { uid } = await store.createChannel("C", 1);
       await poll(uid, 1, "1");
