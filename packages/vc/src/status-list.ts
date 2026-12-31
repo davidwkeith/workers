@@ -355,16 +355,15 @@ export function createVcStatusStore(env: VcStatusStoreEnv): VcStatusStore {
     },
 
     async getStatus(listId, statusPurpose, index) {
-      const [row] = await readRows<{ value: number }>(
-        db,
-        SCHEMA,
-        db
-          .prepare(
-            `SELECT value FROM status_entries
+      // Does not make the tables: a status that cannot be read MUST be an error,
+      // and in an empty table each credential would read as not revoked.
+      const row = await db
+        .prepare(
+          `SELECT value FROM status_entries
            WHERE list_id = ? AND status_purpose = ? AND idx = ?`,
-          )
-          .bind(listId, statusPurpose, index),
-      );
+        )
+        .bind(listId, statusPurpose, index)
+        .first<{ value: number }>();
       return row?.value === 1;
     },
 

@@ -47,7 +47,6 @@ type Store = ReturnType<typeof createVcStatusStore>;
 describe("the requests to the database", () => {
   it.each<[string, (store: Store) => Promise<unknown>]>([
     ["a status list", (store) => store.setIndices(...list)],
-    ["a status", (store) => store.getStatus(...list, 1)],
     ["a new index", (store) => store.allocateIndex(...list)],
   ])("are one for %s, also the first", async (_name, read) => {
     const { view, trips } = counted(db);
@@ -63,6 +62,22 @@ describe("the requests to the database", () => {
       createVcStatusStore({ VC_STATUS_DB: view }).setStatus(...list, 7, value);
     expect(await trips(set(true))).toBe(2);
     expect(await trips(set(false))).toBe(1);
+  });
+});
+
+describe("the status of a credential", () => {
+  it("is one request, and an error without the tables", async () => {
+    const { view, trips } = counted(db);
+    const store = createVcStatusStore({ VC_STATUS_DB: db });
+    const read = () =>
+      createVcStatusStore({ VC_STATUS_DB: view }).getStatus(...list, 1);
+    await store.init();
+    expect(await trips(read)).toBe(1);
+    await db.prepare("DROP TABLE status_entries").run();
+    // An empty table would say that nothing is revoked.
+    await expect(read()).rejects.toThrow(/no such table/);
+    await expect(read()).rejects.toThrow(/no such table/);
+    await store.init();
   });
 });
 
