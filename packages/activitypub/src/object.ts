@@ -414,11 +414,14 @@ const READABLE_ROW = "verify_state IS NOT 'failed' AND +removed_at IS NULL";
 const NOTIFICATION_POLICY = "notificationPolicy";
 /** The `kv` key of the last inbox `seq` that `notifications/clear` dismissed. */
 const CLEARED_SEQ = "notificationsClearedSeq";
+/** The `kv` key of the actor for which all older inbox rows are `notable`. */
+const NOTABLE_FOR = "notableFor";
 /**
  * SQL for the inbox rows that the owner did not dismiss as a notification. A
  * dismissed activity stays in `inbox`: threads, counts and the backfeed read it.
+ * The `+` keeps SQLite from a walk through all rows by `seq`.
  */
-const NOT_DISMISSED = `inbox.dismissed_at IS NULL AND inbox.seq > COALESCE(
+const NOT_DISMISSED = `inbox.dismissed_at IS NULL AND +inbox.seq > COALESCE(
   (SELECT CAST(v AS INTEGER) FROM kv WHERE k = '${CLEARED_SEQ}'), 0)`;
 /**
  * SQL without the accounts that the owner blocked, alone or with their server, or
@@ -484,8 +487,13 @@ const REACTED_TO = `COALESCE(inbox.target,
  * page on the site.
  */
 const notificationRows = (types: readonly string[]): string =>
+  `${NOT_DISMISSED} AND ${notableRows(types)}`;
+/**
+ * `notificationRows` without what the owner dismissed: what an app does cannot
+ * change it, so the `notable` column has the answer for all types.
+ */
+const notableRows = (types: readonly string[]): string =>
   `${INBOX_TYPE} IN (${types.map(() => "?").join(", ")})
-   AND ${NOT_DISMISSED}
    AND ${INBOX_ACTOR} IS NOT ?
    AND (${INBOX_TYPE} <> 'Create' OR instr(json, ?) > 0)
    AND (${INBOX_TYPE} <> 'Announce'
@@ -1018,6 +1026,13 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     this.#ensureColumn("inbox", "dismissed_at", "INTEGER");
     // What the owner's notification policy said when the notification arrived.
     this.#ensureColumn("inbox", "filtered", "INTEGER");
+    // `1` in each row that can be a notification (`notableRows`), so that a page of
+    // them does not read all the posts in between. See `#markNotable`.
+    this.#ensureColumn("inbox", "notable", "INTEGER");
+    this.#sql.exec(
+      `CREATE INDEX IF NOT EXISTS idx_inbox_notable
+         ON inbox (received_at, seq) WHERE notable = 1`,
+    );
     createPolicyTables(this.#sql);
     // Backs both `#listReports` queries (the `COUNT` and the ordered
     // `LIMIT/OFFSET` read) so the table most exposed to a hostile peer's own
@@ -2725,6 +2740,8 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       return false;
     }
     this.#quotes.patch("inbox", iri, author, fields);
+    // The permission names the owner, where the post perhaps did not.
+    this.#markNotable("json_extract(json, '$.object.id') = ?", iri);
     this.#keepQuote(activity, false);
     await this.#armAlarm();
     return true;
@@ -3340,6 +3357,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       )
       .toArray();
     if (stored) {
+      this.#markNotable("seq = ?", stored.seq);
       this.#indexHashtags(0, stored.seq, receivedAt, activity);
       if (!relay) this.#keepDirectPost(0, stored.seq, receivedAt, activity);
       this.#keepQuote(activity, !!relay);
@@ -4985,6 +5003,9 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       )
       .toArray();
     if (stored) {
+      // A like or a boost can come before the post is here.
+      const object = objectId(activity.object);
+      if (object) this.#markNotable("target = ?", object);
       this.#indexHashtags(1, stored.seq, publishedAt, activity);
       this.#keepDirectPost(1, stored.seq, publishedAt, activity);
     }
@@ -8252,6 +8273,28 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
   }
 
   /**
+   * Mark the inbox rows that can be a notification, of those that `where` chooses.
+   * A mark stays when its reason goes away: each read also checks the row itself.
+   */
+  #markNotable(where: string, value: string | number): void {
+    const types = activityTypesOf(null);
+    this.#sql.exec(
+      `UPDATE inbox SET notable = 1
+         WHERE ${where} AND notable IS NULL AND ${notableRows(types)}`,
+      value,
+      ...notificationParams(types, this.#iris().id),
+    );
+  }
+
+  /** Once for an actor, mark the rows from before the column or its address. */
+  #markOlderNotable(): void {
+    const { id } = this.#iris();
+    if (this.#kvGet(NOTABLE_FOR) === id) return;
+    this.#markNotable("seq > ?", 0);
+    this.#kvPut(NOTABLE_FOR, id);
+  }
+
+  /**
    * The notifications of these types (`activityTypesOf`) that the owner's apps
    * show, as SQL for a query on `inbox`; with `actor`, only those that it caused.
    * Check each row with `#isNotification`. Those in a request of an account are
@@ -8265,9 +8308,11 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     where: string;
     params: (string | number)[];
   } {
+    this.#markOlderNotable();
     const activityTypes = activityTypesOf(types);
     return {
-      where: `${notHidden("notifications")} AND ${notificationRows(activityTypes)}
+      where: `notable = 1 AND ${notHidden("notifications")}
+        AND ${notificationRows(activityTypes)}
         AND inbox.filtered IS ${withFiltered ? `NOT ${HELD}` : "NULL"}
         ${actor === null ? "" : `AND ${INBOX_ACTOR} = ?`}`,
       params: [

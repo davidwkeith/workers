@@ -294,6 +294,48 @@ describe("someone quotes a post of the owner", () => {
     expect(await isHere()).toBe(true);
   });
 
+  it("is a notification when it names only a page on the site", async () => {
+    const owner = await makeQuoter();
+    const page = "https://client.example/blog/new";
+    const response = await owner.stub.fetch(
+      new Request(owner.config.iris.outbox, {
+        method: "POST",
+        headers: {
+          [INTERNAL_HEADERS.config]: JSON.stringify(
+            forwardedConfig(owner.config),
+          ),
+          [INTERNAL_HEADERS.publish]: "1",
+        },
+        body: JSON.stringify({
+          type: "Create",
+          object: {
+            id: page,
+            type: "Article",
+            content: "Text",
+            to: [PUBLIC],
+            ...canQuote(PUBLIC),
+          },
+        }),
+      }),
+    );
+    expect(response.ok, await response.text()).toBe(true);
+    const { id, post } = await owner.ask(ALICE, page);
+    // It names nothing of the owner that is under the actor's address.
+    expect(await owner.notifications()).toEqual([]);
+    // The server of the author then puts our permission in the post.
+    const [sent] = (await owner.deliver()).filter(
+      ({ activity }) => activity.type === "Accept",
+    );
+    const quoteAuthorization = sent!.activity.result;
+    expect(String(quoteAuthorization)).toContain(owner.me);
+    await owner.arrive("Update", ALICE, {
+      object: { ...post, quoteAuthorization },
+    });
+    expect((await owner.notifications(["quote"])).map((n) => n.id)).toEqual([
+      id,
+    ]);
+  });
+
   it("waits for the request when the post comes first", async () => {
     const owner = await makeQuoter();
     const { iri } = await owner.post();
