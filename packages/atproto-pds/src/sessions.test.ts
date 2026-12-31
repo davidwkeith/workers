@@ -133,6 +133,20 @@ describe("sessions", () => {
     expect(await changed.use(next.accessJwt)).toBe(200);
   });
 
+  it("stays while the new password comes with only a part of the requests", async () => {
+    const host = "rollout.example";
+    const changed = account(host, "another password");
+    const { accessJwt, refreshJwt } = await changed.tokens(changed.signIn());
+    const before = account(host);
+    expect(await before.use(accessJwt)).toBe(401);
+    expect((await before.refresh(refreshJwt)).status).toBe(401);
+    expect(await changed.use(accessJwt)).toBe(200);
+
+    // A sign-in with one password removes the sessions of the other.
+    await before.tokens(before.signIn());
+    expect(await changed.use(accessJwt)).toBe(401);
+  });
+
   it("refuses a token that names no session", async () => {
     const host = "no-session.example";
     const now = Math.floor(Date.now() / 1000);
@@ -188,12 +202,44 @@ describe("wrong passwords", () => {
 
   it("has a limit for all addresses together", async () => {
     const pds = account("many.example");
+    const { accessJwt } = await pds.tokens(pds.signIn(PASSWORD, "192.0.2.9"));
+    await pds.sql(
+      `WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 999)
+       INSERT INTO login_attempts SELECT 'address ' || i, ? FROM n`,
+      Date.now(),
+    );
+    expect((await pds.signIn("wrong")).status).toBe(401);
+    expect((await pds.signIn()).status).toBe(429);
+    // An address that signed in before, and its session, go on.
+    expect((await pds.signIn(PASSWORD, "192.0.2.9")).status).toBe(200);
+    expect(await pds.use(accessJwt)).toBe(200);
+  });
+
+  it("takes the /64 network of an IPv6 address as one", async () => {
+    const pds = account("ipv6.example");
     const tries = await statuses(
-      Array.from({ length: 105 }, (_, index) =>
-        pds.signIn("wrong", `198.51.100.${index}`),
+      Array.from({ length: 11 }, (_, index) =>
+        pds.signIn("wrong", `2001:db8:0:1::${index}`),
       ),
     );
-    expect(tries.filter((status) => status === 401)).toHaveLength(100);
-    expect((await pds.signIn()).status).toBe(429);
+    expect(tries.filter((status) => status === 429)).toHaveLength(1);
+    const status = async (address: string) =>
+      (await pds.signIn(PASSWORD, address)).status;
+    expect(await status("2001:DB8::1:0:0:0:5")).toBe(429);
+    expect(await status("2001:db8::1")).toBe(200);
+    expect(await status("::ffff:192.0.2.1")).toBe(200);
+    expect(await pds.sql("SELECT address FROM sessions ORDER BY 1")).toEqual([
+      { address: "192.0.2.1" },
+      { address: "2001:db8:0:0" },
+    ]);
+  });
+
+  it("has no limit for one address when the address is not known", async () => {
+    const pds = account("no-address.example");
+    const tries = await statuses(
+      Array.from({ length: 12 }, () => pds.signIn("wrong", "")),
+    );
+    expect(tries.every((status) => status === 401)).toBe(true);
+    expect((await pds.signIn(PASSWORD, "")).status).toBe(200);
   });
 });

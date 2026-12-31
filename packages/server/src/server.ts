@@ -241,6 +241,7 @@ export function createServer(config: HostConfig): DwkServer {
       crossOriginResourcePolicy: { policy: "cross-origin" },
     }),
   );
+  app.use(clientAddress(config.clientAddressHeader));
   app.use(reservedDispatch(config.mounts, config.env, origin, tracker, logger));
   if (config.publicDir !== undefined) {
     // `dotfiles: "deny"` is explicit rather than relying on express.static's
@@ -299,6 +300,19 @@ export async function createCentralServer(
     objectStore,
   });
   return createServer(config);
+}
+
+/**
+ * Middleware that sets `cf-connecting-ip` from the header of the proxy. On
+ * Cloudflare a client cannot choose it, so what a client sends goes away here.
+ */
+function clientAddress(header: string | undefined): RequestHandler {
+  return (req, _res, next) => {
+    const value = header && req.headers[header.toLowerCase()];
+    delete req.headers["cf-connecting-ip"];
+    if (typeof value === "string") req.headers["cf-connecting-ip"] = value;
+    next();
+  };
 }
 
 /**

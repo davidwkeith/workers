@@ -466,6 +466,9 @@ Cloudflare provided several things for free that the self-hoster now owns:
   `baseUrl` outside an explicit dev mode.
 - **DDoS / rate limiting** — now the user's reverse proxy / firewall concern;
   call it out in the README.
+- **Client address** — on Cloudflare `cf-connecting-ip` has it, and a client cannot
+  choose it. The host deletes the one that comes in, and sets it from the header
+  that `clientAddressHeader` names, which the reverse proxy must overwrite.
 - **SSRF surface unchanged** — `webmention`/`microsub` fetch remote URLs; the
   existing `safe-fetch` guards travel with the code, but on a home network the
   blast radius of an SSRF bypass includes the LAN, so the safe-fetch allow/deny

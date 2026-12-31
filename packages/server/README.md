@@ -276,6 +276,11 @@ environment (never committed).
   `http://` `baseUrl`** outside `devMode`. Terminate TLS at a reverse proxy
   (Caddy / nginx / Traefik) and set `baseUrl` to your public `https://` origin.
 - **DDoS / rate limiting** is now your reverse proxy / firewall's job.
+- **Client address**: `@dwk/atproto-pds` limits wrong passwords from one address.
+  Your proxy knows that address, so let it overwrite a header with it (nginx:
+  `proxy_set_header X-Real-IP $remote_addr;`) and set
+  `clientAddressHeader: "x-real-ip"`. Without it, only the limit for all addresses
+  together applies.
 - **SSRF**: `webmention` / `microsub` fetch remote URLs behind the shared
   `safe-fetch` guards — but on a home network an SSRF bypass can reach the LAN,
   so review the allow/deny posture for your network.

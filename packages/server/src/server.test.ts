@@ -96,6 +96,39 @@ describe("createServer (end-to-end)", () => {
     expect(await staticFile.text()).toContain("home");
   });
 
+  it.each([
+    [undefined, null],
+    ["X-Real-IP", "192.0.2.7"],
+  ])(
+    "gives the handlers the client address from the proxy header %s",
+    async (clientAddressHeader, address) => {
+      const mount = {
+        name: "echo",
+        handler: async (request: Request) =>
+          Response.json(request.headers.get("cf-connecting-ip")),
+        reservedPaths: ["/echo"],
+      } as unknown as Mount;
+      await start({
+        baseUrl: "http://localhost",
+        dataDir: dataDir(),
+        mounts: [mount],
+        env: {},
+        ...(clientAddressHeader ? { clientAddressHeader } : {}),
+      });
+      const seen = await fetch(`${base}/echo`, {
+        headers: {
+          "cf-connecting-ip": "198.51.100.1",
+          "x-real-ip": "192.0.2.7",
+        },
+      });
+      expect(await seen.json()).toBe(address);
+      const without = await fetch(`${base}/echo`, {
+        headers: { "cf-connecting-ip": "198.51.100.1" },
+      });
+      expect(await without.json()).toBeNull();
+    },
+  );
+
   it("sets baseline security headers and refuses to serve a dotfile", async () => {
     const publicDir = dataDir();
     writeFileSync(join(publicDir, ".env"), "SECRET=nope");

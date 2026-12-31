@@ -127,15 +127,20 @@ secp256k1 signing curve):
 
 - **Each sign-in is a session in the Durable Object**, and its tokens name it
   (`sid`). `deleteSession` with the refresh token ends it, with its access
-  tokens. So does a change of the configured password. A token that names no
-  session is refused.
+  tokens. After a change of the configured password its tokens are refused, and
+  the next sign-in deletes it. A token that names no session is refused.
 - **A refresh gives a new refresh token.** The one before it works for 2 hours
   more and gives the current one again, for an app that did not get the answer.
   After that, or when it is older, its use ends the session.
 - **Wrong passwords have a limit:** 10 in 5 minutes from one address
-  (`cf-connecting-ip`; requests without it count as one address), and 100 from all
-  of them. More is `429 RateLimitExceeded`, also for the good password. A good
-  sign-in clears the count of its address. A session that is there goes on.
+  (`cf-connecting-ip`, for IPv6 its /64 network), and 1000 from all of them. More
+  is `429 RateLimitExceeded`, also for the good password. A good sign-in clears the
+  count of its address. The limit for all of them is not for an address from which
+  a session began, and a session that is there goes on. **Accepted trade-off:**
+  while many addresses send wrong passwords, the owner cannot sign in from a new
+  address. A request without the header has only the limit for all: a self-hosted
+  server gives the address only when its proxy does (`clientAddressHeader` in
+  [`@dwk/server`](../self-hosting.md)).
 
 ## Why it does not fit the way the others do
 
