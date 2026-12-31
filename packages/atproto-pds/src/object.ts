@@ -420,11 +420,14 @@ export class AtprotoRepoObject extends DurableObject<AtprotoPdsEnv> {
     ) {
       return;
     }
-    if (this.#kvGet("plc_directory_url") !== directoryUrl) {
+    const urlChanged = this.#kvGet("plc_directory_url") !== directoryUrl;
+    if (urlChanged) {
       this.#kvSet("plc_directory_url", directoryUrl);
+      this.#kvSet("plc_attempts", "0");
     }
-    // Fire as soon as possible; failures reschedule with backoff in alarm().
-    if ((await this.ctx.storage.getAlarm()) === null) {
+    // Fire as soon as possible; failures reschedule with backoff in alarm(). A
+    // new URL does not wait for the alarm that the old one left.
+    if (urlChanged || (await this.ctx.storage.getAlarm()) === null) {
       await this.ctx.storage.setAlarm(Date.now());
     }
   }
@@ -492,6 +495,9 @@ export class AtprotoRepoObject extends DurableObject<AtprotoPdsEnv> {
     readonly did: string;
     readonly rows: readonly (readonly [string, string])[];
   }> {
+    // A DID that an unfinished setup stored stays, whatever the config says now.
+    const stored = this.#kvGet("account_did");
+    if (stored) return { did: stored, rows: [] };
     const cfg = this.#cfg;
     if (cfg.didMethod !== "plc") return { did: cfg.did, rows: [] };
     // Adopt a pre-existing did:plc (migration) rather than minting a new one.
@@ -506,8 +512,8 @@ export class AtprotoRepoObject extends DurableObject<AtprotoPdsEnv> {
 
   /**
    * Mint a fresh `did:plc`: generate a DO-custodied secp256k1 rotation key, sign
-   * a genesis operation with it, and derive the DID. The rotation key never leaves the DO — like the signing key, custody stays as tight as
-   * possible. Directory submission is a separate concern (not yet wired).
+   * a genesis operation with it, and derive the DID. The rotation key never
+   * leaves the DO — like the signing key, custody stays as tight as possible.
    */
   async #createPlcGenesis(signing: RepoKeypair): Promise<{
     readonly did: string;

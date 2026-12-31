@@ -129,6 +129,51 @@ async function login(
   return ((await res.json()) as { accessJwt: string }).accessJwt;
 }
 
+/**
+ * A repository of `did` with the post `aaa`, as its source PDS exports it: the
+ * CAR, its head, and the DID document with the source account's key.
+ */
+async function exportedRepo(did: string) {
+  const source = await createRepoKeypair("secp256k1");
+  const sourceSign = await loadSigner(source.curve, source.privateKeyExport);
+  const recordValue: JsonValue = {
+    $type: "app.bsky.feed.post",
+    text: "migrated post",
+  };
+  const recordBytes = encodeCbor(jsonToCbor(recordValue));
+  const recordCid = await CID.create(DAG_CBOR_CODEC, recordBytes);
+  const entries: MstEntry[] = [
+    { key: recordPath("app.bsky.feed.post", "aaa"), value: recordCid },
+  ];
+  const mst = await buildMst(entries);
+  const carBlocks: CarBlock[] = [{ cid: recordCid, bytes: recordBytes }];
+  for (const [cidStr, bytes] of mst.blocks) {
+    carBlocks.push({ cid: CID.parse(cidStr), bytes });
+  }
+  const formatted = await formatCommit(
+    { did, version: 3, data: mst.root, rev: new TidClock().next(), prev: null },
+    sourceSign,
+  );
+  carBlocks.push({ cid: formatted.cid, bytes: formatted.bytes });
+  return {
+    car: writeCar([formatted.cid], carBlocks),
+    head: formatted.cid.toString(),
+    document: {
+      id: did,
+      verificationMethod: [
+        {
+          id: `${did}#atproto`,
+          type: "Multikey",
+          publicKeyMultibase: publicKeyMultibase(
+            source.publicKeyRaw,
+            source.curve,
+          ),
+        },
+      ],
+    },
+  };
+}
+
 describe("AT Protocol PDS", () => {
   it("serves the handle → DID binding at /.well-known/atproto-did", async () => {
     const host = "did-binding.example";
@@ -1056,60 +1101,12 @@ describe("AT Protocol PDS", () => {
     const did = "did:plc:src234src234src234src234";
     const host = "migrated.example";
 
-    // A source repository, signed by the *source* account's key.
-    const source = await createRepoKeypair("secp256k1");
-    const sourceSign = await loadSigner(source.curve, source.privateKeyExport);
-    const recordValue: JsonValue = {
-      $type: "app.bsky.feed.post",
-      text: "migrated post",
-    };
-    const recordBytes = encodeCbor(jsonToCbor(recordValue));
-    const recordCid = await CID.create(DAG_CBOR_CODEC, recordBytes);
-    const entries: MstEntry[] = [
-      { key: recordPath("app.bsky.feed.post", "aaa"), value: recordCid },
-    ];
-    const mst = await buildMst(entries);
-    const carBlocks: CarBlock[] = [{ cid: recordCid, bytes: recordBytes }];
-    for (const [cidStr, bytes] of mst.blocks) {
-      carBlocks.push({ cid: CID.parse(cidStr), bytes });
-    }
-    const formatted = await formatCommit(
-      {
-        did,
-        version: 3,
-        data: mst.root,
-        rev: new TidClock().next(),
-        prev: null,
-      },
-      sourceSign,
-    );
-    carBlocks.push({ cid: formatted.cid, bytes: formatted.bytes });
-    const car = writeCar([formatted.cid], carBlocks);
-    const importedHead = formatted.cid.toString();
-
     // The DID (still pointing at the source pre-cutover) advertises the source key.
+    const { car, head: importedHead, document } = await exportedRepo(did);
     const realFetch = globalThis.fetch;
-    const sourceMultibase = publicKeyMultibase(
-      source.publicKeyRaw,
-      source.curve,
-    );
     vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {
       const url = typeof input === "string" ? input : String(input);
-      if (url === `https://plc.test/${did}`) {
-        return new Response(
-          JSON.stringify({
-            id: did,
-            verificationMethod: [
-              {
-                id: `${did}#atproto`,
-                type: "Multikey",
-                publicKeyMultibase: sourceMultibase,
-              },
-            ],
-          }),
-          { status: 200 },
-        );
-      }
+      if (url === `https://plc.test/${did}`) return Response.json(document);
       return realFetch(input as RequestInfo, init);
     });
 
@@ -1212,12 +1209,6 @@ describe("AT Protocol PDS", () => {
   });
 });
 
-/**
- * Front-door logging when the DO returns a 500. These stub `env.REPO` rather
- * than routing to the real Durable Object, since the behaviour under test —
- * `forwardToDo` reading the response the DO handed back — doesn't depend on
- * why the DO failed, only on the response shape it failed with.
- */
 describe("an error or a stop between two writes", () => {
   const POST = "app.bsky.feed.post";
   const kvOf = (host: string) =>
@@ -1278,6 +1269,12 @@ describe("an error or a stop between two writes", () => {
         : null;
     },
   });
+  const events = (host: string) =>
+    runInDurableObject(
+      testEnv.REPO.get(testEnv.REPO.idFromName(host)),
+      (_instance, state) =>
+        state.storage.sql.exec("SELECT * FROM firehose").toArray().length,
+    );
   const latest = async (host: string) =>
     (
       await call(pds(host), host, "/xrpc/com.atproto.sync.getLatestCommit")
@@ -1302,17 +1299,59 @@ describe("an error or a stop between two writes", () => {
       const host = `stop-${method.toLowerCase()}.example`;
       const { write, text: textOf } = xrpc(host, await login(pds(host), host));
       await write("createRecord", "kept", "kept");
-      const before = [await latest(host), await textOf(rkey)];
+      const state = async () => [
+        await latest(host),
+        await textOf(rkey),
+        await events(host),
+      ];
+      const before = await state();
 
       failNextCommit();
       expect((await write(method, rkey, text)).status).toBe(500);
-      expect([await latest(host), await textOf(rkey)]).toEqual(before);
+      expect(await state()).toEqual(before);
 
       expect((await write(method, rkey, text)).status).toBe(200);
       expect(await textOf(rkey)).toBe(text ?? null);
       expect(await latest(host)).not.toEqual(before[0]);
     },
   );
+
+  it("keeps the old records when importRepo fails", async () => {
+    const host = "stop-import.example";
+    const did = `did:web:${host}`;
+    const token = await login(pds(host), host);
+    const { write, text } = xrpc(host, token);
+    await write("createRecord", "old", "old");
+    const { car, document } = await exportedRepo(did);
+    const realFetch = globalThis.fetch;
+    vi.stubGlobal("fetch", async (input: string, init?: RequestInit) =>
+      String(input) === `https://${host}/.well-known/did.json`
+        ? Response.json(document)
+        : realFetch(input as RequestInfo, init),
+    );
+    const importRepo = () =>
+      call(pds(host), host, "/xrpc/com.atproto.repo.importRepo", {
+        raw: car,
+        contentType: "application/vnd.ipld.car",
+        token,
+      });
+    const state = async () => [
+      await latest(host),
+      await text("old"),
+      await text("aaa"),
+      await events(host),
+    ];
+    const before = await state();
+    expect(before.slice(1, 3)).toEqual(["old", null]);
+
+    failNextCommit();
+    expect((await importRepo()).status).toBe(500);
+    expect(await state()).toEqual(before);
+
+    expect((await importRepo()).status).toBe(200);
+    expect(await text("old")).toBeNull();
+    expect(await text("aaa")).toBe("migrated post");
+  });
 
   it("stores nothing when the setup fails, and starts again", async () => {
     const host = "stop-setup.example";
@@ -1342,13 +1381,34 @@ describe("an error or a stop between two writes", () => {
     expect(await text("a")).toBe("hello");
   });
 
+  it("keeps the DID that an unfinished setup stored after a change of the config", async () => {
+    const whole = "web-setup.example";
+    await latest(whole);
+    const rows = await kvOf(whole);
+    const host = "web-to-plc.example";
+    const keys = ["signing_curve", "signing_key", "pubkey_raw", "account_did"];
+    await putKv(
+      host,
+      keys.map((key) => [key, rows.get(key)!] as const),
+    );
+    const plc = createAtprotoPds({
+      baseUrl: `https://${host}`,
+      password: PASSWORD,
+      jwtSecret: SECRET,
+      didMethod: "plc",
+    });
+    const res = await call(plc, host, "/.well-known/atproto-did");
+    expect(await res.text()).toBe(`did:web:${whole}`);
+    expect((await kvOf(host)).has("plc_genesis")).toBe(false);
+  });
+
   describe("registration of a did:plc", () => {
     /** A PDS on `host`, and a directory that answers `status` to a new operation. */
-    const directory = (host: string) => {
+    const directory = (host: string, url = "https://plc.example") => {
       const state = { status: 503, known: false, posts: 0 };
       const realFetch = globalThis.fetch;
       vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {
-        if (!String(input).includes("plc.example")) {
+        if (!String(input).startsWith(url)) {
           return realFetch(input as RequestInfo, init);
         }
         if (init?.method !== "POST") {
@@ -1364,7 +1424,7 @@ describe("an error or a stop between two writes", () => {
         password: PASSWORD,
         jwtSecret: SECRET,
         didMethod: "plc",
-        plcDirectoryUrl: "https://plc.example",
+        plcDirectoryUrl: url,
       });
       const stub = testEnv.REPO.get(testEnv.REPO.idFromName(host));
       return {
@@ -1413,6 +1473,27 @@ describe("an error or a stop between two writes", () => {
       await vi.waitFor(async () => expect(await again.submitted()).toBe("1"));
     });
 
+    it("does not wait for the old alarm after a change of the directory URL", async () => {
+      const first = "plc-wrong-url.example";
+      const wrong = directory(first, "https://wrong.example");
+      const did = await wrong.did();
+      await vi.waitFor(async () => expect(await wrong.attempts()).toBe("1"));
+
+      const host = "plc-corrected-url.example";
+      await putKv(host, [...(await kvOf(first)), ["plc_attempts", "10"]]);
+      await runInDurableObject(
+        testEnv.REPO.get(testEnv.REPO.idFromName(host)),
+        (_instance, { storage }) => storage.setAlarm(Date.now() + 86_400_000),
+      );
+      const right = directory(host);
+      expect(await right.did()).toBe(did);
+      await vi.waitFor(async () => expect(await right.attempts()).toBe("1"));
+      expect(await right.alarmIn()).toBeLessThan(60_000);
+      right.state.status = 200;
+      await right.fire();
+      expect(await right.submitted()).toBe("1");
+    });
+
     it("ends when the directory has the DID although the answer was lost", async () => {
       const lost = directory("plc-lost-answer.example");
       lost.state.status = 400;
@@ -1446,6 +1527,12 @@ describe("an error or a stop between two writes", () => {
   });
 });
 
+/**
+ * Front-door logging when the DO returns a 500. These stub `env.REPO` rather
+ * than routing to the real Durable Object, since the behaviour under test —
+ * `forwardToDo` reading the response the DO handed back — doesn't depend on
+ * why the DO failed, only on the response shape it failed with.
+ */
 describe("front-door unhandled-error logging", () => {
   function fakeEnv(fetchImpl: (request: Request) => Promise<Response>) {
     const stub = { fetch: fetchImpl };

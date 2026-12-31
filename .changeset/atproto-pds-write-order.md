@@ -10,4 +10,5 @@ Now it makes the commit first and stores everything in one transaction.
 A repository whose first setup stopped on the way is completed at the next request,
 with the keys and the DID that it already has. The registration of a `did:plc`
 account goes on once a day after 10 failures; before, it ended. An account that is
-not registered tries again when its object starts.
+not registered tries again when its object starts, and at once after a change of
+`plcDirectoryUrl`.

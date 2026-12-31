@@ -57,11 +57,12 @@ secp256k1 signing curve):
   directory **via a Durable Object alarm** — repo init (and the first request)
   never blocks on the external call, and the alarm **retries with exponential
   backoff** (10 s → capped at 1 h, and once a day after 10 attempts) until the
-  directory accepts it or already has the DID, surviving hibernation. Each start of
-  the object arms the alarm again when an account is not registered. The persisted directory URL lets the alarm run
-  without a request; the `plc_submitted` flag stops it once registered. The
-  default is unset, so nothing reaches the network unless asked. `did:plc` necessarily depends on the external
-  PLC directory — a trade-off accepted only to interoperate with the existing
+  directory accepts it or already has the DID, surviving hibernation. Each start
+  of the object arms the alarm again when an account is not registered, and a
+  changed `plcDirectoryUrl` starts the attempts again at once. The persisted
+  directory URL lets the alarm run without a request; the `plc_submitted` flag
+  stops it once registered. The default is unset, so nothing reaches the network
+  unless asked. `did:plc` necessarily depends on the external PLC directory — a trade-off accepted only to interoperate with the existing
   network, never made the default. **Rotation-key custody:** the key is generated
   inside and never leaves the DO, exactly like the repository signing key. The
   resolve/data helpers are what inbound migration (#183) reads to learn a foreign
