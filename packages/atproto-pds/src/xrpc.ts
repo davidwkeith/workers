@@ -75,16 +75,16 @@ export function errorResponse(error: unknown): Response {
 }
 
 // AT Protocol NSID syntax (https://atproto.com/specs/nsid):
-//  - at least 3 dot-separated segments — the authority (every segment but the
-//    last) must itself be ≥2 segments, plus the trailing name segment;
-//  - every segment starts with an ASCII letter, is 1–63 chars of letters,
-//    digits and hyphens, and may not end with a hyphen;
-//  - the final *name* segment is letters and digits only (no hyphens);
+//  - at least 3 dot-separated segments: a domain authority of ≥2 segments in
+//    reverse order, plus the trailing name segment;
+//  - an authority segment is 1–63 letters, digits and hyphens, with no hyphen at
+//    its edges; only the first one (the top-level domain) needs a leading letter;
+//  - the final *name* segment is letters and digits only, and starts with a letter;
 //  - the whole NSID is at most 317 chars.
-const NSID_AUTHORITY_SEGMENT = "[a-zA-Z](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?";
+const NSID_SEGMENT_END = "(?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?";
 const NSID_NAME_SEGMENT = "[a-zA-Z][a-zA-Z0-9]{0,62}";
 const NSID_RE = new RegExp(
-  `^(?:${NSID_AUTHORITY_SEGMENT}\\.){2,}${NSID_NAME_SEGMENT}$`,
+  `^[a-zA-Z]${NSID_SEGMENT_END}(?:\\.[a-zA-Z0-9]${NSID_SEGMENT_END})+\\.${NSID_NAME_SEGMENT}$`,
 );
 
 /** Whether a string is a syntactically valid NSID (collection / lexicon id). */
