@@ -81,7 +81,9 @@ Cloudflare-interface emulation, so it is exactly as Cloudflare-specific as
   ≥ 22 (≥ 24 for flagless stable use); the driver is confined to each shim
   module so it stays swappable.
 - **Single-process, single-writer.** The Durable Object namespace's per-id
-  mutex reproduces the single-writer guarantee within one process; a host
+  mutex reproduces the single-writer guarantee within one process. The first
+  2 MiB of a request body are read before the request takes the mutex, and the
+  rest is streamed (see [self-hosting](../self-hosting.md)). A host
   composing multiple processes over the same data directory is out of scope
   here (the host's job — see `@dwk/server`'s startup lockfile).
 

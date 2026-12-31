@@ -188,6 +188,9 @@ If central mode does fit your deployment:
   store) + 2 stateless `@dwk/server` replicas behind an nginx proxy.
 
   ```sh
+  # First set DWK_S3_ACCESS_KEY_ID, DWK_S3_SECRET_ACCESS_KEY and
+  # DWK_TOKEN_SIGNING_KEY in packages/server/.env; there are no default values.
+  # DWK_BASE_URL must be http://localhost:8000 there, or absent.
   docker compose -f packages/server/docker-compose.yml up --build
   ```
 

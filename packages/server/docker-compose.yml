@@ -7,6 +7,11 @@
 #
 #   docker compose -f packages/server/docker-compose.yml up --build
 #
+# It does not start before DWK_S3_ACCESS_KEY_ID, DWK_S3_SECRET_ACCESS_KEY and
+# DWK_TOKEN_SIGNING_KEY are set, in the environment or in `packages/server/.env`
+# (see `.env.example`). The ports of the two stores are open on this machine
+# only: sqld has no sign-in here.
+#
 # Then see conformance/scale-out-qa.md for the live-verification checklist
 # and the hosted-suite run this compose file is the test bed for. Do NOT use
 # this for a real single-owner deployment — README.md's "When not to use
@@ -39,7 +44,7 @@ services:
     environment:
       SQLD_NODE: primary
     ports:
-      - "8080:8080" # hrana-over-HTTP — what @libsql/client talks to
+      - "127.0.0.1:8080:8080" # hrana-over-HTTP — what @libsql/client talks to
     volumes:
       - sqld-data:/var/lib/sqld
 
@@ -47,11 +52,11 @@ services:
     image: minio/minio:latest
     command: server /data --console-address ":9001"
     environment:
-      MINIO_ROOT_USER: ${DWK_S3_ACCESS_KEY_ID:-dwk-minio}
-      MINIO_ROOT_PASSWORD: ${DWK_S3_SECRET_ACCESS_KEY:-dwk-minio-secret}
+      MINIO_ROOT_USER: ${DWK_S3_ACCESS_KEY_ID:?set it in .env}
+      MINIO_ROOT_PASSWORD: ${DWK_S3_SECRET_ACCESS_KEY:?set it in .env}
     ports:
-      - "9000:9000" # S3 API
-      - "9001:9001" # web console
+      - "127.0.0.1:9000:9000" # S3 API
+      - "127.0.0.1:9001:9001" # web console
     volumes:
       - minio-data:/data
     healthcheck:
@@ -70,7 +75,7 @@ services:
         condition: service_healthy
     entrypoint: >
       /bin/sh -c "
-      mc alias set local http://minio:9000 ${DWK_S3_ACCESS_KEY_ID:-dwk-minio} ${DWK_S3_SECRET_ACCESS_KEY:-dwk-minio-secret} &&
+      mc alias set local http://minio:9000 ${DWK_S3_ACCESS_KEY_ID:?set it in .env} ${DWK_S3_SECRET_ACCESS_KEY:?set it in .env} &&
       mc mb --ignore-existing local/dwk-media
       "
 
@@ -89,11 +94,11 @@ services:
     environment: &server-env
       DWK_BASE_URL: ${DWK_BASE_URL:-http://localhost:8000}
       DWK_LIBSQL_URL: http://sqld:8080
-      DWK_S3_ACCESS_KEY_ID: ${DWK_S3_ACCESS_KEY_ID:-dwk-minio}
-      DWK_S3_SECRET_ACCESS_KEY: ${DWK_S3_SECRET_ACCESS_KEY:-dwk-minio-secret}
+      DWK_S3_ACCESS_KEY_ID: ${DWK_S3_ACCESS_KEY_ID:?set it in .env}
+      DWK_S3_SECRET_ACCESS_KEY: ${DWK_S3_SECRET_ACCESS_KEY:?set it in .env}
       DWK_S3_REGION: us-east-1
       DWK_R2_ENDPOINT: http://minio:9000/dwk-media
-      DWK_TOKEN_SIGNING_KEY: ${DWK_TOKEN_SIGNING_KEY:-dev-signing-key-change-me}
+      DWK_TOKEN_SIGNING_KEY: ${DWK_TOKEN_SIGNING_KEY:?set it in .env}
       DWK_REPLICA_DIR: /replicas
       PORT: 3000
     # `/replicas` is a rebuildable embedded-replica cache (spec/scale-out.md

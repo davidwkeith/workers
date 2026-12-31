@@ -9,6 +9,7 @@ import {
   type AlarmInvocationInfo,
   type DurableObjectState,
 } from "./durable-object.js";
+import { readAhead } from "./read-ahead.js";
 
 function dataDir(): string {
   return mkdtempSync(join(tmpdir(), "dwk-do-"));
@@ -292,6 +293,61 @@ describe("Durable Object emulation", () => {
       .map(Number)
       .sort((a, b) => a - b);
     expect(values).toEqual(Array.from({ length: 20 }, (_, i) => i + 1));
+  });
+
+  it("lets other requests pass one whose body is slow to come", async () => {
+    const ns = createDurableObjectNamespace(
+      class {
+        async fetch(request: Request): Promise<Response> {
+          return new Response(`${request.method} ${await request.text()}`);
+        }
+      },
+      { dataDir: dataDir(), env: {}, className: "echo" },
+    );
+    const stub = ns.get(ns.idFromName("a"));
+    let send!: ReadableStreamDefaultController<Uint8Array>;
+    const body = new ReadableStream<Uint8Array>({
+      start: (controller) => void (send = controller),
+    });
+    const slow = stub.fetch(
+      new Request("http://do/", {
+        method: "POST",
+        body,
+        duplex: "half",
+      } as RequestInit),
+    );
+    const other = await stub.fetch(new Request("http://do/"));
+    expect(await other.text()).toBe("GET ");
+    send.enqueue(new TextEncoder().encode("late"));
+    send.close();
+    expect(await (await slow).text()).toBe("POST late");
+  });
+
+  it("streams a body that is larger than what it reads ahead", async () => {
+    const chunk = new Uint8Array(1024 * 1024).fill(7);
+    let sent = 0;
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (sent === 5) controller.close();
+        else {
+          sent += 1;
+          controller.enqueue(chunk);
+        }
+      },
+    });
+    const request = await readAhead(
+      new Request("http://do/", {
+        method: "PUT",
+        headers: { "content-type": "image/png" },
+        body,
+        duplex: "half",
+      } as RequestInit),
+    );
+    expect(sent).toBeLessThan(5);
+    expect(request.headers.get("content-type")).toBe("image/png");
+    const bytes = new Uint8Array(await request.arrayBuffer());
+    expect(bytes.byteLength).toBe(5 * chunk.byteLength);
+    expect(bytes.every((byte) => byte === 7)).toBe(true);
   });
 
   it("isolates state per object id (separate SQLite files)", async () => {

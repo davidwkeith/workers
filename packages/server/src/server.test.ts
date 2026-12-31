@@ -1,5 +1,6 @@
-import { describe, it, expect, afterEach } from "vitest";
+import { describe, it, expect, afterEach, vi } from "vitest";
 import { mkdtempSync, writeFileSync, mkdirSync } from "node:fs";
+import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createWebfinger } from "@dwk/webfinger";
@@ -95,6 +96,33 @@ describe("createServer (end-to-end)", () => {
     const staticFile = await fetch(`${base}/index.html`);
     expect(await staticFile.text()).toContain("home");
   });
+
+  it.each(["//other.example/sub", "http://other.example/sub", "//"])(
+    "takes the request target %s as a path, which is no mount",
+    async (target) => {
+      const handler = vi.fn(async () => new Response("mount"));
+      await start({
+        baseUrl: "http://localhost",
+        dataDir: dataDir(),
+        mounts: [
+          { name: "sub", handler, reservedPaths: ["/sub"] },
+        ] as unknown as Mount[],
+        env: {},
+      });
+      // `fetch` cannot send these targets.
+      const status = await new Promise((resolve, reject) => {
+        const { hostname: host, port } = new URL(base);
+        request({ host, port, path: target }, (response) => {
+          response.resume();
+          resolve(response.statusCode);
+        })
+          .on("error", reject)
+          .end();
+      });
+      expect(status).toBe(404);
+      expect(handler).not.toHaveBeenCalled();
+    },
+  );
 
   it("sets baseline security headers and refuses to serve a dotfile", async () => {
     const publicDir = dataDir();

@@ -32,7 +32,7 @@ import {
   type CronScheduler,
 } from "@dwk/cf-shims";
 import { createS3Bucket, LeaseContendedError } from "@dwk/deno-host";
-import { sendWebResponse, toWebRequest } from "./adapter.js";
+import { requestUrl, sendWebResponse, toWebRequest } from "./adapter.js";
 import { HostExecutionContext, WaitUntilTracker } from "./context.js";
 import { installRequestDuplex } from "./request-duplex.js";
 import { attachWebSocketUpgrade } from "./web-socket-upgrade.js";
@@ -313,7 +313,7 @@ function reservedDispatch(
   logger: Logger,
 ): RequestHandler {
   return (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
-    const pathname = new URL(req.originalUrl, origin).pathname;
+    const { pathname } = requestUrl(req.originalUrl, origin);
     const mount = mounts.find((m) => isReservedPath(pathname, m.reservedPaths));
     if (mount === undefined) {
       next();

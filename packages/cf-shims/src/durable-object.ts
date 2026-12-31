@@ -40,6 +40,8 @@ import { createHash, randomBytes } from "node:crypto";
 import { mkdirSync, readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 
+import { readAhead } from "./read-ahead.js";
+
 /** Value types `node:sqlite` accepts as a positional `?` binding. */
 type SqlValue = null | number | bigint | string | Uint8Array;
 
@@ -542,8 +544,14 @@ class ShimDurableObjectNamespace<
     return instance;
   }
 
-  #dispatch(id: ShimDurableObjectId, request: Request): Promise<Response> {
+  async #dispatch(
+    id: ShimDurableObjectId,
+    incoming: Request,
+  ): Promise<Response> {
     const current = this.#materialize(id);
+    // Not inside the chain, or a slow body would hold every other request.
+    const request =
+      incoming.body === null ? incoming : await readAhead(incoming);
     // Serialise: this fetch runs only after the previous one for this id has
     // settled (single-thread-per-object), and after any in-flight
     // `blockConcurrencyWhile` work (e.g. async constructor init) completes.

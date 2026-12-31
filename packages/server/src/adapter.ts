@@ -24,6 +24,17 @@ import { pipeline } from "node:stream/promises";
 const BODILESS_METHODS = new Set(["GET", "HEAD"]);
 
 /**
+ * The URL of a request on the configured public `origin`. Only the path and the
+ * query come from the request: `//other.example/` and `http://other.example/`
+ * are paths here, and never another host.
+ */
+export function requestUrl(target: string, origin: string): URL {
+  const [, path = "", search = "", hash = ""] =
+    /^([^?#]*)(\?[^#]*)?(#.*)?$/s.exec(target) ?? [];
+  return Object.assign(new URL(origin), { pathname: path, search, hash });
+}
+
+/**
  * Build a Web {@link Request} from an incoming Node request.
  *
  * The absolute URL is reconstructed from the configured public `origin` plus the
@@ -36,8 +47,7 @@ const BODILESS_METHODS = new Set(["GET", "HEAD"]);
  * untouched stream.
  */
 export function toWebRequest(req: IncomingMessage, origin: string): Request {
-  const path = requestPath(req);
-  const url = new URL(path, origin).toString();
+  const url = requestUrl(requestPath(req), origin);
   const method = req.method ?? "GET";
 
   const headers = new Headers();
