@@ -96,9 +96,11 @@ export interface WritePreconditions {
    * A check for the backend to run in the transaction of the write, after the
    * body arrived and before anything changes. The router sets it on `write`: it
    * throws when another client locked the path during the upload. A backend that
-   * can wait for a body MUST call it, and let the error through unchanged.
+   * can wait for a body MUST call it, and let the error through unchanged. It
+   * SHOULD pass whether the path is new now: only then does a lock on the parent
+   * collection count. Without it, the router goes by its look before the upload.
    */
-  readonly guard?: () => void;
+  readonly guard?: (isNew?: boolean) => void;
 }
 
 /** Outcome of a mutating backend call. */

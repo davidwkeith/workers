@@ -496,7 +496,7 @@ export class SolidPodObject extends DurableObject<SolidPodEnv> {
     request: Request,
     jti: string | undefined,
   ): () => void {
-    const check = () => this.#checkLock(store, origin, path, request);
+    const check = () => this.#checkLocks(store, origin, path, request);
     check();
     return () => {
       check();
@@ -507,11 +507,12 @@ export class SolidPodObject extends DurableObject<SolidPodEnv> {
   /**
    * Evaluate the `If:` header as the WebDAV door does (RFC 4918 §10.4): it is a
    * precondition, and it submits the lock tokens that it names. Then refuse the
-   * write when a lock governs `path` and its token is not there. An `.acl` is not
-   * a file of the mount: a lock must never keep an owner from changing who has
-   * access.
+   * write when a lock governs `path` and its token is not there, or a lock on a
+   * collection that the write adds a member to or removes one from (§7.4). An
+   * `.acl` is not a file of the mount: a lock must never keep an owner from
+   * changing who has access.
    */
-  #checkLock(
+  #checkLocks(
     store: Store,
     origin: string,
     path: string,
@@ -536,12 +537,29 @@ export class SolidPodObject extends DurableObject<SolidPodEnv> {
       });
       if (!isTrue) throw new PreconditionFailedError(path);
     }
-    if (
-      !isAclPath(path) &&
-      locks.governingLock(path, submittedLockTokens(header))
-    ) {
+    if (isAclPath(path)) return;
+    const tokens = submittedLockTokens(header);
+    const written = [path, ...this.#changedCollections(store, path, request)];
+    if (written.some((target) => locks.governingLock(target, tokens))) {
       throw new WebdavLockedError();
     }
+  }
+
+  /**
+   * The containers that get or lose a member when `request` writes `path`: the
+   * parent of a resource that is new or goes away, and those of the missing
+   * containers that `#ensureContainerChain` makes. An auxiliary is no member.
+   */
+  #changedCollections(store: Store, path: string, request: Request): string[] {
+    const isAuxiliary = hasReservedAuxiliarySuffix(path);
+    if (request.method === "DELETE") {
+      return isAuxiliary ? [] : ancestorContainers(path).slice(0, 1);
+    }
+    const chain = [path, ...ancestorContainers(path)];
+    const present = chain.findIndex((key) => store.head(key) !== null);
+    // Each missing one is a new member of the next.
+    const changed = present < 0 ? chain.slice(1) : chain.slice(1, present + 1);
+    return isAuxiliary ? changed.slice(1) : changed;
   }
 
   /** Prune expired rows, reject a duplicate `jti`, then record this one. */
@@ -1306,7 +1324,7 @@ export class SolidPodObject extends DurableObject<SolidPodEnv> {
             body,
             contentType,
             contentLength,
-            webdavPreconditions(preconditions),
+            webdavPreconditions(preconditions, () => store.head(path) === null),
           );
         } catch (error) {
           throw mapStoreError(error);
@@ -2085,11 +2103,11 @@ function refuseOwnCollection(from: string, to: string): void {
 /** Narrow WebDAV write preconditions to the store's write options. */
 function webdavPreconditions(
   preconditions: WritePreconditions,
+  isNew: () => boolean,
 ): Pick<WriteOptions, "ifMatch" | "ifNoneMatch" | "guard"> {
+  const { guard } = preconditions;
   return {
-    ...(preconditions.guard !== undefined
-      ? { guard: preconditions.guard }
-      : {}),
+    ...(guard !== undefined ? { guard: () => guard(isNew()) } : {}),
     ...(preconditions.ifMatch !== undefined
       ? { ifMatch: preconditions.ifMatch }
       : {}),

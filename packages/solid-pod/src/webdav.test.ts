@@ -313,6 +313,33 @@ describe("@dwk/solid-pod WebDAV door", () => {
     },
   );
 
+  it("stops a slow PUT whose file went away, when the collection is locked", async () => {
+    await withPod(RW, async ({ call, baseUrl }) => {
+      await call("MKCOL", "/box");
+      await call("PUT", "/box/a.ttl", { body: "" });
+      const { readable, writable } = new TransformStream();
+      const writer = writable.getWriter();
+      const text = new TextEncoder();
+      const slow = call("PUT", "/box/a.ttl", { body: readable });
+      await writer.write(text.encode("<https://a.example/s> "));
+
+      const lock = await call("LOCK", "/box/", {
+        headers: { depth: "0" },
+        body: LOCKINFO,
+      });
+      const token = lock.headers.get("lock-token")!;
+      const headers = { if: `<${baseUrl}/box/> (${token})` };
+      expect((await call("DELETE", "/box/a.ttl", { headers })).status).toBe(
+        204,
+      );
+      await writer.write(text.encode("<https://a.example/p> <x:new> ."));
+      await writer.close();
+
+      expect((await slow).status).toBe(423);
+      expect((await call("GET", "/box/a.ttl")).status).toBe(404);
+    });
+  });
+
   it("takes the locks of a deleted or moved resource away", async () => {
     await withPod(RW, async ({ call, baseUrl }) => {
       const locked = async (path: string) => {
@@ -359,9 +386,10 @@ describe("@dwk/solid-pod WebDAV door", () => {
           headers: { destination: `${baseUrl}/dst/`, if: tagged },
         });
         expect(over.status).toBe(204);
-        expect((await call("PUT", "/dst/a.txt", { body: "y" })).status).toBe(
-          201,
-        );
+        const headers = { if: `<${baseUrl}/dst/> (${own})` };
+        expect(
+          (await call("PUT", "/dst/a.txt", { body: "y", headers })).status,
+        ).toBe(201);
         // The holder of the lock on the destination still has it.
         expect((await call("DELETE", "/dst/")).status).toBe(423);
       });

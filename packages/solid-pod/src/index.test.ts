@@ -1308,6 +1308,48 @@ describe("@dwk/solid-pod and a WebDAV lock", () => {
     expect((await pod.send("PUT", "/box/b", owner(""))).status).toBe(201);
   });
 
+  // RFC 4918 §7.4: the lock protects the list of the members, not what is in them.
+  it("keeps the members of a container that is locked with Depth: 0", async () => {
+    const pod = freshPod();
+    await pod.send("PUT", "/box/a", owner(""));
+    await pod.send("PUT", "/box/sub/", owner(""));
+    const token = await lock(pod, "/box/");
+    const n3 = { "content-type": "text/n3" };
+    const send = async (
+      method: string,
+      path: string,
+      init: ReturnType<typeof owner>,
+    ) => (await pod.send(method, path, init)).status;
+
+    const keyed = { if: `<${pod.base}/box/> (<${token}>)` };
+    const changes: [string, string, string?, Record<string, string>?][] = [
+      ["PUT", "/box/b", ""],
+      ["PATCH", "/box/c", PATCH, n3],
+      ["POST", "/box/", ""],
+      // Makes `/box/new/` too.
+      ["PUT", "/box/new/deep/d", ""],
+      ["PUT", "/box/other/.meta", ""],
+      ["DELETE", "/box/a"],
+    ];
+    for (const [method, path, body, headers] of changes) {
+      expect(await send(method, path, owner(body, headers))).toBe(423);
+    }
+    expect(await send("GET", "/box/new/", owner())).toBe(404);
+
+    // The members that are there, and what is no member.
+    expect(await send("PUT", "/box/a", owner("<#a> <#b> <#c> ."))).toBe(204);
+    expect(await send("PATCH", "/box/a", owner(PATCH, n3))).toBe(204);
+    expect(await send("PUT", "/box/sub/b", owner(""))).toBe(201);
+    expect(await send("PUT", "/box/b.meta", owner(""))).toBe(201);
+    expect(await send("PUT", "/box/b.acl", owner(""))).toBe(201);
+    expect(await send("DELETE", "/box/b.meta", owner())).toBe(204);
+
+    for (const [method, path, body, headers] of changes) {
+      const init = owner(body, { ...headers, ...keyed });
+      expect(await send(method, path, init)).toBeLessThan(300);
+    }
+  });
+
   it("takes the lock away with the resource", async () => {
     const pod = freshPod();
     await pod.send("PUT", "/doc", owner(""));

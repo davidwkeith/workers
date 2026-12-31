@@ -151,7 +151,7 @@ class MemBackend implements WebdavBackend {
     const existing = this.resources.get(path);
     this.#check(existing, pre);
     const bytes = await toBytes(body);
-    pre.guard?.();
+    pre.guard?.(!this.resources.has(path));
     const etag = `"${crypto.randomUUID()}"`;
     this.resources.set(path, {
       body: bytes,
@@ -723,6 +723,113 @@ describe("createWebdav — Class 2 locking (spec §2)", () => {
       const headers = { if: `</box/> (<${taken.lock.token}>)` };
       expect((await call("MKCOL", "/box/sub", { headers })).status).toBe(201);
       expect((await call("MKCOL", "/other")).status).toBe(201);
+    });
+  });
+
+  // RFC 4918 §7.4: with `Depth: 0` too, a lock on a collection protects the list
+  // of its members, and not what is in them.
+  describe("a Depth: 0 lock on a collection", () => {
+    const DEST = "https://pod.example";
+    const LOCKINFO =
+      '<D:lockinfo xmlns:D="DAV:"><D:lockscope><D:exclusive/></D:lockscope>' +
+      "<D:locktype><D:write/></D:locktype></D:lockinfo>";
+    /** `/box/` with `a.txt`, `b.txt` and `sub/`, and its lock token. */
+    const withBox = (
+      fn: (c: Harness & { headers: Record<string, string> }) => Promise<void>,
+    ) =>
+      withHandler(async (harness) => {
+        const { call, backend } = harness;
+        for (const path of ["/box", "/box/sub"]) await call("MKCOL", path);
+        for (const path of ["/box/a.txt", "/box/b.txt", "/out.txt"]) {
+          await call("PUT", path, { body: "old" });
+        }
+        const taken = backend.locks.acquire({
+          path: "/box/",
+          depth: "0",
+          scope: "exclusive",
+          ownerHref: "",
+          webid: WEBID,
+          timeoutSeconds: 60,
+        });
+        if (!taken.ok) throw new Error("no lock");
+        const headers = { if: `</box/> (<${taken.lock.token}>)` };
+        await fn({ ...harness, headers });
+      });
+
+    it.each([
+      ["PUT", "/box/new.txt", undefined, 201],
+      ["MKCOL", "/box/new", undefined, 201],
+      ["LOCK", "/box/new.txt", undefined, 201],
+      ["COPY", "/out.txt", "/box/new.txt", 201],
+      ["MOVE", "/out.txt", "/box/new.txt", 201],
+      ["MOVE", "/box/a.txt", "/box/new.txt", 201],
+      ["MOVE", "/box/a.txt", "/new.txt", 201],
+      ["DELETE", "/box/a.txt", undefined, 204],
+      ["DELETE", "/box/sub/", undefined, 204],
+    ])(
+      "stops a %s of %s to %s without the token",
+      async (method, path, to, status) => {
+        await withBox(async ({ call, backend, headers }) => {
+          const init = {
+            ...(method === "PUT" ? { body: "new" } : {}),
+            ...(method === "LOCK" ? { body: LOCKINFO } : {}),
+          };
+          const target = {
+            depth: method === "LOCK" ? "0" : "infinity",
+            ...(to === undefined ? {} : { destination: `${DEST}${to}` }),
+          };
+          const before = [...backend.resources.keys()];
+          const refused = await call(method, path, {
+            ...init,
+            headers: target,
+          });
+          expect(refused.status).toBe(423);
+          expect(await refused.text()).toContain("/box/</D:href>");
+          expect([...backend.resources.keys()]).toEqual(before);
+
+          const keyed = { ...init, headers: { ...target, ...headers } };
+          expect((await call(method, path, keyed)).status).toBe(status);
+        });
+      },
+    );
+
+    it("lets a client change the members that are there", async () => {
+      await withBox(async ({ call }) => {
+        const destination = `${DEST}/box/b.txt`;
+        expect((await call("PUT", "/box/a.txt", { body: "x" })).status).toBe(
+          204,
+        );
+        expect(
+          (await call("COPY", "/out.txt", { headers: { destination } })).status,
+        ).toBe(204);
+        expect(
+          (await call("PUT", "/box/sub/new.txt", { body: "x" })).status,
+        ).toBe(201);
+        expect(
+          (
+            await call("LOCK", "/box/a.txt", {
+              headers: { depth: "0" },
+              body: LOCKINFO,
+            })
+          ).status,
+        ).toBe(200);
+      });
+    });
+
+    it("stops a PUT whose file another client deleted during the upload", async () => {
+      await withBox(async ({ call, backend, headers }) => {
+        let part = 0;
+        const body = new ReadableStream<Uint8Array>({
+          async pull(controller) {
+            controller.enqueue(new TextEncoder().encode("new"));
+            if (part++ === 0) return;
+            await call("DELETE", "/box/a.txt", { headers });
+            controller.close();
+          },
+        });
+        expect((await call("PUT", "/box/a.txt", { body })).status).toBe(423);
+        expect(backend.resources.has("/box/a.txt")).toBe(false);
+      });
     });
   });
 
