@@ -217,7 +217,7 @@ new package, use the `add-package` skill.
 package MUST NOT publish a stable (`>=1.0.0`) version until it passes the
 conformance suite for its standard (micropub.rocks, webmention.rocks, Solid
 conformance) and its integration lifecycle tests are green. This is enforced
-mechanically by `pnpm release:gate`, which `pnpm release` runs first — see
+mechanically by `pnpm release:gate`, which the Release workflow and `pnpm release` run first — see
 [`RELEASING.md`](./RELEASING.md) for the step-by-step publish runbook and
 `node scripts/release-gate.mjs --report` for the current status table.
 

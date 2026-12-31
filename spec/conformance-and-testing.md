@@ -65,8 +65,9 @@ lifecycle tests are green.
   (`pnpm release:gate`) cross-checks every package's declared version against
   that file. Any package at a stable version (`major >= 1`, no prerelease tag)
   whose suites or integration status are not `passing`/`not-applicable` is a
-  violation, and the gate exits non-zero. It runs inside `pnpm release` **before**
-  `changeset publish`, so a stable publish is impossible until conformance is
+  violation, and the gate exits non-zero. It is a step of the `pack` job of the
+  Release workflow, **before** anything is packed or published (and the first step
+  of `pnpm release`), so a stable publish is impossible until conformance is
   recorded green. 0.x packages are exempt. The guard is unit-tested via
   `pnpm test:gate`.
 - **Evidence for the integration row:** the tests that CI runs. Each case in a

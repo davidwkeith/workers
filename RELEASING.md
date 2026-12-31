@@ -82,20 +82,26 @@ section before proceeding to the version bump below.
 - **`pnpm release`** = `release:gate` → `pnpm build` → `changeset publish`.
 - **CI publish workflow** `.github/workflows/release.yml`:
   - Manual `workflow_dispatch` only, with a `dry_run` boolean input.
-  - Runs the full CI gate (lint → format:check → typecheck → **build → test**)
-    before publishing — build precedes test because package tests import sibling
-    `@dwk/*` deps through their `exports` map (`dist/`).
-  - Runs in the **`npm-publish`** GitHub Environment, which holds any
+  - The **`pack`** job has read access only. It runs the full CI gate (lint →
+    format:check → typecheck → **build → test**) — build precedes test because
+    package tests import sibling `@dwk/*` deps through their `exports` map
+    (`dist/`). Then `changeset pack` writes a tarball of each package whose
+    version is not on npm, and a plan with the dist-tag of each. The summary of
+    the run lists them, also in a dry run.
+  - The **`publish`** job has the npm identity. It installs nothing and has no
+    checkout: it publishes the tarballs with the npm of its Node.
+  - The **`tag`** job has write access to the repository, for the git tags and the
+    GitHub Release of `@dwk/server`.
+  - `publish` runs in the **`npm-publish`** GitHub Environment, which holds any
     protection rules (required reviewers, allowed branches). The environment
     is gated to the `main` branch.
   - Authenticates to npm via **Trusted Publishing (OIDC)** — no stored npm
-    token. `permissions: id-token: write` lets the job mint a short-lived
+    token. `permissions: id-token: write` lets `publish` mint a short-lived
     OIDC token that npm exchanges for a publish credential, scoped to this
     exact repo + workflow file + environment. This also satisfies
-    **provenance** (`NPM_CONFIG_PROVENANCE`) automatically for a public repo.
-    After publishing, the workflow tags origin by re-deriving `name@version`
-    tags from each non-private `package.json` and pushing (changeset's own
-    tags don't survive the step — see the gotcha).
+    **provenance** (`--provenance`) for a public repo.
+    After publishing, `tag` tags origin by re-deriving `name@version` tags from
+    each non-private `package.json` and pushing.
 - **`@dwk/server` is `"private": true`** — the Node/Express self-hosting host
   ships only as a Docker image and is never published to npm.
   `privatePackages.version` in `.changeset/config.json` lets Changesets bump
@@ -116,7 +122,7 @@ section before proceeding to the version bump below.
   - Environment: `npm-publish`
   - Allowed actions: `npm publish`
   - Requires npm CLI `>= 11.5.1` and Node `>= 22.14.0` in the publishing
-    environment; `release.yml` pins both.
+    environment; `release.yml` uses Node 24 and checks the version of npm.
   - Once verified working, retire the fallback path per package: Settings →
     Publishing access → "Require two-factor authentication and disallow
     tokens". This is also the mechanism npm is phasing out — see
@@ -155,7 +161,8 @@ section before proceeding to the version bump below.
    gh run watch "$(gh run list --workflow=release.yml --limit 1 --json databaseId --jq '.[0].databaseId')" --exit-status
    ```
 
-   Expect green, with **Publish to npm** and **Push release tags** _skipped_.
+   Expect a green **pack** job, with **publish** and **tag** _skipped_. The summary
+   of the run lists the versions and dist-tags that a real run would publish.
 
 4. **Publish for real:**
 
@@ -163,9 +170,9 @@ section before proceeding to the version bump below.
    gh workflow run release.yml -f dry_run=false --ref main
    ```
 
-   Watch it; the same two steps now _run_. `changeset publish` publishes each
-   package whose local version isn't yet on npm (to the `latest` dist-tag while
-   no stable release exists — see the dist-tag caveat above).
+   Watch it; the same two jobs now _run_. **publish** publishes each package
+   whose local version isn't yet on npm (to the `latest` dist-tag while no stable
+   release exists — see the dist-tag caveat above).
 
 5. **Push the self-host image**, only if `@dwk/server` has a new version. Build it
    from the tag of its GitHub Release, so that the image and the release have the
@@ -306,7 +313,7 @@ For a package with no stable release, the meaningful tag is **`latest`** — it
 should equal the version you just released (`beta` stays pinned at
 `0.1.0-beta.0` and is not advanced; see the dist-tag gotcha). If `npm view` 404s or shows the old version for a package you
 _just_ published, give it a minute — registry GET-propagation lags. Confirm the
-run's **Publish to npm** step listed it as `published successfully`, and check the
+run's **Publish to npm** step has the line `+ @dwk/<pkg>@<version>`, and check the
 published **version list** (`npm view @dwk/<pkg> versions`) which updates before
 the dist-tag pointer does.
 
@@ -316,8 +323,8 @@ the dist-tag pointer does.
   successful publish, `npm view` / a direct `curl https://registry.npmjs.org/...`
   may 404 for minutes even though the publish succeeded. Sanity-check your read
   path against a known-public package (e.g. `@types/node` → 200) before
-  concluding a publish failed. Trust the workflow's `published successfully`
-  line first.
+  concluding a publish failed. Trust the `+ @dwk/<pkg>@<version>` line of the
+  workflow first.
 - **Dist-tags: betas land on `latest`, not `beta`.** In pre mode, `changeset
 publish` sends packages that have _never had a stable release_ to the `latest`
   dist-tag (it only uses the pre-mode `beta` tag for packages that already have a
@@ -355,15 +362,14 @@ publish` sends packages that have _never had a stable release_ to the `latest`
   npm dist-tag add @dwk/atproto-oauth@<version> latest
   ```
 
-- **Changeset's git tags don't survive to the push step.** `changeset publish`
-  logs `New tag: ...` but those lightweight tags are not present when the next
-  workflow step runs (`git push origin --tags` → "Everything up-to-date"), so the
-  workflow instead **re-derives** `name@version` tags from each non-private
-  `package.json` and pushes those. If a release's tags ever go missing, recreate
+- **The workflow makes the git tags itself.** The tags of `changeset publish` did
+  not survive to the next step (`git push origin --tags` → "Everything
+  up-to-date"), so the `tag` job **re-derives** `name@version` tags from each
+  non-private `package.json` and pushes those. If a release's tags ever go missing, recreate
   them at the publish commit and push:
   `git tag "@dwk/<pkg>@<version>" <sha> && git push origin "refs/tags/@dwk/*"`.
-- **`changeset publish` is a no-op for already-published versions.** Re-running a
-  publish without bumping versions publishes nothing and still exits 0. Bump
+- **A release is a no-op for already-published versions**, in the workflow and with
+  `changeset publish`. Re-running a publish without bumping versions publishes nothing and still exits 0. Bump
   versions (`changeset version`) first.
 - **Build before test.** Any CI step that runs the test suite must build first;
   vitest resolves sibling `@dwk/*` deps through their `dist/` `exports`.

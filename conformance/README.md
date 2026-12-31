@@ -119,7 +119,8 @@ version and this file. A package is **gated** once its version is stable
 (`major >= 1`, no prerelease tag). A gated package whose suites or integration
 status is not `passing`/`not-applicable` blocks the release:
 
-- It runs inside `pnpm release`, **before** `changeset publish`.
+- It is a step of the `pack` job of the Release workflow, **before** anything is
+  packed or published, and the first step of `pnpm release`.
 - It runs in CI on every PR/push (`.github/workflows/conformance.yml`).
 - `pnpm release:gate -- --report` prints the status table without enforcing.
 
