@@ -1,5 +1,38 @@
 # @dwk/micropub
 
+## 1.0.0-beta.13
+
+### Minor Changes
+
+- c5b94db: Try again to retract a fediverse copy. Before, a delete sent the request one time:
+  when that failed, the public copy stayed, and a second delete did nothing. Now the
+  endpoint records the copies to retract in `MICROPUB_DB`, in the same write as the
+  delete or the update, and tries again until the outbox takes the request. A second
+  delete tries at once. A post that opens again first keeps its copy.
+
+  Each authorized Micropub request tries the ones that are due. The new
+  `createMicropubScheduled` does the same from a Cron Trigger; it is optional. The
+  store makes one new table, `micropub_retractions`, on first use. Stored posts do not
+  change.
+
+- d8b0fb5: **Behaviour change for clients with narrow tokens.** Each query now needs a scope that fits it, and a token with an `aud` is accepted only at the resource that it names.
+
+  - Microsub: reads need `read`. The channel list also takes `channels`, and the follow list, preview and search take `follow`. The MCP tools need `read` by default too.
+  - Micropub: `q=source`, `q=category`, `q=contact` and `q=geo` need one of `create`, `post`, `update`, `delete` or `undelete`. `q=config` and `q=syndicate-to` need no particular scope, as before.
+  - IndieAuth: an authorization with no scope gives no access token, as the specification says. The new export `tokenIsForResource(claims, resources)` compares the `aud` of a token with the URLs of a resource server.
+
+  These are the rules of the specifications, so the versions of the stable packages are minor and not major.
+
+  What to do:
+
+  - On a site with `@dwk/microsub`, add `read` to the `scopesSupported` of `createIndieAuth`, with `follow` and `channels` for a reader that manages feeds and channels, and also to `bearerTokens.scopes` when you set it. A scope that is not in these lists is dropped from the token.
+  - In a reader, ask for the `read` scope. A client that asks for a `resource` must use the URL of the endpoint, or a base URL of it such as the site.
+
+### Patch Changes
+
+- f1fbc2a: With `fediverse` set, a `syndication` URL in the outbox of the actor comes only from the server, which records each copy that it publishes. Such a URL from a client is left out, so a delete or a private update of a post retracts only the copies of that post.
+- f1fbc2a: Each endpoint has a limit on the size of a JSON or form body: 64 KiB for the IndieAuth, OAuth, WebSub and Webmention forms, 256 KiB for Microsub, 1 MiB for the Mastodon API (a form with pictures has its own limit, as before), and 2 MiB for MCP and Micropub (`maxMediaBytes` for a multipart body, as before). A larger body gets the answer of a body that cannot be parsed. MCP reads the body after the token check. `@dwk/safe-fetch` exports `limitRequestBody(request, maxBytes)` for this.
+
 ## 1.0.0-beta.12
 
 ### Patch Changes

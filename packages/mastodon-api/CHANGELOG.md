@@ -1,5 +1,16 @@
 # @dwk/mastodon-api
 
+## 1.0.0-beta.16
+
+### Minor Changes
+
+- 6b21a1b: - `createAppAccess(env, { streams })` lists the apps that the owner approved, and ends the access of one on every device. Call it from a page that only the owner can open.
+  - There can be 100 filters, and 500 keywords in all of them together. The comparison of a post with the filters is faster.
+
+### Patch Changes
+
+- f1fbc2a: Each endpoint has a limit on the size of a JSON or form body: 64 KiB for the IndieAuth, OAuth, WebSub and Webmention forms, 256 KiB for Microsub, 1 MiB for the Mastodon API (a form with pictures has its own limit, as before), and 2 MiB for MCP and Micropub (`maxMediaBytes` for a multipart body, as before). A larger body gets the answer of a body that cannot be parsed. MCP reads the body after the token check. `@dwk/safe-fetch` exports `limitRequestBody(request, maxBytes)` for this.
+
 ## 1.0.0-beta.15
 
 ### Patch Changes

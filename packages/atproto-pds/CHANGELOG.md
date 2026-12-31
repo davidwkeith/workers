@@ -1,5 +1,49 @@
 # @dwk/atproto-pds
 
+## 1.0.0-beta.6
+
+### Minor Changes
+
+- 5b2586b: - `com.atproto.server.deleteSession` ends a session. A change of the configured password ends all of them.
+  - `refreshSession` gives a new refresh token each time. The one before it works for 2 hours more.
+  - `createSession` has a limit for wrong passwords: 10 in 5 minutes from one address, and 1000 from all addresses.
+  - `@dwk/server`: `clientAddressHeader` names the header in which your proxy gives the address of the client. The handlers get it as `cf-connecting-ip`, and never the one that a client sends.
+
+  What to do: sign in again one time after the update, because the older tokens name no session.
+
+### Patch Changes
+
+- 33cb3c1: Refuse a record that breaks the AT Protocol data model. `createRecord` and
+  `putRecord` accepted 8 of the 12 incorrect records in the published interop test
+  files, and answered 500 for the other 4. They now answer 400 `InvalidRequest` and
+  name the field.
+
+  - `$type` must be a non-empty string, and the `$type` of the record must be its
+    collection. A record without `$type` gets it from the collection.
+  - A `blob` must have a `ref` with the `raw` codec, a `mimeType` and a `size`.
+  - `$link` and `$bytes` must be the only field of their object, and a `$link` must
+    use SHA-256 and the `dag-cbor` or `raw` codec.
+  - A record can have 128 levels of objects and arrays.
+
+  The exported `jsonToCbor` applies these checks too, and throws an `XrpcError`. The
+  rule that `$type` is the collection applies only to `createRecord` and `putRecord`.
+
+  Records that are already stored, and imported records, do not change.
+
+  `isValidNsid` now accepts a segment that starts with a digit, such as
+  `org.4chan.lex.getThing`. Only the first segment and the name need a letter.
+
+- a531731: Store a record together with its commit. Before, the package stored a record first
+  and then made the commit, so an error between the two left a record that no commit
+  and no firehose event had. Deletes, imports and the first setup had the same fault.
+  Now it makes the commit first and stores everything in one transaction.
+
+  A repository whose first setup stopped on the way is completed at the next request,
+  with the keys and the DID that it already has. The registration of a `did:plc`
+  account goes on once a day after 10 failures; before, it ended. An account that is
+  not registered tries again when its object starts, and at once after a change of
+  `plcDirectoryUrl`.
+
 ## 1.0.0-beta.5
 
 ### Patch Changes

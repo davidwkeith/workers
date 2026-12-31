@@ -1,5 +1,47 @@
 # @dwk/solid-pod
 
+## 1.0.0-beta.11
+
+### Minor Changes
+
+- 9587fc4: A WebDAV lock on a container, with `Depth: 0` too, also stops a Solid write that
+  adds or removes a member. Such a `PUT`, `POST`, `PATCH` or `DELETE` gets
+  `423 Locked`, unless its `If:` header has the lock token.
+
+  A WebDAV `PUT` whose collection another client deletes during the upload gets
+  `409 Conflict`. Before, it made that collection again.
+
+- b1a1204: A Solid write respects a WebDAV lock. Before, a Solid `PUT`, `POST`, `PATCH` or
+  `DELETE` changed a resource that a WebDAV client had locked, so that client could
+  lose or overwrite the change. Now the write gets `423 Locked`, unless its `If:` header
+  has the lock token. A write to an `.acl` is never locked out. The other conditions in
+  `If:` count too: a false header gives `412`, and one that does not parse gives `400`.
+  Before, the pod ignored this header.
+
+  A delete or a move also removes the locks of the old name, so that name is free at
+  once and not only after the timeout of the lock.
+
+### Patch Changes
+
+- c34adc9: A pod keeps its folders and access rules consistent.
+
+  - A `DELETE` removes the `.acl` and `.meta` of the resource too, over Solid and WebDAV. A collection that a `COPY` or a `MOVE` replaces keeps its own `.acl`, unless the `MOVE` brings one.
+  - `PATCH` gives `409` for a file that is not RDF, and for a change to the members of a container.
+  - A body that is not RDF gives `415` on a container, unless it is empty.
+  - A `POST` gives `409` when another request took the name in the meantime. A `Slug` of `.` or `..` is not used.
+  - Files are sent with `Content-Security-Policy: sandbox`, so an HTML page or an SVG picture opens without scripts. A site that adds its own policy must send both.
+
+- 14d707d: A WebDAV `COPY` or `MOVE` runs in one SQLite transaction. Before, it deleted the
+  destination and then copied each file through R2, so an error in the middle left a
+  part of the folder and lost the old destination. Now the destination and the source
+  stay as they were. A copy also sends no R2 request; before, it sent some for each
+  file.
+- 58fa599: A WebDAV `PUT` no longer replaces a file that another client locked during the
+  upload. The pod checks the lock in the transaction of the write.
+- b54e0c3: A WebDAV `MOVE` keeps the auxiliary resources (`.acl` and `.meta`) of what it moves,
+  also those of the members of a collection. In them, the IRI of the resource follows
+  the new name; the other IRIs, such as a WebID, stay. A `COPY` works as before.
+
 ## 1.0.0-beta.10
 
 ### Patch Changes
