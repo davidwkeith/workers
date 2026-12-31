@@ -43,7 +43,10 @@ endpoint package, never the lib).
   `tools/list`, `tools/call`. Resources, prompts, sampling, elicitation, and
   stdio transport are **out of scope for v1**; the capability object simply
   omits them, which is protocol-legal.
-- **Dependency-free.** No `@modelcontextprotocol/sdk` — the v1 subset is
+- **The body is read after the authorization**, and up to 2 MiB. A larger one gets
+  the answer of malformed JSON, a parse error (`-32700`).
+- **Dependency-free except `@dwk/dpop` and `@dwk/safe-fetch`**, two
+  cross-standard libs. No `@modelcontextprotocol/sdk` — the v1 subset is
   small, the official SDK is Node-shaped and heavy against the Worker
   script-size budget, and the repo already has precedent for this call
   (`@dwk/rdf`'s own JSON-LD subset instead of `jsonld.js`).

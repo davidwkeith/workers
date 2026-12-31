@@ -62,6 +62,12 @@ export interface Jf2Entry {
   readonly _is_read?: boolean;
 }
 
+/** An entry as its feed has it. `cleanEntries` makes a {@link Jf2Entry} of it. */
+export interface FeedEntry extends Jf2Entry {
+  /** The `summary` is HTML. In a {@link Jf2Entry} it is always plain text. */
+  readonly summaryIsHtml?: true;
+}
+
 /** Resolve `href` against `base`, returning an absolute URL or the input. */
 function absolute(href: string, base: string): string {
   try {
@@ -227,9 +233,9 @@ function atomAuthor(scope: XmlElement, baseUrl: string): Jf2Author | undefined {
   return card.name || card.url ? card : undefined;
 }
 
-function parseAtom(feed: XmlElement, baseUrl: string): Jf2Entry[] {
+function parseAtom(feed: XmlElement, baseUrl: string): FeedEntry[] {
   const feedAuthor = atomAuthor(feed, baseUrl);
-  const entries: Jf2Entry[] = [];
+  const entries: FeedEntry[] = [];
   for (const entry of children(feed, "entry")) {
     const url = atomLink(entry, baseUrl);
     const contentEl = child(entry, "content");
@@ -258,10 +264,13 @@ function parseAtom(feed: XmlElement, baseUrl: string): Jf2Entry[] {
           undefined,
         name: childText(entry, "title") || undefined,
         summary: summary || undefined,
+        // `text()` gives the text alone of the elements of `xhtml`.
+        summaryIsHtml:
+          child(entry, "summary")?.attrs.type === "html" || undefined,
         content,
         author: atomAuthor(entry, baseUrl) ?? feedAuthor,
         category: categories.length > 0 ? categories : undefined,
-      }) as Jf2Entry,
+      }) as FeedEntry,
     );
   }
   return entries;
@@ -277,13 +286,13 @@ function rssAuthor(item: XmlElement): Jf2Author | undefined {
   return { type: "card", name: creator };
 }
 
-function parseRss(root: XmlElement, baseUrl: string): Jf2Entry[] {
+function parseRss(root: XmlElement, baseUrl: string): FeedEntry[] {
   // RSS 2.0 nests items under `<channel>`; RDF (RSS 1.0) lists them at the root.
   const channel = child(root, "channel");
   const scope = channel ?? root;
   const items = [...children(scope, "item"), ...children(root, "item")];
   const seen = new Set<XmlElement>();
-  const entries: Jf2Entry[] = [];
+  const entries: FeedEntry[] = [];
   for (const item of items) {
     if (seen.has(item)) continue;
     seen.add(item);
@@ -315,10 +324,11 @@ function parseRss(root: XmlElement, baseUrl: string): Jf2Entry[] {
           childText(item, "pubdate") || childText(item, "dc:date") || undefined,
         name: childText(item, "title") || undefined,
         summary: encoded && description ? description : undefined,
+        summaryIsHtml: (encoded && description !== "") || undefined,
         content,
         author: rssAuthor(item),
         category: categories.length > 0 ? categories : undefined,
-      }) as Jf2Entry,
+      }) as FeedEntry,
     );
   }
   return entries;

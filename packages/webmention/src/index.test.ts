@@ -74,6 +74,20 @@ describe("createWebmention", () => {
     expect(sent).toEqual([]);
   });
 
+  it("rejects a form that is too large with 400", async () => {
+    const { env, sent } = envWithQueue();
+    const response = await createWebmention(config)(
+      formPost(
+        `https://other.example/${"p".repeat(64 * 1024)}`,
+        "https://example.com/article",
+      ),
+      env,
+      ctx,
+    );
+    expect(response.status).toBe(400);
+    expect(sent).toEqual([]);
+  });
+
   it("rejects a non-form-urlencoded Content-Type with 400", async () => {
     const handler = createWebmention(config);
     const { env, sent } = envWithQueue();

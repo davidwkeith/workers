@@ -194,6 +194,38 @@ describe("createMcp", () => {
     expect(response.status).toBe(401);
   });
 
+  it("reads the body only after the authorization, and up to a limit", async () => {
+    let isKnown = false;
+    const handle = createMcp({
+      serverInfo: { name: "s", version: "1" },
+      tools: [],
+      authenticate: async () => {
+        if (!isKnown) throw new McpAuthError("no token");
+        return null;
+      },
+    });
+    const send = async (text: string) => {
+      const request = new Request("https://example.com/mcp", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: text,
+      });
+      const response = await handle(request);
+      return { response, isRead: request.bodyUsed };
+    };
+    const large = JSON.stringify({ text: "x".repeat(2 * 1024 * 1024) });
+    for (const text of ["not json", large]) {
+      const { response, isRead } = await send(text);
+      expect([response.status, isRead]).toEqual([401, false]);
+    }
+    isKnown = true;
+    const { response } = await send(large);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      error: { code: JsonRpcErrorCode.ParseError },
+    });
+  });
+
   it("propagates a non-McpAuthError thrown by the authenticate hook, instead of masking it as a 401", async () => {
     const handle = createMcp({
       serverInfo: { name: "s", version: "1" },

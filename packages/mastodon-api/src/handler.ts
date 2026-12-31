@@ -5,7 +5,7 @@
  * web clients (Elk, Phanpy) can call it; native apps ignore CORS.
  */
 
-import { readBytesCapped } from "@dwk/safe-fetch";
+import { limitRequestBody, readBytesCapped } from "@dwk/safe-fetch";
 
 import {
   handleAccountStatuses,
@@ -175,6 +175,20 @@ type RouteHandler = (ctx: RouteContext) => Promise<Response>;
  * routes store comes from it.
  */
 const MAX_OPEN_BODY_BYTES = 8 * 1024;
+
+/** The largest body of the other routes. */
+const MAX_BODY_BYTES = 1024 * 1024;
+
+/** The form of these can have pictures, and has a limit of its own. */
+const PICTURE_ROUTES =
+  /^(POST \/api\/v[12]\/media|PATCH \/api\/v1\/(profile|accounts\/update_credentials))$/;
+
+function withBodyLimit(request: Request, route: string): Request {
+  const type = request.headers.get("content-type") ?? "";
+  return type.includes("multipart/form-data") && PICTURE_ROUTES.test(route)
+    ? request
+    : limitRequestBody(request, MAX_BODY_BYTES);
+}
 
 /** `handle`, but only for a body of at most {@link MAX_OPEN_BODY_BYTES}. */
 const limited =
@@ -523,25 +537,26 @@ export function createMastodonApi(
 ) => Promise<Response> {
   assertInstanceMetadata(config);
   if (config.webPush) assertWebPushConfig(config.webPush);
-  return async (request, env, _ctx) => {
+  return async (incoming, env, _ctx) => {
     if (!env.AUTH_DB) {
       throw new Error(
         "@dwk/mastodon-api: missing required D1 binding `AUTH_DB`",
       );
     }
     try {
-      if (request.method.toUpperCase() === "OPTIONS") {
+      const verb = incoming.method.toUpperCase();
+      if (verb === "OPTIONS") {
         return new Response(null, { status: 204, headers: CORS_HEADERS });
       }
-      const url = new URL(request.url);
-      const route = ROUTES.get(
-        `${request.method.toUpperCase()} ${url.pathname}`,
-      );
+      const url = new URL(incoming.url);
+      const name = `${verb} ${url.pathname}`;
+      const request = withBodyLimit(incoming, name);
+      const route = ROUTES.get(name);
       if (route) {
         return withCors(await route({ config, env, request, url }));
       }
       for (const [method, pattern, dynamicHandler] of DYNAMIC_ROUTES) {
-        if (request.method.toUpperCase() !== method) continue;
+        if (verb !== method) continue;
         const match = pattern.exec(url.pathname);
         if (match?.[1]) {
           let id: string;

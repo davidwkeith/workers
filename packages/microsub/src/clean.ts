@@ -4,14 +4,15 @@
  * Each source is untrusted third-party text, and its entries go to storage, to
  * readers and to the `microsub_get_timeline` MCP tool. So every entry that
  * discovery and polling return passes here: HTML is reduced to the allowlist that
- * `@dwk/webmention` uses too (`sanitizeHtml`), and only `http(s)` links stay.
+ * `@dwk/webmention` uses too (`sanitizeHtml`), and only `http(s)` links stay. The
+ * `name`, the `summary` and `content.text` are plain text, in which a `<` is a `<`.
  *
  * @packageDocumentation
  */
 
-import { sanitizeHtml } from "@dwk/mf2";
+import { decodeEntities, sanitizeHtml } from "@dwk/mf2";
 
-import { defined, type Jf2Entry } from "./jf2.js";
+import { defined, type FeedEntry, type Jf2Entry } from "./jf2.js";
 
 /** The entry fields that hold one link. */
 const LINKS = [
@@ -24,14 +25,17 @@ const LINKS = [
 
 /** Clean the entries of a source; a relative link in their HTML gets `baseUrl`. */
 export function cleanEntries(
-  entries: readonly Jf2Entry[],
+  entries: readonly FeedEntry[],
   baseUrl: string,
 ): Promise<Jf2Entry[]> {
   return Promise.all(entries.map((entry) => cleanEntry(entry, baseUrl)));
 }
 
-async function cleanEntry(entry: Jf2Entry, baseUrl: string): Promise<Jf2Entry> {
-  const { content, summary, author, photo, ...rest } = entry;
+async function cleanEntry(
+  entry: FeedEntry,
+  baseUrl: string,
+): Promise<Jf2Entry> {
+  const { content, summary, summaryIsHtml, author, photo, ...rest } = entry;
   const clean: Record<string, unknown> = { ...rest };
   for (const key of LINKS) {
     clean[key] = webLink(rest[key], baseUrl);
@@ -43,10 +47,10 @@ async function cleanEntry(entry: Jf2Entry, baseUrl: string): Promise<Jf2Entry> {
       ...(content?.text ? { text: content.text } : {}),
     };
   }
-  // RSS puts HTML here, and the other formats plain text.
-  const short = summary?.includes("<")
-    ? await cleanHtml(summary, baseUrl)
-    : summary;
+  const short =
+    summary && summaryIsHtml
+      ? plainText(await cleanHtml(summary, baseUrl))
+      : summary;
   if (short) clean.summary = short;
   if (author) {
     clean.author = defined({
@@ -67,6 +71,12 @@ async function cleanHtml(html: string, baseUrl: string): Promise<string> {
   } catch {
     return "";
   }
+}
+
+/** The text of HTML from {@link cleanHtml}, in which each `<` begins a tag. */
+function plainText(html: string): string {
+  const lines = html.replace(/<br>|<\/(?:p|li|blockquote|pre)>/g, "\n");
+  return decodeEntities(lines.replace(/<[^>]*>/g, "")).trim();
 }
 
 /** `value` when it is an `http(s)` link; a relative one is resolved. */

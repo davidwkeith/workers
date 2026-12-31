@@ -927,6 +927,24 @@ describe("@dwk/micropub media endpoint", () => {
     // request is rejected on the header before `formData()` reads the body.
     expect(res.status).toBe(413);
   });
+
+  it("rejects an oversized media upload that does not say its length", async () => {
+    const tiny = createMicropub({ baseUrl: BASE, me: ME, maxMediaBytes: 1000 });
+    const minted = await mintToken("media");
+    const form = new FormData();
+    form.set("file", new File(["x".repeat(5000)], "big.txt"));
+    const whole = new Request(MEDIA, { method: "POST", body: form });
+    const request = new Request(MEDIA, {
+      method: "POST",
+      headers: {
+        ...(await authHeaders(minted, "POST", MEDIA)),
+        "content-type": whole.headers.get("content-type")!,
+      },
+      body: whole.body!.pipeThrough(new TransformStream()),
+    });
+    expect(request.headers.has("content-length")).toBe(false);
+    expect((await tiny(request, harness, ctx)).status).toBe(413);
+  });
 });
 
 describe("@dwk/micropub post-URL policy", () => {
@@ -1678,7 +1696,16 @@ describe("@dwk/micropub query and action edge cases", () => {
     );
   });
 
-  it("rejects a malformed JSON body", async () => {
+  it.each([
+    ["malformed", "{not valid json"],
+    [
+      "too large",
+      JSON.stringify({
+        type: ["h-entry"],
+        properties: { content: ["x".repeat(2 * 1024 * 1024)] },
+      }),
+    ],
+  ])("rejects a %s JSON body", async (_name, body) => {
     const minted = await mintToken("create");
     const res = await handler(
       new Request(MICROPUB, {
@@ -1687,7 +1714,7 @@ describe("@dwk/micropub query and action edge cases", () => {
           ...(await authHeaders(minted, "POST", MICROPUB)),
           "content-type": "application/json",
         },
-        body: "{not valid json",
+        body,
       }),
       harness,
       ctx,

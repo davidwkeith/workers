@@ -36,7 +36,7 @@ the endpoint packages.
   `@dwk/dpop`/`@dwk/oauth`/`@dwk/indieauth` is the separate **auth bridge**
   increment. Omit the hook and only zero-scope tools (`requiredScope: ""`)
   are callable.
-- **Dependency-free.** No `@modelcontextprotocol/sdk` — the same call this
+- **Dependency-free except `@dwk/dpop` and `@dwk/safe-fetch`.** No `@modelcontextprotocol/sdk` — the same call this
   repo already made for `@dwk/rdf`'s own JSON-LD subset over `jsonld.js`.
 
 The protocol core (`server.ts`, `registry.ts`, `lifecycle.ts`, `jsonrpc.ts`) is
