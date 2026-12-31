@@ -55,7 +55,7 @@ large media; bodies **MUST** stream and **MUST NOT** be buffered in the DO.
   their IRIs** (`<outbox>/<id>` and `<outbox>/<id>/object`, AP §3.1), served
   as AS2 without blind addressing. Restricted (blind-only) rows answer `404`;
   an object the owner has since `Delete`d answers `410` with a `Tombstone`
-  (for the activity too), and the owner's public `Update`s to it are merged
+  (for the `Create` and each `Update` too), and the owner's public `Update`s to it are merged
   in order (partial, AP §6.3; a restricted `Update` is never applied). A
   non-AS2 request (a browser) for an object with a `url` is redirected there,
   so every answer carries `Vary: Accept`.
@@ -143,6 +143,9 @@ large media; bodies **MUST** stream and **MUST NOT** be buffered in the DO.
   activity, because that one is the sender's. A post of the owner has the text of
   the last `Update` and the id of its `Create`, as in the push and when the app
   opens it.
+- **The `followers` collection has only the followers that the owner accepted**,
+  and so has its `totalItems` and each count of followers. An account that waits
+  for the approval is in no public answer.
 - **A deleted post leaves the outbox collection** and `totalItems`; its `Delete`
   stays. The number of posts (`__stats`, NodeInfo `localPosts`) counts the
   public `Create`s that are not deleted, and no other activity.
@@ -190,7 +193,8 @@ large media; bodies **MUST** stream and **MUST NOT** be buffered in the DO.
   `EmojiReact` or `Announce`, and a `Delete` of a post, remove the stored row
   when they come from the same actor that sent it, so a consumer reconciles
   rather than appends. A reply shows its author's latest `Update`; posts the
-  owner has deleted drop out. Also left out are a reply that is not for the
+  owner has deleted drop out, and so does what an account or a server sent that
+  the owner blocks. Also left out are a reply that is not for the
   public (followers-only, direct, or with no addressing), a followers-only
   boost, and relayed rows still `pending` verification (§2.2). For a reply,
   each level of the `Create` and of the latest `Update` that has addressing

@@ -177,10 +177,18 @@ Today `Announce` is stored + maybe-forwarded. Additively:
     delivery queue's backoff/max-attempts policy. Rows carry
     `verify_state` (`pending` → `verified` | `failed`); pending content is
     stored and readable (already marked `relayed_by`), and a failed
-    verification deletes the row and emits a metric.
+    verification deletes the row and emits a metric. The document must have the
+    `id` of the object and name the `actor` in `attributedTo`. The row then takes
+    the document, with its addressing, in place of the group's copy.
   - **Vote tier** (`Like`/`Dislike`): accumulated and verified in periodic
     batched sweeps, coalesced per origin instance (votes burst from the same
-    server). Counts are provisional until swept.
+    server). Counts are provisional until swept. The document must have the same
+    `id`, `type`, `actor` and `object`.
+
+  The inner activity, and the object of a `Create` or an `Update`, must be on the
+  server of the inner `actor`; otherwise nothing of it is stored. An activity that
+  comes from its author directly takes the place of the relayed one, and a post
+  that is not confirmed never hides one that is.
 
   `verifyRelayedObjects` config: `"tiered"` (default) | `"immediate"` (all
   activities in the content tier) | `"off"` (trust the followed group; rows

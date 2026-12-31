@@ -60,6 +60,17 @@ beforeAll(async () => {
   );
 });
 
+/** The stored followers of an actor, also those that wait for an approval. */
+function storedFollowers(config: ActivityPubConfig): Promise<string[]> {
+  const stub = testEnv.ACTOR.get(testEnv.ACTOR.idFromName(actorUrl(config)));
+  return runInDurableObject(stub, async (_instance, state) =>
+    state.storage.sql
+      .exec<{ actor: string }>(`SELECT actor FROM followers ORDER BY added_at`)
+      .toArray()
+      .map(({ actor }) => actor),
+  );
+}
+
 /** A config whose unique username maps to a fresh, isolated Durable Object. */
 function makeConfig(
   overrides: Partial<ActivityPubConfig> = {},
@@ -752,12 +763,8 @@ describe("inbox", () => {
     );
     expect(res.status).toBe(202);
 
-    // The shared inbox routes to the single actor's DO, so the follower lands
-    // in that actor's followers collection.
-    const followers = (await (
-      await handler(new Request(`${actorUrl(config)}/followers`), testEnv, ctx)
-    ).json()) as Record<string, unknown>;
-    expect(followers.totalItems).toBe(1);
+    // The shared inbox routes to the single actor's DO.
+    expect(await storedFollowers(config)).toEqual([REMOTE]);
   });
 
   it("rejects a GET on the shared inbox with 405", async () => {
@@ -879,15 +886,26 @@ describe("inbox", () => {
     const second = await post(); // the same follow again: still one follower
     expect(second.status).toBe(202);
 
-    const followers = (await (
-      await handler(
-        new Request(`${actorUrl(config)}/followers?page=1`),
-        testEnv,
-        ctx,
-      )
-    ).json()) as Record<string, unknown>;
-    expect(followers.totalItems).toBe(1);
-    expect(followers.orderedItems).toEqual([REMOTE]);
+    expect(await storedFollowers(config)).toEqual([REMOTE]);
+    // The public collection names only who the owner accepted.
+    const followers = async () =>
+      (await (
+        await handler(
+          new Request(`${actorUrl(config)}/followers?page=1`),
+          testEnv,
+          ctx,
+        )
+      ).json()) as Record<string, unknown>;
+    expect(await followers()).toMatchObject({ totalItems: 0 });
+    expect((await followers()).orderedItems ?? []).toEqual([]);
+    const stub = testEnv.ACTOR.get(testEnv.ACTOR.idFromName(actorUrl(config)));
+    await runInDurableObject(stub, async (_instance, state) => {
+      state.storage.sql.exec(`UPDATE followers SET accepted_at = 1`);
+    });
+    expect(await followers()).toMatchObject({
+      totalItems: 1,
+      orderedItems: [REMOTE],
+    });
   });
 
   it("does not unfollow on an Undo of a non-Follow activity", async () => {
@@ -909,16 +927,7 @@ describe("inbox", () => {
         testEnv,
         ctx,
       );
-    const followers = async () =>
-      (
-        (await (
-          await handler(
-            new Request(`${actorUrl(config)}/followers`),
-            testEnv,
-            ctx,
-          )
-        ).json()) as Record<string, unknown>
-      ).totalItems;
+    const followers = async () => (await storedFollowers(config)).length;
 
     await send({
       id: "https://remote.example/act/follow",
@@ -971,15 +980,7 @@ describe("a second follow with the id of the first", () => {
         testEnv,
         ctx,
       );
-    const followers = async () => {
-      const res = await handler(
-        new Request(`${me}/followers?page=1`),
-        testEnv,
-        ctx,
-      );
-      const page = (await res.json()) as { orderedItems?: string[] };
-      return page.orderedItems ?? [];
-    };
+    const followers = () => storedFollowers(config);
     return { me, send, followers };
   }
 
