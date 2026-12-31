@@ -229,7 +229,8 @@ export interface Store {
    * Copy the record of `from` to `to` in one transaction, and replace what was
    * at `to`. Returns the new ETag, or `null` if `from` does not exist. A blob is
    * content-addressed, so the copy points at the same R2 object: no byte is read
-   * or written, and the call needs no R2 request.
+   * or written, and the call needs no R2 request. A blob from before the store
+   * kept a `size` has size 0, and so has its copy.
    */
   copy(from: string, to: string): string | null;
 
@@ -239,6 +240,8 @@ export interface Store {
    * all. A throw rolls everything back and propagates, also when `fn` caught the
    * error of one write and went on. `fn` must not be async: {@link Store.putBlob}
    * writes to R2 first, so it can't take part.
+   * @throws {TypeError} if `fn` returns a promise. Its writes until then are
+   * rolled back.
    */
   transaction<T>(fn: () => T): T;
 
@@ -303,6 +306,10 @@ interface ResourceRow {
   readonly blobKey: string | null;
   readonly size: number;
   readonly modifiedAt: number;
+}
+
+function isThenable(value: unknown): value is PromiseLike<unknown> {
+  return typeof (value as PromiseLike<unknown> | null)?.then === "function";
 }
 
 /**
@@ -902,7 +909,17 @@ export function createStore(
     },
 
     transaction(fn) {
-      return atomic(fn);
+      return atomic(() => {
+        const result = fn();
+        if (isThenable(result)) {
+          // Nobody gets this promise, so its rejection has no other handler.
+          result.then(undefined, () => undefined);
+          throw new TypeError(
+            "@dwk/store: the function of `transaction` must be synchronous",
+          );
+        }
+        return result;
+      });
     },
 
     collectOrphans(limit = 100) {

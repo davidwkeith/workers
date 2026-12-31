@@ -639,6 +639,22 @@ describe("@dwk/store transaction", () => {
       expect(store.head("/a")).toBeNull();
     });
   });
+
+  it("refuses an async function and rolls its first writes back", async () => {
+    await withStore(async ({ store }) => {
+      expect(() =>
+        store.transaction(async () => {
+          store.writeQuads("/a", QUADS);
+          await Promise.resolve();
+          throw new Error("late");
+        }),
+      ).toThrow(TypeError);
+      expect(store.head("/a")).toBeNull();
+      await Promise.resolve();
+      store.transaction(() => store.writeQuads("/b", QUADS));
+      expect(store.head("/b")).not.toBeNull();
+    });
+  });
 });
 
 describe("@dwk/store resurrection cancels a forwarded GC row", () => {

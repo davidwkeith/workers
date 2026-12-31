@@ -47,7 +47,7 @@ unit-testable.
   points at the same content-addressed R2 object. `transaction` runs several
   writes as **one SQLite transaction**, so that `solid-pod` can replace a whole
   collection or leave it as it was. A failed write in it rolls all of it back,
-  also when the caller caught the error.
+  also when the caller caught the error. An async function is refused.
 - Track **per-resource byte size and last-modified time** (`ResourceMeta.size` /
   `modifiedAt`, refreshed on every write), so consumers like the WebDAV façade
   can serve real `getcontentlength` / `getlastmodified` PROPFIND properties
