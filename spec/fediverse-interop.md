@@ -271,9 +271,13 @@ the clients:
   `unlisted`; an unlisted entry gives an unlisted copy. Any other value gets no
   copy, with the log event `micropub.syndicate.rejected`, and there is no copy
   later when the entry opens. An update after which the entry is not open
-  retracts the copies like a delete and takes them out of `syndication`; one that
-  failed stays there, and the next update tries again. A copy that was still on
-  its way during a delete or such an update is retracted when it is recorded. An
+  retracts the copies like a delete. A copy that is retracted goes out of
+  `syndication`, also on a deleted entry; one that failed stays there. A copy that was still on its way during a delete or such an
+  update is retracted when it is recorded. The copies to retract are recorded in
+  D1 with the delete or the update. One that failed is tried again, after a
+  minute at first and then later each time, at most a day apart, by the next
+  authorized Micropub request or by `createMicropubScheduled` from a Cron Trigger.
+  A post that opens again before that keeps its copy, and lists it again. An
   update from `public` to `unlisted` keeps the copy as it is.
 - **`@dwk/mcp`**: a v3 tool contribution `activitypub_publish` (write-scoped,
   distinct from the read-only `activitypub_list_inbox`) taking `PostInput`,

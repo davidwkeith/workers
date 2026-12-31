@@ -262,7 +262,9 @@ worked composition).
 
 Populated for `solid-pod` (`createSolidPodGc`) and `remotestorage`
 (`createRemoteStorageGc`), the two workers whose orphan-tracking GC needs a
-cron when `GC_DB` is bound.
+cron when `GC_DB` is bound. A job that is only an option isn't declared:
+`micropub`'s `createMicropubScheduled` does what each authorized Micropub request
+also does.
 
 ## Owner-configurable settings (`configFields`, issue #470)
 

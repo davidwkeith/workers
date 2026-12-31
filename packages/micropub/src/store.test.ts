@@ -272,5 +272,73 @@ describe("removePropertyValues", () => {
     expect(await store.removePropertyValues(url, "syndication", ["b"])).toBe(
       false,
     );
+    await store.updateProperties(url, { syndication: ["c"] }, 3);
+    await store.setDeleted(url, true, 4);
+    await store.removePropertyValues(url, "syndication", ["c"]);
+    expect((await store.getPost(url))?.properties).toEqual({});
+  });
+});
+
+describe("open retractions", () => {
+  const url = "https://example.com/retraction";
+  const DAY = 86_400;
+
+  it("gives each one to one caller, and waits longer after each try", async () => {
+    const store = createMicropubStore(harness);
+    await store.addRetractions(url, ["https://ap.example/1"], 1000);
+    expect(await store.claimRetractions(1059, 5)).toEqual([]);
+    let now = 1060;
+    const pauses: number[] = [];
+    for (let i = 0; i < 13; i++) {
+      expect(await store.claimRetractions(now, 5)).toEqual([
+        { object: "https://ap.example/1", url },
+      ]);
+      expect(await store.claimRetractions(now, 5)).toEqual([]);
+      const row = await harness.MICROPUB_DB.prepare(
+        "SELECT next_at FROM micropub_retractions",
+      ).first<{ next_at: number }>();
+      pauses.push(row!.next_at - now);
+      now = row!.next_at;
+    }
+    expect(pauses.slice(0, 3)).toEqual([120, 240, 480]);
+    expect(pauses.slice(-2)).toEqual([DAY, DAY]);
+    await store.removeRetractions(["https://ap.example/1"]);
+    expect(await store.claimRetractions(now, 5)).toEqual([]);
+  });
+
+  it("takes no more than the limit, the oldest first", async () => {
+    const store = createMicropubStore(harness);
+    await store.addRetractions(url, ["https://ap.example/b"], 2);
+    await store.addRetractions(url, ["https://ap.example/a"], 1);
+    const first = await store.claimRetractions(5000, 1);
+    expect(first.map(({ object }) => object)).toEqual(["https://ap.example/a"]);
+  });
+
+  it("go back to the post when it opens again, and only once", async () => {
+    const store = createMicropubStore(harness);
+    const url = "https://example.com/opens-again";
+    const nested = { type: ["h-cite"], properties: { url: ["https://a/"] } };
+    const copies = ["https://ap.example/x", "https://ap.example/y"];
+    const properties = { syndication: [nested, copies[0]!] };
+    await store.insertPost({ url, type: "h-entry", properties, now: 1 });
+    await store.setDeleted(url, true, 1, copies);
+    await store.setDeleted(url, false, 2);
+    const open = await store.getPost(url);
+    expect(open?.properties).toEqual({ syndication: [nested, ...copies] });
+    const due = await store.claimRetractions(5000, 5);
+    expect(due.filter((row) => row.url === url)).toEqual([]);
+    await store.updateProperties(url, { content: ["v"] }, 3);
+    expect((await store.getPost(url))?.properties).toEqual({ content: ["v"] });
+  });
+
+  it("are kept when an update of an open post finds it deleted", async () => {
+    const store = createMicropubStore(harness);
+    await store.insertPost({ url, type: "h-entry", properties: {}, now: 1 });
+    await store.setDeleted(url, true, 1, ["https://ap.example/kept"]);
+    expect(await store.updateProperties(url, {}, 2)).toBe(false);
+    const due = await store.claimRetractions(5000, 5);
+    expect(due.map(({ object }) => object)).toContain(
+      "https://ap.example/kept",
+    );
   });
 });

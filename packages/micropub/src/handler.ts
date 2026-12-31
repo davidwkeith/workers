@@ -75,6 +75,7 @@ import {
   type MediaRecord,
 } from "./media.js";
 import {
+  ownFediverseCopies,
   retractFediverseCopies,
   openVisibility,
   syndicateEntry,
@@ -1531,7 +1532,9 @@ async function recordSyndication(
     await store.addPropertyValues(url, "syndication", copies);
     const post = await store.getPost(url);
     if (!post || post.deleted || !openVisibility(post.properties)) {
-      await retractCopies(store, url, copies, config);
+      const own = ownFediverseCopies(config.fediverse!, copies);
+      await store.addRetractions(url, own, Math.floor(Date.now() / 1000));
+      await retractCopies(store, url, own, config);
     }
   } catch (err) {
     config.logger.warn("micropub.syndicate.record_failed", {
@@ -1541,24 +1544,50 @@ async function recordSyndication(
 }
 
 /**
- * Retract the fediverse copies among these `syndication` URLs, and take the
- * retracted ones off the post. One that failed stays, for the next try.
+ * Retract these fediverse copies, and take the retracted ones off the post and
+ * off the list of open retractions. The caller put them on that list, so one
+ * that failed is tried again (see `retryRetractions`).
  */
 async function retractCopies(
   store: MicropubStore,
   url: string,
-  syndication: readonly unknown[],
+  copies: readonly string[],
   config: ResolvedConfig,
 ): Promise<void> {
   const results = await retractFediverseCopies(
     config.fediverse!,
-    syndication,
+    copies,
     config.logger,
   );
   const gone = results.flatMap((r) => (r.ok ? [r.object] : []));
   if (gone.length === 0) return;
   try {
     await store.removePropertyValues(url, "syndication", gone);
+    await store.removeRetractions(gone);
+  } catch (err) {
+    config.logger.warn("micropub.syndicate.record_failed", {
+      reason: String(err),
+    });
+  }
+}
+
+/** How many open retractions one request or one cron run tries again. */
+const RETRACTIONS_PER_RUN = 5;
+
+/** Try the open retractions that are due. Non-fatal: a failure is logged. */
+async function retryRetractions(
+  store: MicropubStore,
+  config: ResolvedConfig,
+): Promise<void> {
+  if (!config.fediverse) return;
+  try {
+    const due = await store.claimRetractions(
+      Math.floor(Date.now() / 1000),
+      RETRACTIONS_PER_RUN,
+    );
+    await Promise.all(
+      due.map(({ object, url }) => retractCopies(store, url, [object], config)),
+    );
   } catch (err) {
     config.logger.warn("micropub.syndicate.record_failed", {
       reason: String(err),
@@ -1657,29 +1686,31 @@ async function doUpdate(
       throw err;
     }
   }
+  // From before the update too: the same update can take them off the post.
+  const copies =
+    config.fediverse && !openVisibility(next)
+      ? ownFediverseCopies(config.fediverse, [
+          ...new Set([
+            ...(record.properties.syndication ?? []),
+            ...(next.syndication ?? []),
+          ]),
+        ])
+      : undefined;
   const updated = await store.updateProperties(
     url,
     next,
     Math.floor(Date.now() / 1000),
+    copies,
   );
   // The post may have been deleted between the read above and this write.
   if (!updated) {
     return error("invalid_request", "no post exists at that URL", 404);
   }
   emit(config, "info", MicropubLogEvent.ActionCompleted, { action: "update" });
-  if (config.fediverse && !openVisibility(next)) {
-    // From before the update too: the same update can take them off the post.
-    const syndication = [
-      ...new Set([
-        ...(record.properties.syndication ?? []),
-        ...(next.syndication ?? []),
-      ]),
-    ];
-    if (syndication.length > 0) {
-      const retraction = retractCopies(store, url, syndication, config);
-      if (waitUntil) waitUntil(retraction);
-      else await retraction;
-    }
+  if (copies && copies.length > 0) {
+    const retraction = retractCopies(store, url, copies, config);
+    if (waitUntil) waitUntil(retraction);
+    else await retraction;
   }
   return noContent();
 }
@@ -1687,7 +1718,9 @@ async function doUpdate(
 /**
  * Soft-delete a post, and retract its fediverse copies (its `syndication`
  * URLs that are the actor's outbox objects) with a `Delete`, in the
- * background when `waitUntil` is available. Undelete does not republish them.
+ * background when `waitUntil` is available. They go on the list of open
+ * retractions with the delete, so one that fails is tried again. A second delete
+ * tries at once what is still open. Undelete does not republish them.
  * A copy of a create's still-running syndication is not recorded yet:
  * `recordSyndication` then retracts it.
  */
@@ -1703,27 +1736,27 @@ async function doDelete(
     });
     return error("invalid_request", "`url` is required for `delete`", 400);
   }
-  // Read the copies before deleting: once deleted, the post is still
-  // readable, but `post.deleted` below tells a fresh delete from a repeat.
   const post = config.fediverse ? await store.getPost(url) : null;
-  const ok = await store.setDeleted(url, true, Math.floor(Date.now() / 1000));
+  const copies = config.fediverse
+    ? ownFediverseCopies(config.fediverse, post?.properties.syndication ?? [])
+    : [];
+  const ok = await store.setDeleted(
+    url,
+    true,
+    Math.floor(Date.now() / 1000),
+    copies,
+  );
   if (!ok) return error("invalid_request", "no post exists at that URL", 404);
   emit(config, "info", MicropubLogEvent.ActionCompleted, { action: "delete" });
-  const syndication =
-    post && !post.deleted ? post.properties.syndication : undefined;
-  if (config.fediverse && syndication && syndication.length > 0) {
-    const retraction = retractFediverseCopies(
-      config.fediverse,
-      syndication,
-      config.logger,
-    );
+  if (copies.length > 0) {
+    const retraction = retractCopies(store, url, copies, config);
     if (waitUntil) waitUntil(retraction);
     else await retraction;
   }
   return noContent();
 }
 
-/** Restore a soft-deleted post. */
+/** Restore a soft-deleted post. It keeps the copies that still wait for a retraction. */
 async function doUndelete(
   url: string | undefined,
   config: ResolvedConfig,
@@ -1735,7 +1768,18 @@ async function doUndelete(
     });
     return error("invalid_request", "`url` is required for `undelete`", 400);
   }
-  const ok = await store.setDeleted(url, false, Math.floor(Date.now() / 1000));
+  // A private post or a draft must still lose its copies.
+  const post = config.fediverse ? await store.getPost(url) : null;
+  const copies =
+    config.fediverse && post && !openVisibility(post.properties)
+      ? ownFediverseCopies(config.fediverse, post.properties.syndication ?? [])
+      : undefined;
+  const ok = await store.setDeleted(
+    url,
+    false,
+    Math.floor(Date.now() / 1000),
+    copies,
+  );
   if (!ok) return error("invalid_request", "no post exists at that URL", 404);
   emit(config, "info", MicropubLogEvent.ActionCompleted, {
     action: "undelete",
@@ -1791,14 +1835,24 @@ export function createMicropub(config: MicropubConfig): MicropubHandler {
     // Micropub endpoint: GET queries, POST actions.
     if (pathname === resolved.micropubPath) {
       const store = createMicropubStore(env);
-      if (method === "GET") return handleQuery(request, env, resolved, store);
+      // Each authorized request also tries the open retractions that are due.
+      const thenRetry = async (answer: Promise<Response>) => {
+        const response = await answer;
+        if (resolved.fediverse && response.ok) {
+          ctx.waitUntil(retryRetractions(store, resolved));
+        }
+        return response;
+      };
+      if (method === "GET") {
+        return thenRetry(handleQuery(request, env, resolved, store));
+      }
       if (method === "POST") {
         // Deferred: only resolved when actually invoked (fediverse
         // syndication is requested), so a caller whose `ExecutionContext`
         // stub omits `waitUntil` — as most tests' fixtures do — never trips
         // over its absence unless it truly reaches that path.
-        return handleAction(request, env, resolved, store, (p) =>
-          ctx.waitUntil(p),
+        return thenRetry(
+          handleAction(request, env, resolved, store, (p) => ctx.waitUntil(p)),
         );
       }
       return methodNotAllowed("GET, POST, OPTIONS");
@@ -1806,6 +1860,26 @@ export function createMicropub(config: MicropubConfig): MicropubHandler {
 
     return new Response("Not Found", { status: 404 });
   };
+}
+
+/** A `scheduled`-compatible Worker handler. */
+export type MicropubScheduledHandler = (
+  controller: ScheduledController,
+  env: MicropubStoreEnv,
+  ctx: ExecutionContext,
+) => Promise<void>;
+
+/**
+ * Create the handler for a Cron Trigger that tries again to retract fediverse
+ * copies. It is optional, so `catalog.json` does not declare it: each authorized
+ * request to the Micropub endpoint does the same. With it, a copy does not wait for the next time that you post.
+ */
+export function createMicropubScheduled(
+  config: MicropubConfig,
+): MicropubScheduledHandler {
+  const resolved = resolveConfig(config);
+  return async (_controller, env) =>
+    retryRetractions(createMicropubStore(env), resolved);
 }
 
 function methodNotAllowed(allow: string): Response {
