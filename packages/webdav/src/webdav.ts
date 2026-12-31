@@ -42,6 +42,7 @@ import { isOsLitter, DEFAULT_OS_LITTER } from "./litter.js";
 import {
   effectiveTimeout,
   parseTimeoutHeader,
+  unsatisfied,
   type LockRecord,
   type LockScope,
 } from "./locks.js";
@@ -562,8 +563,8 @@ async function put(ctx: RequestContext, resolved: Resolved): Promise<Response> {
   }
   if (!(await authorize(ctx, "write"))) return problem(403, "Forbidden");
 
-  const tokens = presentedTokens(ctx.request);
-  const blocking = ctx.backend.locks.blockingLock(ctx.path, tokens);
+  const wasNew = (await ctx.backend.stat(ctx.path)) === null;
+  const blocking = lockAgainst(ctx, ctx.path, wasNew);
   if (blocking) return lockedResponse(blocking, resolved);
 
   const contentType = inferContentType(
@@ -578,8 +579,8 @@ async function put(ctx: RequestContext, resolved: Resolved): Promise<Response> {
       {
         ...preconditionsOf(ctx.request),
         // Another client can take a lock while the body arrives.
-        guard: () => {
-          const lock = ctx.backend.locks.blockingLock(ctx.path, tokens);
+        guard: (isNew = wasNew) => {
+          const lock = lockAgainst(ctx, ctx.path, isNew);
           if (lock) throw new LockedError(lock);
         },
       },
@@ -609,10 +610,7 @@ async function remove(
   if ((await ctx.backend.stat(ctx.path)) === null) {
     return problem(404, "Not found");
   }
-  const blocking = ctx.backend.locks.blockingLock(
-    ctx.path,
-    presentedTokens(ctx.request),
-  );
+  const blocking = lockAgainst(ctx, ctx.path, true);
   if (blocking) return lockedResponse(blocking, resolved);
   try {
     await ctx.backend.remove(ctx.path, preconditionsOf(ctx.request));
@@ -674,10 +672,7 @@ async function mkcol(
       collectionPath,
     );
   }
-  const blocking = ctx.backend.locks.blockingLock(
-    collectionPath,
-    presentedTokens(ctx.request),
-  );
+  const blocking = lockAgainst(ctx, collectionPath, true);
   if (blocking) return lockedResponse(blocking, resolved);
   try {
     await ctx.backend.makeCollection(collectionPath);
@@ -732,12 +727,12 @@ async function copyMove(
     (ctx.request.headers.get("overwrite") ?? "T").toUpperCase() !== "F";
 
   // MOVE mutates the source; both verbs mutate the destination.
-  const token = presentedTokens(ctx.request);
+  const existing = await ctx.backend.stat(destination);
   if (method === "MOVE") {
-    const srcLock = ctx.backend.locks.blockingLock(ctx.path, token);
+    const srcLock = lockAgainst(ctx, ctx.path, true);
     if (srcLock) return lockedResponse(srcLock, resolved);
   }
-  const dstLock = ctx.backend.locks.blockingLock(destination, token);
+  const dstLock = lockAgainst(ctx, destination, existing === null);
   if (dstLock) return lockedResponse(dstLock, resolved);
 
   const okSource =
@@ -747,7 +742,6 @@ async function copyMove(
   const okDest = await authorize({ ...ctx, path: destination }, "write");
   if (!okSource || !okDest) return problem(403, "Forbidden");
 
-  const existing = await ctx.backend.stat(destination);
   if (existing !== null && !overwrite)
     return problem(412, "Destination exists");
 
@@ -1155,6 +1149,12 @@ async function lock(
     throw error;
   }
 
+  // A LOCK of an unmapped URL adds a member to the parent collection.
+  if ((await ctx.backend.stat(ctx.path)) === null) {
+    const blocking = parentLock(ctx, ctx.path);
+    if (blocking) return lockedResponse(blocking, resolved);
+  }
+
   const result = ctx.backend.locks.acquire({
     path: ctx.path,
     depth: info.depth,
@@ -1273,6 +1273,34 @@ function lockDiscovery(
 /** The standalone `<D:prop>` document a LOCK response returns (RFC 4918 §9.10). */
 function lockProp(locks: readonly LockRecord[], resolved: Resolved): string {
   return `<D:prop xmlns:D="DAV:">${lockDiscovery(locks, resolved)}</D:prop>`;
+}
+
+/**
+ * The lock that stops this request from a change to `path`, or `null`.
+ * `isMembership`: the change adds `path` to its parent collection, or removes it.
+ */
+function lockAgainst(
+  ctx: RequestContext,
+  path: string,
+  isMembership: boolean,
+): LockRecord | null {
+  return (
+    ctx.backend.locks.blockingLock(path, presentedTokens(ctx.request)) ??
+    (isMembership ? parentLock(ctx, path) : null)
+  );
+}
+
+/**
+ * The lock on the parent collection that stops this request from adding or
+ * removing `path`, or `null`: a write lock on a collection protects the list of
+ * its members, with `Depth: 0` too (RFC 4918 §7.4).
+ */
+function parentLock(ctx: RequestContext, path: string): LockRecord | null {
+  const parent = path.slice(0, path.lastIndexOf("/", path.length - 2) + 1);
+  return unsatisfied(
+    ctx.backend.locks.locksOn(parent),
+    presentedTokens(ctx.request),
+  );
 }
 
 /** A `423 Locked` carrying the offending lock token (RFC 4918 §10.6). */

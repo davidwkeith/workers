@@ -111,7 +111,7 @@ function pathDepth(path: string): number {
  * The first of `locks` that no submitted token satisfies. Locks are grouped by
  * locked path: any one token of a group satisfies it.
  */
-function unsatisfied(
+export function unsatisfied(
   locks: readonly LockRecord[],
   submittedTokens: readonly string[],
 ): LockRecord | null {
@@ -226,7 +226,9 @@ export class LockStore {
   /**
    * As {@link blockingLock}, for a write that changes `path` and none of its
    * members, such as a Solid write of a container's own triples: a lock on a
-   * descendant does not block it.
+   * descendant does not block it. Call it with the parent collection too when the
+   * write adds or removes `path`: a lock on a collection, `Depth: 0` included,
+   * protects the list of its members (RFC 4918 §7.4).
    */
   governingLock(
     path: string,

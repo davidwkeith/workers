@@ -48,6 +48,7 @@ libraries [`@dwk/dpop`](../dpop) (edge DPoP validation), [`@dwk/rdf`](../rdf)
   mint/list/revoke endpoint for those app-passwords. Both share the Solid
   door's consistency domain — while a WebDAV client holds a `LOCK`, a Solid write
   to that resource gets `423 Locked`, unless its `If:` header has the lock token.
+  A lock on a container also stops a write that adds or removes a member.
   A write to an `.acl` is never locked out.
 
 v1 is a **Resource Server only** (no OIDC OP) and runs **one Durable Object per

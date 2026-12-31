@@ -42,7 +42,9 @@ gives the user a way to touch their files from hardware they already own.
 - **`LockStore`** — exclusive write locks in DO SQLite: `opaquelocktoken:<uuid>`
   tokens, `Depth: 0` resource and **bounded** `Depth: infinity` collection locks
   (forbidden on the storage root and above a configurable depth),
-  refresh/unlock, and opportunistic expiry pruning. (spec §2)
+  refresh/unlock, and opportunistic expiry pruning. A lock on a collection, with
+  `Depth: 0` too, also stops a client without the token from adding or removing a
+  member. (spec §2)
 - **`CredentialStore`** — app-password persistence (hash-only) with
   per-credential failed-attempt throttling and constant-time verification.
   (spec §1)

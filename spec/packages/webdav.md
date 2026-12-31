@@ -103,6 +103,13 @@ the entire point of this package — need **Class 2** (`LOCK`/`UNLOCK`).
   **forbidden on the storage root** and rejected (`403`) above a configurable
   depth/subtree-size boundary; within the bound they are permitted for the
   collection-move case OS clients occasionally need.
+- **A lock on a collection protects the list of its members**, with `Depth: 0`
+  too ([RFC 4918 §7.4](https://www.rfc-editor.org/rfc/rfc4918#section-7.4)). A
+  request that adds a member (`PUT`, `MKCOL`, `COPY`, `MOVE`, or `LOCK` of a new
+  name) or removes one (`DELETE`, `MOVE`) needs the token of a lock on the parent
+  collection. The client sends it in a tagged list, `If: </dir/> (<token>)`,
+  because the lock does not cover the member itself. With `Depth: 0`, a write to
+  a member that is there does not need it.
 - A lock is `(resource path, depth, owner href, lock token, WebID, expiry)`. The
   token is an unguessable `opaquelocktoken:<uuid>` URI. A default timeout with a
   hard cap; `LOCK` with no body **refreshes** an existing lock.

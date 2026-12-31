@@ -103,7 +103,9 @@ Durable Object.
   submits the lock token in an `If:` header. The check comes before the body is
   read, and again in the write transaction before the DPoP `jti` is consumed. The
   whole `If:` header is a precondition, as on the WebDAV door: `412` when it is
-  false, `400` when it does not parse. A lock on a member does not
+  false, `400` when it does not parse. A lock on a container, with `Depth: 0`
+  too, also governs a write that adds a member to it or removes one, and this
+  includes the missing containers that a `PUT` makes. A lock on a member does not
   block a write to its container. An `.acl` is exempt: a lock MUST NOT keep an
   owner from changing who has access.
 
