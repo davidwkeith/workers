@@ -1,5 +1,31 @@
 # @dwk/conformance-target
 
+## 1.0.0-beta.23
+
+### Patch Changes
+
+- Updated dependencies [051ecf3]
+- Updated dependencies [6b21a1b]
+- Updated dependencies [33cb3c1]
+- Updated dependencies [a531731]
+- Updated dependencies [c5b94db]
+- Updated dependencies [5b2586b]
+- Updated dependencies [c34adc9]
+- Updated dependencies [f1fbc2a]
+- Updated dependencies [31d8932]
+- Updated dependencies [f1fbc2a]
+- Updated dependencies [d8b0fb5]
+- Updated dependencies [9587fc4]
+- Updated dependencies [14d707d]
+- Updated dependencies [58fa599]
+- Updated dependencies [b54e0c3]
+- Updated dependencies [b1a1204]
+  - @dwk/activitypub@1.0.0-beta.36
+  - @dwk/mastodon-api@1.0.0-beta.16
+  - @dwk/atproto-pds@1.0.0-beta.6
+  - @dwk/micropub@1.0.0-beta.13
+  - @dwk/solid-pod@1.0.0-beta.11
+
 ## 1.0.0-beta.22
 
 ### Patch Changes

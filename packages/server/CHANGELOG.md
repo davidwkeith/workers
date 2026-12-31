@@ -1,5 +1,23 @@
 # @dwk/server
 
+## 1.0.0-beta.7
+
+### Minor Changes
+
+- 5b2586b: - `com.atproto.server.deleteSession` ends a session. A change of the configured password ends all of them.
+  - `refreshSession` gives a new refresh token each time. The one before it works for 2 hours more.
+  - `createSession` has a limit for wrong passwords: 10 in 5 minutes from one address, and 1000 from all addresses.
+  - `@dwk/server`: `clientAddressHeader` names the header in which your proxy gives the address of the client. The handlers get it as `cf-connecting-ip`, and never the one that a client sends.
+
+  What to do: sign in again one time after the update, because the older tokens name no session.
+
+### Patch Changes
+
+- 876d5fb: The self-hosted server takes less from a request, and nothing from an example.
+
+  - `request.url` always has the configured public origin, whatever the request target is. The choice of the mount and WebSocket upgrades follow the same rule.
+  - The reference `docker-compose.yml` starts only with your own `DWK_S3_ACCESS_KEY_ID`, `DWK_S3_SECRET_ACCESS_KEY` and `DWK_TOKEN_SIGNING_KEY`, and `.env.example` leaves them empty. The ports of sqld and MinIO are open on `127.0.0.1` only.
+
 ## 1.0.0-beta.6
 
 ### Patch Changes
