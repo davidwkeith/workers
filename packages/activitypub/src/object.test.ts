@@ -4779,6 +4779,96 @@ describe("relayed-object verification", () => {
     });
   });
 
+  it.each([
+    ["before the check", false],
+    ["after the check", true],
+  ])("keeps a post that a second group relays %s", async (_name, isLate) => {
+    const { username, stub } = freshUser();
+    const second = "https://lemmy.example/c/second";
+    await runInDurableObject(stub, async (instance, state) => {
+      const id = await seedRelayed(instance, state, username);
+      state.storage.sql.exec(
+        `INSERT INTO following (actor, state, added_at, actor_type)
+           VALUES (?, 'accepted', 1, 'Group')`,
+        second,
+      );
+      if (isLate) await verifyWith(instance, username, POST);
+      await instance.fetch(
+        signedInboxRequest(
+          username,
+          {
+            ...groupAnnounce("Create", id, POST),
+            id: `${second}/activities/1`,
+            actor: second,
+          },
+          second,
+        ),
+      );
+      expect(counts(state, "verify_queue")).toBe(isLate ? 0 : 1);
+      // As an older version left it: one more check of the same activity.
+      state.storage.sql.exec(
+        `INSERT INTO verify_queue (activity_id, target, expect, attempts, next_at)
+           VALUES (?, ?, 'present', 0, 1)`,
+        id,
+        POST.id,
+      );
+      await verifyWith(instance, username, POST);
+      expect(
+        state.storage.sql
+          .exec(`SELECT relayed_by, verify_state FROM inbox WHERE id = ?`, id)
+          .toArray(),
+      ).toEqual([{ relayed_by: GROUP, verify_state: "verified" }]);
+      expect(counts(state, "verify_queue")).toBe(0);
+    });
+  });
+
+  it("keeps the author's own copy when it arrives during the check", async () => {
+    const { username, iris, stub } = freshUser();
+    await runInDurableObject(stub, async (instance, state) => {
+      const id = await seedRelayed(instance, state, username);
+      await withFetch(
+        async () => {
+          await instance.fetch(
+            signedInboxRequest(
+              username,
+              { id, type: "Create", actor: AUTHOR, to: POST.to, object: POST },
+              AUTHOR,
+            ),
+          );
+          return new Response(null, { status: 404 });
+        },
+        async () => {
+          await instance.fetch(
+            new Request(`${iris.id}/__deliver`, {
+              headers: { [INTERNAL_HEADERS.config]: cfgHeader(username) },
+            }),
+          );
+        },
+      );
+      expect(
+        state.storage.sql
+          .exec(`SELECT verify_state FROM inbox WHERE id = ?`, id)
+          .toArray(),
+      ).toEqual([{ verify_state: "verified" }]);
+    });
+  });
+
+  it("deletes the row when the document has too many levels to store", async () => {
+    const { username, stub } = freshUser();
+    await runInDurableObject(stub, async (instance, state) => {
+      const id = await seedRelayed(instance, state, username);
+      let deep: unknown = 1;
+      for (let level = 0; level < 1100; level++) deep = [deep];
+      await verifyWith(instance, username, { ...POST, attachment: deep });
+      expect(
+        state.storage.sql
+          .exec(`SELECT 1 FROM inbox WHERE id = ?`, id)
+          .toArray(),
+      ).toEqual([]);
+      expect(counts(state, "verify_queue")).toBe(0);
+    });
+  });
+
   it("keeps the row pending when the origin serves a file that is no ActivityPub document", async () => {
     const { username, iris, stub } = freshUser();
     await runInDurableObject(stub, async (instance, state) => {

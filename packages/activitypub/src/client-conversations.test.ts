@@ -522,6 +522,35 @@ describe("conversations", () => {
     expect(await owner.show()).toEqual([]);
   });
 
+  it("has the author's own copy of what a group relayed before", async () => {
+    const owner = await makeReader();
+    await owner.follow(GROUP);
+    await owner.accept(GROUP);
+    await owner.sql(`UPDATE following SET actor_type = 'Group'`);
+    const id = `${ALICE}/hi`;
+    const notified = async () =>
+      (await owner.sql<{ notable: number | null }>(
+        `SELECT notable FROM inbox WHERE id = ?`,
+        `${id}/activity`,
+      ))!;
+    await owner.receive({
+      id: `${GROUP}/announce/1`,
+      type: "Announce",
+      actor: GROUP,
+      to: [PUBLIC],
+      object: {
+        id: `${id}/activity`,
+        type: "Create",
+        actor: ALICE,
+        object: { id, type: "Note", attributedTo: ALICE, content: "other" },
+      },
+    });
+    expect(await notified()).toEqual([{ notable: null }]);
+    await owner.send(ALICE, "hi");
+    expect(await owner.show()).toEqual(["*hi (alice)"]);
+    expect(await notified()).toEqual([{ notable: 1 }]);
+  });
+
   it("gives pages in both directions", async () => {
     const { send, conversations, show, direct } = await makeReader();
     for (const text of ["1", "2", "3", "4", "5"]) await send(ALICE, text);

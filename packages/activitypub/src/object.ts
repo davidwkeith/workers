@@ -3305,12 +3305,13 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     const mode = this.#verifyMode(config);
     const verifyTarget = relayedVerificationTarget(innerActivity);
     const verifiable = mode !== "off" && verifyTarget !== null;
-    await this.#storeInbox(innerActivity, {
+    const isNew = await this.#storeInbox(innerActivity, {
       relayedBy: announcer,
       verifyState: "pending",
       audienceFallback: announcer,
     });
-    if (verifiable) {
+    // The row of another group's copy is in the queue already.
+    if (verifiable && isNew) {
       // Content verifies on the next alarm tick; votes wait for the periodic
       // batched sweep unless the mode forces everything immediate.
       const isVote = innerType === "Like" || innerType === "Dislike";
@@ -3328,6 +3329,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     }
   }
 
+  /** Store an activity that arrived. Returns whether it is a new row. */
   async #storeInbox(
     activity: ActivityObject,
     relay?: {
@@ -3338,7 +3340,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       /** Audience recorded when the activity itself names none (the group). */
       audienceFallback: string;
     },
-  ): Promise<void> {
+  ): Promise<boolean> {
     const id =
       typeof activity.id === "string" ? activity.id : crypto.randomUUID();
     // Classification only (object type + community audience) so reads can
@@ -3347,7 +3349,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     const { objectType, audience } = classifyActivity(activity);
     const type = typeof activity.type === "string" ? activity.type : null;
     // The author's own copy comes in place of the one that a group relayed.
-    if (!relay && this.#confirmRelayed(id, activity)) return;
+    if (!relay && this.#confirmRelayed(id, activity, true)) return false;
     const receivedAt = Date.now();
     const target = interactionTarget(activity);
     const [stored] = this.#sql
@@ -3384,6 +3386,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     }
     if (stored) this.#streamReceived(stored.seq, [actor, relay?.relayedBy]);
     await this.#armAlarm();
+    return !!stored;
   }
 
   /**
@@ -10585,6 +10588,11 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         this.#rescheduleOrDrop("verify_queue", row.seq, row.attempts);
         continue;
       }
+      // The author's own copy can arrive during the fetch, and settles it.
+      if (!this.#relayedActivity(row.activity_id)) {
+        this.#sql.exec(`DELETE FROM verify_queue WHERE seq = ?`, row.seq);
+        continue;
+      }
       const gone = response.status === 404 || response.status === 410;
       if (row.expect === "gone") {
         if (gone) {
@@ -10619,7 +10627,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         }
         const relayed = this.#relayedActivity(row.activity_id);
         const confirmed =
-          relayed && sameOrigin(served, row.target)
+          relayed && sameOrigin(served, row.target) && !isTooDeep(doc)
             ? confirmedActivity(
                 relayed,
                 row.target,
@@ -10627,7 +10635,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
               )
             : undefined;
         if (confirmed) {
-          this.#confirmRelayed(row.activity_id, confirmed);
+          this.#confirmRelayed(row.activity_id, confirmed, false);
         } else {
           this.#dropRelayedRow(row.seq, row.activity_id);
         }
@@ -10872,11 +10880,12 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
   }
 
   /**
-   * Queue the push of a new `inbox` row, when it is a notification. It waits as
+   * Queue the push of an `inbox` row, when it is a notification. It waits as
    * long as the fetch of the actor's profile, which gives the name to show.
    */
   #queuePush(seq: number, activity: ActivityObject): void {
-    if (!this.#config?.webPush) return;
+    // The alarm confirms relayed posts, perhaps with no config.
+    if (this.#config ? !this.#config.webPush : !this.#kvGet("webPush")) return;
     const listed = this.#notificationType(seq, activity);
     if (!listed) return;
     const actor = actorIri(activity.actor);
@@ -11152,32 +11161,53 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
 
   /**
    * Keep `activity`, which came from its author's own server, in place of the
-   * copy that a group relayed. Returns whether there was such a copy.
+   * copy that a group relayed. Returns whether there was such a copy. With
+   * `isDelivered`, the author sent it to the owner, so it can be a direct post.
    */
-  #confirmRelayed(activityId: string, activity: ActivityObject): boolean {
+  #confirmRelayed(
+    activityId: string,
+    activity: ActivityObject,
+    isDelivered: boolean,
+  ): boolean {
+    const relayed = this.#relayedActivity(activityId);
+    if (!relayed) return false;
     const { objectType, audience } = classifyActivity(activity);
-    const [row] = this.#sql
-      .exec<{ seq: number; received_at: number }>(
+    const target = interactionTarget(activity);
+    const { seq } = this.#sql
+      .exec<{ seq: number }>(`SELECT seq FROM inbox WHERE id = ?`, activityId)
+      .one();
+    const wasNotification = this.#notificationType(seq, relayed) !== null;
+    const { received_at: receivedAt } = this.#sql
+      .exec<{ received_at: number }>(
         `UPDATE inbox
             SET json = ?, object_type = ?, audience = COALESCE(?, relayed_by),
-                target = ?, verify_state = 'verified'
-          WHERE id = ? AND verify_state = 'pending'
-          RETURNING seq, received_at`,
+                target = ?, dismissed_at = COALESCE(dismissed_at, ?),
+                verify_state = 'verified'
+          WHERE seq = ?
+          RETURNING received_at`,
         JSON.stringify(activity),
         objectType ?? null,
         audience ?? null,
-        interactionTarget(activity) ?? null,
-        activityId,
+        target ?? null,
+        target && this.#isThreadMuted(target) ? Date.now() : null,
+        seq,
       )
-      .toArray();
-    if (!row) return false;
+      .one();
     this.#sql.exec(
       `DELETE FROM verify_queue WHERE activity_id = ?`,
       activityId,
     );
-    this.#forgetHashtags(row.seq);
-    this.#indexHashtags(0, row.seq, row.received_at, activity);
+    this.#markNotable("seq = ?", seq);
+    this.#forgetHashtags(seq);
+    this.#indexHashtags(0, seq, receivedAt, activity);
+    if (isDelivered) this.#keepDirectPost(0, seq, receivedAt, activity);
     this.#keepQuote(activity, false);
+    // The owner heard of it before when the group's copy named them too.
+    if (!wasNotification) {
+      this.#applyNotificationPolicy(seq, activity);
+      this.#queuePush(seq, activity);
+      this.#tellApps(() => this.#streamNotification(seq));
+    }
     return true;
   }
 
@@ -11189,11 +11219,11 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     this.#sql.exec(`DELETE FROM verify_queue WHERE seq = ?`, seq);
   }
 
-  /** A refuted relayed activity: remove it and count the failure. */
+  /** A refuted relayed activity: remove it while in doubt, and count the failure. */
   #dropRelayedRow(seq: number, activityId: string): void {
     const dropped = this.#sql
       .exec<{ seq: number; received_at: number; type: string; actor: string }>(
-        `DELETE FROM inbox WHERE id = ?
+        `DELETE FROM inbox WHERE id = ? AND verify_state = 'pending'
            RETURNING seq, received_at, ${INBOX_TYPE} AS type, ${INBOX_ACTOR} AS actor`,
         activityId,
       )
