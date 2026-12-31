@@ -1,8 +1,6 @@
 /**
- * Stop the queued work of every actor DO of this test file.
- *
- * All actors of a file share one global `fetch`. So the alarm of an actor from
- * an earlier test can add its requests to a test that counts all of them.
+ * Stop the queued work of every actor DO of this test file. `clear-alarms.ts`
+ * calls it at the end of each file.
  */
 import { env, listDurableObjectIds, runInDurableObject } from "cloudflare:test";
 

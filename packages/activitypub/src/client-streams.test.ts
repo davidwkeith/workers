@@ -695,6 +695,8 @@ describe("live updates", () => {
           attributedTo: GROUP,
         }),
       });
+      await site.sql(`UPDATE actor_profile_queue SET next_at = 1`);
+      await runDurableObjectAlarm(site.stub);
       expect(await app.nextIs("update")).toMatchObject({
         content: "<p>Meow</p>",
         account: { display_name: "Cats" },

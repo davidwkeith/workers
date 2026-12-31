@@ -25,6 +25,11 @@ export default defineConfig({
     name: "@dwk/activitypub",
     // No real network in tests: see test/no-network.ts at the repo root.
     // No alarm left armed after a file: see test/clear-alarms.ts (#604).
-    setupFiles: ["../../test/no-network.ts", "./test/clear-alarms.ts"],
+    // No alarm that fires in a later test: see test/hold-alarms.ts.
+    setupFiles: [
+      "../../test/no-network.ts",
+      "./test/clear-alarms.ts",
+      "./test/hold-alarms.ts",
+    ],
   },
 });
