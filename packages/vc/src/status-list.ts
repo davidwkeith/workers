@@ -19,6 +19,7 @@ import { toXsdDateTime } from "./datetime.js";
 import type { JcsValue } from "./jcs.js";
 import type { JsonObject } from "./data-integrity.js";
 import { decodeMultibase, encodeMultibaseBase64url } from "./multibase.js";
+import { ensureTables, makeTables, readRows } from "./schema.js";
 
 /**
  * The minimum bitstring length the spec mandates (131,072 bits / 16 KB), chosen
@@ -304,28 +305,30 @@ export function createVcStatusStore(env: VcStatusStoreEnv): VcStatusStore {
   const db = env.VC_STATUS_DB;
 
   return {
-    async init() {
-      for (const ddl of SCHEMA) await db.prepare(ddl).run();
-    },
+    init: () => makeTables(db, SCHEMA),
 
     async allocateIndex(listId, statusPurpose) {
       // Atomically bump the per-list counter and read it back, so concurrent
       // allocations never hand out the same index.
-      const row = await db
-        .prepare(
-          `INSERT INTO status_allocations (list_id, status_purpose, next_index)
+      const [row] = await readRows<{ next_index: number }>(
+        db,
+        SCHEMA,
+        db
+          .prepare(
+            `INSERT INTO status_allocations (list_id, status_purpose, next_index)
              VALUES (?, ?, 1)
            ON CONFLICT (list_id, status_purpose)
              DO UPDATE SET next_index = next_index + 1
            RETURNING next_index`,
-        )
-        .bind(listId, statusPurpose)
-        .first<{ next_index: number }>();
+          )
+          .bind(listId, statusPurpose),
+      );
       // next_index now points past the allocated slot; the slot is one below.
       return (row?.next_index ?? 1) - 1;
     },
 
     async setStatus(listId, statusPurpose, index, value) {
+      await ensureTables(db, SCHEMA);
       // Only set (value-1) bits are stored; clearing a bit deletes the row so the
       // table stays sparse (one row per set bit) rather than accumulating
       // value-0 tombstones. `getStatus`/`setIndices` already treat a missing row
@@ -352,6 +355,8 @@ export function createVcStatusStore(env: VcStatusStoreEnv): VcStatusStore {
     },
 
     async getStatus(listId, statusPurpose, index) {
+      // Does not make the tables: a status that cannot be read MUST be an error,
+      // and in an empty table each credential would read as not revoked.
       const row = await db
         .prepare(
           `SELECT value FROM status_entries
@@ -363,15 +368,18 @@ export function createVcStatusStore(env: VcStatusStoreEnv): VcStatusStore {
     },
 
     async setIndices(listId, statusPurpose) {
-      const result = await db
-        .prepare(
-          `SELECT idx FROM status_entries
+      const rows = await readRows<{ idx: number }>(
+        db,
+        SCHEMA,
+        db
+          .prepare(
+            `SELECT idx FROM status_entries
            WHERE list_id = ? AND status_purpose = ? AND value = 1
            ORDER BY idx ASC`,
-        )
-        .bind(listId, statusPurpose)
-        .all<{ idx: number }>();
-      return (result.results ?? []).map((r) => r.idx);
+          )
+          .bind(listId, statusPurpose),
+      );
+      return rows.map((row) => row.idx);
     },
   };
 }
