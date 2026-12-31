@@ -183,17 +183,28 @@ async function issueToken(
   clientId: string,
   scope: string,
   accountId: string | null,
+  code?: string,
 ): Promise<Response> {
   const accessToken = randomToken();
   const createdAt = Math.floor(Date.now() / 1000);
-  await store.saveToken({
-    tokenHash: await sha256Hex(accessToken),
-    clientId,
-    scope,
-    accountId,
-    createdAt,
-    revoked: false,
-  });
+  const isSaved = await store.saveToken(
+    {
+      tokenHash: await sha256Hex(accessToken),
+      clientId,
+      scope,
+      accountId,
+      createdAt,
+      revoked: false,
+    },
+    code,
+  );
+  if (!isSaved) {
+    return tokenError(
+      400,
+      "invalid_grant",
+      "the owner ended the access of this app",
+    );
+  }
   return Response.json({
     access_token: accessToken,
     token_type: "Bearer",
@@ -253,7 +264,13 @@ export async function handleToken(ctx: RouteContext): Promise<Response> {
     }
   }
 
-  return issueToken(store, client.clientId, record.scope, OWNER_ACCOUNT_ID);
+  return issueToken(
+    store,
+    client.clientId,
+    record.scope,
+    OWNER_ACCOUNT_ID,
+    record.code,
+  );
 }
 
 /**

@@ -104,6 +104,28 @@ describe("filterResults", () => {
     ]);
   });
 
+  it("takes the first keyword of two that match at the same place", () => {
+    const match = (...keywords: string[]) =>
+      filterResults(
+        activeFilters(
+          [
+            filter({
+              keywords: keywords.map((keyword, id) => ({
+                id,
+                keyword,
+                wholeWord: false,
+              })),
+            }),
+          ],
+          NOW,
+        ),
+        () => "Football",
+        ["1"],
+      )[0]?.["keyword_matches"];
+    expect(match("ball", "foot", "football")).toEqual(["Foot"]);
+    expect(match("football", "foot")).toEqual(["Football"]);
+  });
+
   it("matches a post by its id, without its text", () => {
     const filters = activeFilters(
       [filter({ statuses: [{ id: 5, statusId: "42" }] })],

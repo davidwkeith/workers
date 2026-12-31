@@ -103,8 +103,12 @@ export interface MastodonStore extends ClientStore {
    * redemption is single-use even under concurrent token requests.
    */
   redeemCode(code: string, now: number): Promise<MastodonCodeRecord | null>;
-  /** Record an issued token (hash only — never the token itself). */
-  saveToken(record: MastodonTokenRecord): Promise<void>;
+  /**
+   * Record an issued token (hash only — never the token itself). With `code`, the
+   * redeemed code that it is for, only when the owner did not end the access of
+   * the app since. Returns whether it is recorded.
+   */
+  saveToken(record: MastodonTokenRecord, code?: string): Promise<boolean>;
   /** Look up a token by its SHA-256 hash, or `null` when unknown. */
   getToken(tokenHash: string): Promise<MastodonTokenRecord | null>;
   /**
@@ -414,13 +418,15 @@ export function createMastodonStore(env: MastodonApiEnv): MastodonStore {
       };
     },
 
-    async saveToken(record) {
+    async saveToken(record, code) {
       await ensureSchema();
-      await db
+      const { meta } = await db
         .prepare(
           `INSERT INTO mastodon_tokens
              (token_hash, client_id, scope, account_id, created_at, revoked)
-           VALUES (?, ?, ?, ?, ?, ?)`,
+           SELECT ?1, ?2, ?3, ?4, ?5, ?6
+             WHERE ?7 IS NULL
+                OR EXISTS (SELECT 1 FROM mastodon_codes WHERE code = ?7)`,
         )
         .bind(
           record.tokenHash,
@@ -429,9 +435,10 @@ export function createMastodonStore(env: MastodonApiEnv): MastodonStore {
           record.accountId,
           record.createdAt,
           record.revoked ? 1 : 0,
+          code ?? null,
         )
         .run();
-      if (record.accountId !== null) return;
+      if (record.accountId !== null) return meta.changes > 0;
       await db
         .prepare(
           `DELETE FROM mastodon_tokens
@@ -442,6 +449,7 @@ export function createMastodonStore(env: MastodonApiEnv): MastodonStore {
         )
         .bind(record.clientId, MAX_APP_TOKENS)
         .run();
+      return true;
     },
 
     async getToken(tokenHash) {
@@ -507,9 +515,9 @@ export function createMastodonStore(env: MastodonApiEnv): MastodonStore {
     async revokeApp(clientId) {
       await ensureSchema();
       const [, , revoked] = await db.batch<{ token_hash: string }>([
-        // First the codes: one of them could still give a new token.
+        // Also the used codes: `saveToken` asks for the one of its token.
         db
-          .prepare("UPDATE mastodon_codes SET used = 1 WHERE client_id = ?")
+          .prepare("DELETE FROM mastodon_codes WHERE client_id = ?")
           .bind(clientId),
         db
           .prepare(

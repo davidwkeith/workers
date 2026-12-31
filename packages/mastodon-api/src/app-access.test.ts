@@ -59,6 +59,55 @@ describe("createAppAccess", () => {
     ]);
   });
 
+  it.each([
+    ["https://app.example/", "https://app.example/"],
+    ["javascript:alert(1)", null],
+    ["app.example", null],
+  ])("gives the website %j as %j", async (sent, website) => {
+    const app = await registerApp({ website: sent });
+    await store.saveToken({
+      tokenHash: "phone",
+      clientId: app.client_id,
+      scope: "read",
+      accountId: "1",
+      createdAt: 1,
+      revoked: false,
+    });
+    expect((await access.list())[0]).toMatchObject({ website });
+  });
+
+  it("records no token of a code from before the end of the access", async () => {
+    await obtainAccessToken();
+    const { clientId } = (await access.list())[0]!;
+    const code = "in use";
+    await store.saveCode({
+      code,
+      clientId,
+      redirectUri: "app://oauth-callback",
+      scope: "read",
+      codeChallenge: null,
+      expiresAt: 4_000_000_000,
+    });
+    expect(await store.redeemCode(code, 1)).not.toBeNull();
+    const save = (tokenHash: string) =>
+      store.saveToken(
+        {
+          tokenHash,
+          clientId,
+          scope: "read",
+          accountId: "1",
+          createdAt: 1,
+          revoked: false,
+        },
+        code,
+      );
+    expect(await save("before")).toBe(true);
+    await access.revoke(clientId);
+    expect(await save("after")).toBe(false);
+    expect(await store.getToken("after")).toBeNull();
+    expect(await access.list()).toEqual([]);
+  });
+
   it("ends the access of one app", async () => {
     const lost = await obtainAccessToken();
     const { clientId } = (await access.list())[0]!;

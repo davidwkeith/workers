@@ -19,8 +19,8 @@ export interface StatusFilter {
   readonly keywords: readonly {
     /** The keyword in the form of {@link folded}. */
     readonly folded: string;
-    /** It as a regular expression. */
-    readonly source: string;
+    /** It as a regular expression, made at the first text that contains it. */
+    readonly pattern: () => RegExp;
   }[];
   readonly statusIds: ReadonlySet<string>;
 }
@@ -49,12 +49,12 @@ const ENDS_WITH_WORD = new RegExp(`${WORD}$`, "u");
  * in Mastodon, that is asked only at an end that is a letter itself, so `#web`
  * and `:-)` work as whole words too.
  */
-function keywordSource(keyword: string, wholeWord: boolean): string {
+function keywordPattern(keyword: string, wholeWord: boolean): RegExp {
   const text = keyword.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&");
-  if (!wholeWord) return text;
-  const before = STARTS_WITH_WORD.test(keyword) ? `(?<!${WORD})` : "";
-  const after = ENDS_WITH_WORD.test(keyword) ? `(?!${WORD})` : "";
-  return `${before}${text}${after}`;
+  const isWordAt = (end: RegExp) => wholeWord && end.test(keyword);
+  const before = isWordAt(STARTS_WITH_WORD) ? `(?<!${WORD})` : "";
+  const after = isWordAt(ENDS_WITH_WORD) ? `(?!${WORD})` : "";
+  return new RegExp(`${before}${text}${after}`, "iu");
 }
 
 /**
@@ -73,29 +73,34 @@ export function activeFilters(
     .filter(({ expiresAt }) => expiresAt === null || expiresAt > now)
     .map((filter) => ({
       entity: filterEntity(filter),
-      keywords: filter.keywords.map(({ keyword, wholeWord }) => ({
-        folded: folded(keyword),
-        source: keywordSource(keyword, wholeWord),
-      })),
+      keywords: filter.keywords.map(({ keyword, wholeWord }) => {
+        let pattern: RegExp | undefined;
+        return {
+          folded: folded(keyword),
+          pattern: () => (pattern ??= keywordPattern(keyword, wholeWord)),
+        };
+      }),
       statusIds: new Set(filter.statuses.map(({ statusId }) => statusId)),
     }));
 }
 
 /**
- * What of the text one of the keywords matches first. Few keywords are in a
- * text, and a regular expression costs much more than a search for plain text.
- * So it has only the keywords that the text contains.
+ * What of the text one of the keywords matches first; of two at the same place,
+ * the first keyword. Few keywords are in a text, and a regular expression costs
+ * much more than a search for plain text, so only those that the text contains
+ * use theirs.
  */
 function firstMatch(
   keywords: StatusFilter["keywords"],
   text: { readonly original: string; readonly folded: string },
 ): string | undefined {
-  const contained = keywords.filter((keyword) =>
-    text.folded.includes(keyword.folded),
-  );
-  if (contained.length === 0) return undefined;
-  const pattern = contained.map(({ source }) => source).join("|");
-  return new RegExp(pattern, "iu").exec(text.original)?.[0];
+  let first: RegExpExecArray | undefined;
+  for (const keyword of keywords) {
+    if (!text.folded.includes(keyword.folded)) continue;
+    const match = keyword.pattern().exec(text.original);
+    if (match && (!first || match.index < first.index)) first = match;
+  }
+  return first?.[0];
 }
 
 /**

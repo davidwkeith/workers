@@ -116,8 +116,8 @@ else under `/api/` answers `404` with Mastodon's error shape
   name, website, scopes and last approval, and `revoke(clientId)`, which revokes
   all the tokens and codes of the app, deletes its push subscriptions, and closes
   its live connections. A deployment MUST show it only on a page of the owner,
-  and escape the name and the website, which are text from the app. The package
-  has no route for it.
+  and escape the name and the website, which are text from the app (the website is
+  an `http:` or `https:` URL, or `null`). The package has no route for it.
 
 ## Reported version
 

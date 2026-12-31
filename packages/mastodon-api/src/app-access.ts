@@ -16,7 +16,7 @@ export interface ApprovedApp {
   readonly clientId: string;
   /** What the app calls itself. It is text from the app: escape it. */
   readonly name: string;
-  /** Its website, as the app gave it, or `null`. */
+  /** Its website, an `http:` or `https:` URL, or `null`. */
   readonly website: string | null;
   /** The scopes of all its approvals together. */
   readonly scopes: readonly string[];
@@ -32,6 +32,15 @@ export interface AppAccess {
    * subscriptions and its live connections. An unknown id changes nothing.
    */
   revoke(clientId: string): Promise<void>;
+}
+
+/** Whether a value from the app is a URL that a page can link to. */
+function isWebUrl(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    URL.canParse(value) &&
+    /^https?:$/.test(new URL(value).protocol)
+  );
 }
 
 /** Fails when the `AUTH_DB` binding is missing. */
@@ -51,7 +60,7 @@ export function createAppAccess(
         apps.set(clientId, {
           clientId,
           name: typeof name === "string" ? name : clientId,
-          website: typeof website === "string" ? website : null,
+          website: isWebUrl(website) ? website : null,
           scopes: [
             ...new Set([
               ...(app?.scopes ?? []),

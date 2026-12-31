@@ -102,7 +102,8 @@ const apps = await access.list(); // clientId, name, website, scopes, approvedAt
 await access.revoke(clientId); // on every device
 ```
 
-The name and the website are text from the app: escape them.
+The name and the website are text from the app: escape them. The website is an
+`http:` or `https:` URL, or `null`.
 
 An app reads only what you approved: each route checks
 [Mastodon's scope](https://docs.joinmastodon.org/api/oauth-scopes/) for it, and
