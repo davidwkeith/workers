@@ -119,6 +119,27 @@ function putBlob(
   });
 }
 
+/** Give `FRIEND` these modes on `target`, and what is in it, with an `.acl`. */
+async function putAcl(
+  stub: DurableObjectStub<SolidPodObject>,
+  path: string,
+  target: string,
+  modes: string,
+): Promise<void> {
+  const res = await run(stub, "PUT", path, {
+    webid: OWNER,
+    jti: crypto.randomUUID(),
+    body: `@prefix acl: <http://www.w3.org/ns/auth/acl#> .
+<#friend> a acl:Authorization ;
+  acl:agent <${FRIEND}> ;
+  acl:accessTo <${BASE}${target}> ;
+  acl:default <${BASE}${target}> ;
+  acl:mode ${modes} .`,
+    headers: { "content-type": TURTLE },
+  });
+  expect(res.status).toBe(201);
+}
+
 beforeEach(async () => {
   await ensureGcSchema(harness.GC_DB!);
 });
@@ -289,6 +310,7 @@ describe("@dwk/solid-pod DO method + body handling", () => {
     const res = await run(stub, "GET", "/n.bin", { webid: OWNER });
     expect(res.status).toBe(200);
     expect(res.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(res.headers.get("content-security-policy")).toBe("sandbox");
   });
 
   it("accepts a bodyless PUT as an empty resource", async () => {
@@ -377,6 +399,41 @@ describe("@dwk/solid-pod DO POST handling", () => {
     expect(second.headers.get("location")).not.toBe(
       first.headers.get("location"),
     );
+  });
+
+  it("does not replace a resource that came while the body was read (409)", async () => {
+    const stub = freshStub();
+    let send!: ReadableStreamDefaultController<Uint8Array>;
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        send = controller;
+      },
+    });
+    const statuses = await runInDurableObject(stub, async (instance) => {
+      const late = instance.fetch(
+        buildReq("POST", "/c/", {
+          webid: OWNER,
+          jti: crypto.randomUUID(),
+          body,
+          stream: true,
+          headers: { "content-type": OCTET, slug: "report.txt" },
+        }),
+      );
+      const first = await instance.fetch(
+        buildReq("PUT", "/c/report.txt", {
+          webid: OWNER,
+          jti: crypto.randomUUID(),
+          body: "first",
+          headers: { "content-type": OCTET, "if-none-match": "*" },
+        }),
+      );
+      send.enqueue(new TextEncoder().encode("late"));
+      send.close();
+      return [first.status, (await late).status];
+    });
+    expect(statuses).toEqual([201, 409]);
+    const res = await run(stub, "GET", "/c/report.txt", { webid: OWNER });
+    expect(await res.text()).toBe("first");
   });
 
   it("creates a child container when the Link header marks it as one", async () => {
@@ -501,6 +558,96 @@ _:p a solid:InsertDeletePatch ;
       headers: { "content-type": "text/n3" },
     });
     expect(res.status).toBe(400);
+  });
+
+  /** Append `triple` as someone who only has Append, unless `webid` is given. */
+  const append = (
+    stub: DurableObjectStub<SolidPodObject>,
+    path: string,
+    triple: string,
+    webid = FRIEND,
+  ) =>
+    run(stub, "PATCH", path, {
+      webid,
+      jti: crypto.randomUUID(),
+      body: `INSERT DATA { ${triple} }`,
+      headers: { "content-type": "application/sparql-update" },
+    });
+  const TRIPLE = `<https://x/me> <http://example.org/note> "x" .`;
+
+  it("does not patch a file that is no RDF document (409)", async () => {
+    const stub = freshStub();
+    await putAcl(stub, "/photo.bin.acl", "/photo.bin", "acl:Read, acl:Append");
+    expect((await putBlob(stub, "/photo.bin", "bytes")).status).toBe(201);
+    for (const webid of [FRIEND, OWNER]) {
+      const res = await append(stub, "/photo.bin", TRIPLE, webid);
+      expect(res.status).toBe(409);
+    }
+    const file = await run(stub, "GET", "/photo.bin", { webid: OWNER });
+    expect(await file.text()).toBe("bytes");
+  });
+
+  it("does not let a patch change the members of a container (409)", async () => {
+    const stub = freshStub();
+    await putBlob(stub, "/c/own.txt", "own");
+    await putBlob(stub, "/other.txt", "other");
+    const contains = (child: string) =>
+      `<${BASE}/c/> <http://www.w3.org/ns/ldp#contains> <${BASE}${child}> .`;
+    const patch = (body: string) =>
+      run(stub, "PATCH", "/c/", {
+        webid: OWNER,
+        jti: crypto.randomUUID(),
+        body,
+        headers: { "content-type": "application/sparql-update" },
+      });
+    const statuses = [
+      await patch(`INSERT DATA { ${contains("/other.txt")} }`),
+      await patch(`DELETE DATA { ${contains("/c/own.txt")} }`),
+      await patch(`INSERT DATA { ${TRIPLE} }`),
+    ].map(({ status }) => status);
+    expect(statuses).toEqual([409, 409, 204]);
+    const listing = await run(stub, "GET", "/c/", {
+      webid: OWNER,
+      headers: { accept: "application/n-triples" },
+    });
+    const text = await listing.text();
+    expect(text).toContain(`${BASE}/c/own.txt`);
+    expect(text).not.toContain("other.txt");
+  });
+
+  it("keeps the members of a container when a body is not RDF (415)", async () => {
+    const stub = freshStub();
+    await putBlob(stub, "/c/own.txt", "own");
+    expect((await putBlob(stub, "/c/", "page")).status).toBe(415);
+    // An empty body only asks for the container, whatever its type.
+    expect((await putBlob(stub, "/c/", "")).status).toBe(204);
+    const res = await run(stub, "DELETE", "/c/", {
+      webid: OWNER,
+      jti: crypto.randomUUID(),
+    });
+    expect(res.status).toBe(409);
+  });
+
+  it("deletes the .acl and .meta of a resource with it", async () => {
+    const stub = freshStub();
+    const remove = (path: string) =>
+      run(stub, "DELETE", path, { webid: OWNER, jti: crypto.randomUUID() });
+    const read = async (path: string, webid: string) =>
+      (await run(stub, "GET", path, { webid })).status;
+    await putAcl(stub, "/n.txt.acl", "/n.txt", "acl:Read");
+    await putBlob(stub, "/n.txt", "v1");
+    await putBlob(stub, "/n.txt.meta", "about");
+    await putAcl(stub, "/c/.acl", "/c/", "acl:Read");
+    expect(await read("/n.txt", FRIEND)).toBe(200);
+    expect(await read("/c/", FRIEND)).toBe(200);
+
+    expect((await remove("/n.txt")).status).toBe(204);
+    expect((await remove("/c/")).status).toBe(204);
+    await putBlob(stub, "/n.txt", "v2");
+    await putBlob(stub, "/c/x.txt", "x");
+    expect(await read("/n.txt", FRIEND)).toBe(403);
+    expect(await read("/c/", FRIEND)).toBe(403);
+    expect(await read("/n.txt.meta", OWNER)).toBe(404);
   });
 
   it("returns 404 deleting a resource that does not exist", async () => {

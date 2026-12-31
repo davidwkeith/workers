@@ -849,6 +849,139 @@ describe("@dwk/solid-pod WebDAV door", () => {
   });
 });
 
+describe("@dwk/solid-pod WebDAV door — access rules", () => {
+  const FRIEND = "https://friend.example/profile#me";
+
+  /** The pod's Solid door: how `FRIEND` and the owner see the same files. */
+  function solidDoor(baseUrl: string) {
+    const stub = testEnv.POD.get(testEnv.POD.idFromName(baseUrl));
+    const send = (method: string, path: string, webid: string, body?: string) =>
+      stub.fetch(
+        new Request(`${baseUrl}${path}`, {
+          method,
+          headers: {
+            [INTERNAL_HEADERS.config]: JSON.stringify({ owners: [OWNER] }),
+            [INTERNAL_HEADERS.webid]: webid,
+            [INTERNAL_HEADERS.jti]: crypto.randomUUID(),
+            "content-type": "text/turtle",
+          },
+          ...(body === undefined ? {} : { body }),
+        }),
+      );
+    return {
+      /** `FRIEND` can read `target`, or nobody but the owner can. */
+      rule: async (path: string, target: string, isOpen: boolean) => {
+        const res = await send(
+          "PUT",
+          path,
+          OWNER,
+          `@prefix acl: <http://www.w3.org/ns/auth/acl#> .
+<#rule> a acl:Authorization ; acl:mode acl:Read ;
+  acl:agent <${isOpen ? FRIEND : OWNER}> ;
+  acl:accessTo <${baseUrl}${target}> ; acl:default <${baseUrl}${target}> .`,
+        );
+        expect(res.status).toBe(201);
+      },
+      friend: async (path: string) => (await send("GET", path, FRIEND)).status,
+      acl: async (path: string) => (await send("GET", path, OWNER)).text(),
+      remove: (path: string) => send("DELETE", path, OWNER),
+    };
+  }
+
+  /** `/open/`, which `FRIEND` can read, with a folder and a file that they can't. */
+  async function withRules(
+    fn: (c: Caller, door: ReturnType<typeof solidDoor>) => Promise<void>,
+  ): Promise<void> {
+    await withPod(RW, async (caller) => {
+      const { call, baseUrl } = caller;
+      const door = solidDoor(baseUrl);
+      await call("MKCOL", "/open/");
+      await call("MKCOL", "/open/diary/");
+      await call("PUT", "/open/diary/1.txt", { body: "private" });
+      await call("PUT", "/open/note.txt", { body: "private" });
+      await call("PUT", "/open/free.txt", { body: "for all" });
+      await door.rule("/open/.acl", "/open/", true);
+      await door.rule("/open/diary/.acl", "/open/diary/", false);
+      await door.rule("/open/note.txt.acl", "/open/note.txt", false);
+      expect(await door.friend("/open/free.txt")).toBe(200);
+      expect(await door.friend("/open/diary/1.txt")).toBe(403);
+      expect(await door.friend("/open/note.txt")).toBe(403);
+      await fn(caller, door);
+    });
+  }
+
+  const to = (baseUrl: string, path: string) => ({
+    headers: { destination: `${baseUrl}${path}` },
+  });
+
+  it("keeps the rules of a destination that is replaced", async () => {
+    await withRules(async ({ call, baseUrl }, door) => {
+      for (const method of ["COPY", "MOVE"]) {
+        const res = await call(
+          method,
+          "/open/free.txt",
+          to(baseUrl, "/open/note.txt"),
+        );
+        expect(res.status).toBe(204);
+        expect(await door.friend("/open/note.txt")).toBe(403);
+      }
+      for (const method of ["COPY", "MOVE"]) {
+        await call("MKCOL", "/open/album/");
+        await call("PUT", "/open/album/1.txt", { body: "for all" });
+        const res = await call(
+          method,
+          "/open/album/",
+          to(baseUrl, "/open/diary/"),
+        );
+        expect(res.status).toBe(204);
+        expect(await door.friend("/open/diary/1.txt")).toBe(403);
+      }
+    });
+  });
+
+  it("DELETEs the rules of a file with it", async () => {
+    await withRules(async ({ call }, door) => {
+      expect((await call("DELETE", "/open/note.txt")).status).toBe(204);
+      await call("PUT", "/open/note.txt", { body: "for all" });
+      expect(await door.friend("/open/note.txt")).toBe(200);
+    });
+  });
+
+  it("copies and lists only what is directly in a collection", async () => {
+    await withPod(RW, async ({ call, baseUrl }) => {
+      await call("MKCOL", "/share/");
+      await call("PUT", "/secret.txt", { body: "secret" });
+      const stub = testEnv.POD.get(testEnv.POD.idFromName(baseUrl));
+      const iri = (value: string) =>
+        ({ termType: "NamedNode", value }) as const;
+      await runInDurableObject(stub, (_instance, state) => {
+        const store = createStore(state, testEnv);
+        store.patchQuads("/share/", {
+          deletes: [],
+          inserts: ["/secret.txt", "/share/"].map((child) => ({
+            subject: iri(`${baseUrl}/share/`),
+            predicate: iri("http://www.w3.org/ns/ldp#contains"),
+            object: iri(`${baseUrl}${child}`),
+            graph: { termType: "DefaultGraph", value: "" } as const,
+          })),
+        });
+      });
+      const list = await call("PROPFIND", "/share/", {
+        headers: { depth: "1" },
+      });
+      expect(await list.text()).not.toContain("secret");
+      const res = await call("COPY", "/share/", to(baseUrl, "/public/"));
+      expect(res.status).toBe(201);
+      const keys = await runInDurableObject(stub, (_instance, state) =>
+        createStore(state, testEnv)
+          .list("/public/")
+          .map(({ key }) => key),
+      );
+      expect(keys).toEqual(["/public/"]);
+    });
+  });
+});
+
 describe("@dwk/solid-pod WebDAV door — dead properties (spec §4)", () => {
   const NS = "http://example.com/neon/litmus/";
   const PATCH =

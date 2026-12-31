@@ -538,6 +538,10 @@ async function read(ctx: RequestContext, headOnly: boolean): Promise<Response> {
     "Content-Length": String(stat.contentLength),
     "Last-Modified": new Date(stat.lastModified).toUTCString(),
     "Accept-Ranges": "bytes",
+    // The writer chose the type, and the file can be on the address of a site: a
+    // browser that opens it gives it an origin of its own, and runs no script.
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox",
   };
   if (headOnly) return dav(null, 200, headers);
   const body = await ctx.backend.read(ctx.path);

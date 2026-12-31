@@ -66,6 +66,10 @@ Durable Object.
   1. Evaluate `solid:where` against the current graph. **No exact bind → 409.**
   2. Apply `deletes`, then `inserts`, **in one SQLite transaction.**
 - Minimal match semantics only — this is **not** a SPARQL engine.
+- A resource that is not stored as RDF, and a patch that adds or removes an
+  `ldp:contains` of the container itself, give **`409`**: the server alone manages
+  the members of a container. For the same reason, a body that is not RDF gives
+  **`415`** on a container, unless it is empty.
 - **Bounded solver (DoS guard).** The conjunctive `where` matcher runs inside
   the single-threaded per-pod DO, so its cost is capped: the pattern may have at
   most a small number of triples, and the total candidate-match work across the
@@ -111,6 +115,8 @@ Durable Object.
 
 - Write a new **content-addressed** R2 key, then **atomically flip** the DO
   pointer.
+- `DELETE` removes the `.acl` and `.meta` of the resource with it, so a new
+  resource with the same name does not take them over.
 - `DELETE` drops the pointer first; the object is **GC'd later** via a cron
   Worker, with a safety window **≥ max write duration**.
 - RDF over the ~2 MB DO-cell ceiling is treated as an **opaque body**.

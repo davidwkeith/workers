@@ -100,9 +100,12 @@ export function childKey(
   // those govern a sibling's access/metadata and require `acl:Control` to
   // write, which a container POST (authorized only for Append/Write on the
   // parent) does not confer. Treat such a Slug as unusable and fall back to a
-  // random name, closing a privilege-escalation path (issue #28).
+  // random name, closing a privilege-escalation path (issue #28). `.` and `..`
+  // name another place than a member of the container.
   const name =
-    cleaned && cleaned.length > 0 && !hasReservedAuxiliarySuffix(cleaned)
+    cleaned &&
+    !/^\.{1,2}$/.test(cleaned) &&
+    !hasReservedAuxiliarySuffix(cleaned)
       ? cleaned
       : crypto.randomUUID();
   return `${container}${name}${asContainer ? "/" : ""}`;
