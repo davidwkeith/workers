@@ -267,6 +267,31 @@ describe("listInteractions", () => {
     );
   });
 
+  it("leaves out an account that the owner blocked later", async () => {
+    const { config, handler, stub } = setup();
+    const post = await publish(handler, config, { kind: "note", content: "x" });
+    for (const actor of [ALICE, BOB]) {
+      await deliver(stub, config, {
+        id: `${actor}/likes/1`,
+        type: "Like",
+        actor,
+        object: post.object.id,
+      });
+    }
+    const actors = async () =>
+      (await listInteractions({ config, actor: testEnv.ACTOR })).map(
+        ({ actor }) => actor.id,
+      );
+    expect(await actors()).toEqual([BOB, ALICE]);
+    await runInDurableObject(stub, (_i, state) => {
+      state.storage.sql.exec(
+        `INSERT INTO blocked (actor, blocked_at) VALUES (?, 1)`,
+        BOB,
+      );
+    });
+    expect(await actors()).toEqual([ALICE]);
+  });
+
   it("leaves out relayed rows still pending verification", async () => {
     const { config, handler, stub } = setup();
     const post = await publish(handler, config, {

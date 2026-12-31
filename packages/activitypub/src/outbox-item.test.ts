@@ -162,6 +162,34 @@ describe("outbox items", () => {
     }
   });
 
+  it("serves an edit with its own text until the post is deleted", async () => {
+    const user = freshUser();
+    const created = await user.publish({ kind: "note", content: "v1" });
+    const edit = async (content: string) => {
+      const res = await user.outbox({
+        type: "Update",
+        object: { id: created.object.id, type: "Note", content },
+      });
+      return ((await res.json()) as { id: string }).id;
+    };
+    const edits = [await edit("v2"), await edit("v3")];
+    const texts = async () =>
+      Promise.all(
+        edits.map(async (iri) => {
+          const body = await (await user.get(iri)).json();
+          return (body as { object: { content: string } }).object.content;
+        }),
+      );
+    expect(await texts()).toEqual(["v2", "v3"]);
+
+    await user.outbox({ type: "Delete", object: created.object.id });
+    for (const iri of edits) {
+      const gone = await user.get(iri);
+      expect(gone.status).toBe(410);
+      expect(await gone.json()).toMatchObject({ id: iri, type: "Tombstone" });
+    }
+  });
+
   it("takes a Delete that names the post as a Tombstone", async () => {
     // The form that `@dwk/micropub` sends, and the only one Pixelfed takes.
     const user = freshUser();

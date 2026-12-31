@@ -9,6 +9,8 @@ import {
 } from "./config.js";
 import { HOST_QUOTA_BYTES } from "./inbox-quota.js";
 import {
+  ApOutcome,
+  OUTCOME_HEADER,
   ActivityPubLogEvent,
   METRICS_DRAIN_HEADER,
   METRICS_HEADER,
@@ -4577,7 +4579,11 @@ describe("relayed-object verification", () => {
         async (url) => {
           expect(String(url)).toBe(`${AUTHOR}/post/v1`);
           return new Response(
-            JSON.stringify({ id: `${AUTHOR}/post/v1`, type: "Note" }),
+            JSON.stringify({
+              id: `${AUTHOR}/post/v1`,
+              type: "Note",
+              attributedTo: AUTHOR,
+            }),
             { headers: { "content-type": "application/activity+json" } },
           );
         },
@@ -4599,6 +4605,267 @@ describe("relayed-object verification", () => {
         .exec<{ n: number }>(`SELECT COUNT(*) AS n FROM verify_queue`)
         .one().n;
       expect(queued).toBe(0);
+    });
+  });
+
+  /** One alarm run, in which each origin answers with `doc`. */
+  async function verifyWith(
+    instance: { fetch(req: Request): Promise<Response> },
+    username: string,
+    doc: Record<string, unknown>,
+  ): Promise<void> {
+    await withFetch(
+      async () =>
+        new Response(JSON.stringify(doc), {
+          headers: { "content-type": "application/activity+json" },
+        }),
+      async () => {
+        await instance.fetch(
+          new Request(`${deriveIris(BASE, username).id}/__deliver`, {
+            headers: { [INTERNAL_HEADERS.config]: cfgHeader(username) },
+          }),
+        );
+      },
+    );
+  }
+
+  const POST = {
+    id: `${AUTHOR}/post/v1`,
+    type: "Note",
+    attributedTo: AUTHOR,
+    content: "of the author",
+    to: ["https://www.w3.org/ns/activitystreams#Public"],
+    tag: [{ type: "Hashtag", name: "#real" }],
+  };
+
+  it("stores what the origin serves, and nothing that only the group said", async () => {
+    const { username, stub } = freshUser();
+    await runInDurableObject(stub, async (instance, state) => {
+      seedFollowedGroup(state);
+      const id = `${AUTHOR}/activities/v1`;
+      const announce = groupAnnounce("Create", id, {
+        ...POST,
+        content: "of the group",
+        inReplyTo: `${BASE}/users/${username}/outbox/1/object`,
+        tag: [{ type: "Hashtag", name: "#other" }],
+      });
+      Object.assign(announce.object as object, { summary: "of the group" });
+      await instance.fetch(signedInboxRequest(username, announce, GROUP));
+      await verifyWith(instance, username, POST);
+      const row = state.storage.sql
+        .exec<Record<string, SqlStorageValue>>(
+          `SELECT json, target, audience, relayed_by, verify_state FROM inbox
+             WHERE id = ?`,
+          id,
+        )
+        .one();
+      expect(JSON.parse(row.json as string)).toEqual({
+        id,
+        type: "Create",
+        actor: AUTHOR,
+        to: POST.to,
+        object: POST,
+      });
+      expect(row).toMatchObject({
+        target: null,
+        audience: GROUP,
+        relayed_by: GROUP,
+        verify_state: "verified",
+      });
+      expect(
+        state.storage.sql.exec(`SELECT tag FROM post_tag`).toArray(),
+      ).toEqual([{ tag: "real" }]);
+    });
+  });
+
+  it.each([
+    ["has no id", { ...POST, id: undefined }],
+    ["has another id", { ...POST, id: `${AUTHOR}/post/other` }],
+    ["names no author", { ...POST, attributedTo: undefined }],
+    ["names another author", { ...POST, attributedTo: `${AUTHOR}-2` }],
+  ])("deletes the row when the document %s", async (_name, doc) => {
+    const { username, stub } = freshUser();
+    await runInDurableObject(stub, async (instance, state) => {
+      await seedRelayed(instance, state, username);
+      await verifyWith(instance, username, doc);
+      expect(
+        state.storage.sql
+          .exec(`SELECT id FROM inbox WHERE relayed_by IS NOT NULL`)
+          .toArray(),
+      ).toEqual([]);
+    });
+  });
+
+  it("confirms a vote only when its document says the same", async () => {
+    const vote = {
+      id: `${AUTHOR}/activities/vote`,
+      type: "Like",
+      actor: AUTHOR,
+      object: `${AUTHOR}/post/1`,
+    };
+    const stateAfter = async (doc: Record<string, unknown>) => {
+      const { username, stub } = freshUser();
+      return runInDurableObject(stub, async (instance, state) => {
+        seedFollowedGroup(state);
+        await instance.fetch(
+          signedInboxRequest(
+            username,
+            groupAnnounce("Like", vote.id, vote.object),
+            GROUP,
+            { verifyRelayedObjects: "immediate" },
+          ),
+        );
+        await verifyWith(instance, username, doc);
+        return state.storage.sql
+          .exec<{ verify_state: string }>(
+            `SELECT verify_state FROM inbox WHERE id = ?`,
+            vote.id,
+          )
+          .toArray()[0]?.verify_state;
+      });
+    };
+    expect(await stateAfter(vote)).toBe("verified");
+    expect(await stateAfter({ ...vote, actor: `${AUTHOR}-2` })).toBeUndefined();
+    expect(
+      await stateAfter({ ...vote, object: `${AUTHOR}/post/2` }),
+    ).toBeUndefined();
+  });
+
+  it("stores no relayed activity or post from another server than its author", async () => {
+    const { username, stub } = freshUser();
+    const elsewhere = "https://elsewhere.example";
+    await runInDurableObject(stub, async (instance, state) => {
+      seedFollowedGroup(state);
+      for (const [type, id, object] of [
+        ["Create", `${elsewhere}/1`, POST],
+        ["Create", `${AUTHOR}/1`, { ...POST, id: `${elsewhere}/post` }],
+        ["Like", `${elsewhere}/2`, `${AUTHOR}/post/1`],
+      ] as const) {
+        await instance.fetch(
+          signedInboxRequest(username, groupAnnounce(type, id, object), GROUP),
+        );
+      }
+      expect(
+        state.storage.sql
+          .exec(`SELECT id FROM inbox WHERE relayed_by IS NOT NULL`)
+          .toArray(),
+      ).toEqual([]);
+    });
+  });
+
+  it("takes the author's own copy after the one of the group", async () => {
+    const { username, stub } = freshUser();
+    await runInDurableObject(stub, async (instance, state) => {
+      const id = await seedRelayed(instance, state, username);
+      const own = { id, type: "Create", actor: AUTHOR, to: POST.to };
+      const res = await instance.fetch(
+        signedInboxRequest(username, { ...own, object: POST }, AUTHOR),
+      );
+      expect(res.headers.get(OUTCOME_HEADER)).not.toBe(
+        ApOutcome.InboxDuplicate,
+      );
+      expect(
+        state.storage.sql
+          .exec(
+            `SELECT json_extract(json, '$.object.content') AS content,
+                    verify_state FROM inbox WHERE id = ?`,
+            id,
+          )
+          .toArray(),
+      ).toEqual([{ content: POST.content, verify_state: "verified" }]);
+      expect(
+        state.storage.sql.exec(`SELECT seq FROM verify_queue`).toArray(),
+      ).toEqual([]);
+    });
+  });
+
+  it.each([
+    ["before the check", false],
+    ["after the check", true],
+  ])("keeps a post that a second group relays %s", async (_name, isLate) => {
+    const { username, stub } = freshUser();
+    const second = "https://lemmy.example/c/second";
+    await runInDurableObject(stub, async (instance, state) => {
+      const id = await seedRelayed(instance, state, username);
+      state.storage.sql.exec(
+        `INSERT INTO following (actor, state, added_at, actor_type)
+           VALUES (?, 'accepted', 1, 'Group')`,
+        second,
+      );
+      if (isLate) await verifyWith(instance, username, POST);
+      await instance.fetch(
+        signedInboxRequest(
+          username,
+          {
+            ...groupAnnounce("Create", id, POST),
+            id: `${second}/activities/1`,
+            actor: second,
+          },
+          second,
+        ),
+      );
+      expect(counts(state, "verify_queue")).toBe(isLate ? 0 : 1);
+      // As an older version left it: one more check of the same activity.
+      state.storage.sql.exec(
+        `INSERT INTO verify_queue (activity_id, target, expect, attempts, next_at)
+           VALUES (?, ?, 'present', 0, 1)`,
+        id,
+        POST.id,
+      );
+      await verifyWith(instance, username, POST);
+      expect(
+        state.storage.sql
+          .exec(`SELECT relayed_by, verify_state FROM inbox WHERE id = ?`, id)
+          .toArray(),
+      ).toEqual([{ relayed_by: GROUP, verify_state: "verified" }]);
+      expect(counts(state, "verify_queue")).toBe(0);
+    });
+  });
+
+  it("keeps the author's own copy when it arrives during the check", async () => {
+    const { username, iris, stub } = freshUser();
+    await runInDurableObject(stub, async (instance, state) => {
+      const id = await seedRelayed(instance, state, username);
+      await withFetch(
+        async () => {
+          await instance.fetch(
+            signedInboxRequest(
+              username,
+              { id, type: "Create", actor: AUTHOR, to: POST.to, object: POST },
+              AUTHOR,
+            ),
+          );
+          return new Response(null, { status: 404 });
+        },
+        async () => {
+          await instance.fetch(
+            new Request(`${iris.id}/__deliver`, {
+              headers: { [INTERNAL_HEADERS.config]: cfgHeader(username) },
+            }),
+          );
+        },
+      );
+      expect(
+        state.storage.sql
+          .exec(`SELECT verify_state FROM inbox WHERE id = ?`, id)
+          .toArray(),
+      ).toEqual([{ verify_state: "verified" }]);
+    });
+  });
+
+  it("deletes the row when the document has too many levels to store", async () => {
+    const { username, stub } = freshUser();
+    await runInDurableObject(stub, async (instance, state) => {
+      const id = await seedRelayed(instance, state, username);
+      let deep: unknown = 1;
+      for (let level = 0; level < 1100; level++) deep = [deep];
+      await verifyWith(instance, username, { ...POST, attachment: deep });
+      expect(
+        state.storage.sql
+          .exec(`SELECT 1 FROM inbox WHERE id = ?`, id)
+          .toArray(),
+      ).toEqual([]);
+      expect(counts(state, "verify_queue")).toBe(0);
     });
   });
 
@@ -5124,7 +5391,8 @@ describe("delivery outcome logging", () => {
     await runInDurableObject(stub, async (instance, state) => {
       // Seed 1 follower
       state.storage.sql.exec(
-        `INSERT INTO followers (actor, inbox, added_at) VALUES (?, ?, ?)`,
+        `INSERT INTO followers (actor, inbox, added_at, accepted_at)
+           VALUES (?1, ?2, ?3, ?3)`,
         `${REMOTE}/actor`,
         `${REMOTE}/inbox`,
         1,

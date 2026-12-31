@@ -179,7 +179,8 @@ async function seedStatsRows(
     }
     for (let i = 0; i < counts.followers; i++) {
       state.storage.sql.exec(
-        `INSERT INTO followers (actor, inbox, added_at) VALUES (?, ?, ?)`,
+        `INSERT INTO followers (actor, inbox, added_at, accepted_at)
+           VALUES (?1, ?2, ?3, ?3)`,
         `https://remote.example/users/follower-${i}`,
         `https://remote.example/users/follower-${i}/inbox`,
         Date.now(),

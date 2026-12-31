@@ -636,6 +636,37 @@ describe("Web Push", () => {
     expect(requests).toHaveLength(1);
   });
 
+  it.each([
+    ["only its author's copy", false],
+    ["both copies", true],
+  ])("sends one push when %s answer the owner", async (_name, isInBoth) => {
+    const site = new Site(freshConfig());
+    await site.subscribe();
+    await site.sql(
+      `INSERT INTO following (actor, state, added_at, actor_type)
+         VALUES (?, 'accepted', 1, 'Group')`,
+      GROUP,
+    );
+    const requests = relay();
+    const plain = note({});
+    const reply = { ...plain, inReplyTo: `${site.iri}/outbox/1` };
+    const create = {
+      id: "https://remote.example/activities/1",
+      type: "Create",
+      actor: ALICE,
+    };
+    await site.receive({
+      id: `${GROUP}/announce/1`,
+      type: "Announce",
+      actor: GROUP,
+      object: { ...create, object: isInBoth ? reply : plain },
+    });
+    await site.receive({ ...create, object: reply });
+    expect(await site.queue()).toHaveLength(1);
+    await site.work();
+    expect(requests).toHaveLength(1);
+  });
+
   it("tries again after a failure, and never for a device that got it", async () => {
     const site = new Site(freshConfig());
     await site.subscribe(["favourite"], "all", "good");

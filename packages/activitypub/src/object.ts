@@ -3285,21 +3285,33 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     if (!RELAYED_ACTIVITY_TYPES.includes(innerType)) return;
     const innerId =
       typeof innerActivity.id === "string" ? innerActivity.id : "";
-    if (!innerId) return;
+    // The activity, and the post in it, must be on the server of the author.
+    const author = actorIri(innerActivity.actor);
+    if (!author || !sameOrigin(innerId, author)) return;
+    if (
+      (innerType === "Create" || innerType === "Update") &&
+      !ownsObjects(innerActivity)
+    ) {
+      return;
+    }
     // Dedup on the INNER id: the same member activity reaches us once per
-    // group announce (and possibly directly); only the first copy stores.
-    if (this.#alreadySeen(innerId)) return;
-    this.#recordSeen(innerId);
+    // group announce (and possibly directly); only the first copy stores. What
+    // a group says does not count as the activity itself, so its own key keeps
+    // the author's copy welcome.
+    const relayedId = `${announcer} ${innerId}`;
+    if (this.#alreadySeen(innerId) || this.#alreadySeen(relayedId)) return;
+    this.#recordSeen(relayedId);
 
     const mode = this.#verifyMode(config);
     const verifyTarget = relayedVerificationTarget(innerActivity);
     const verifiable = mode !== "off" && verifyTarget !== null;
-    await this.#storeInbox(innerActivity, {
+    const isNew = await this.#storeInbox(innerActivity, {
       relayedBy: announcer,
       verifyState: "pending",
       audienceFallback: announcer,
     });
-    if (verifiable) {
+    // The row of another group's copy is in the queue already.
+    if (verifiable && isNew) {
       // Content verifies on the next alarm tick; votes wait for the periodic
       // batched sweep unless the mode forces everything immediate.
       const isVote = innerType === "Like" || innerType === "Dislike";
@@ -3317,6 +3329,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     }
   }
 
+  /** Store an activity that arrived. Returns whether it is a new row. */
   async #storeInbox(
     activity: ActivityObject,
     relay?: {
@@ -3327,7 +3340,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       /** Audience recorded when the activity itself names none (the group). */
       audienceFallback: string;
     },
-  ): Promise<void> {
+  ): Promise<boolean> {
     const id =
       typeof activity.id === "string" ? activity.id : crypto.randomUUID();
     // Classification only (object type + community audience) so reads can
@@ -3335,6 +3348,8 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     // with NULL columns exactly as before.
     const { objectType, audience } = classifyActivity(activity);
     const type = typeof activity.type === "string" ? activity.type : null;
+    // The author's own copy comes in place of the one that a group relayed.
+    if (!relay && this.#confirmRelayed(id, activity, true)) return false;
     const receivedAt = Date.now();
     const target = interactionTarget(activity);
     const [stored] = this.#sql
@@ -3371,6 +3386,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     }
     if (stored) this.#streamReceived(stored.seq, [actor, relay?.relayedBy]);
     await this.#armAlarm();
+    return !!stored;
   }
 
   /**
@@ -7542,7 +7558,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     }
     const embedded = activity.object;
     const object =
-      activity.type === "Create" &&
+      (activity.type === "Create" || activity.type === "Update") &&
       embedded &&
       typeof embedded === "object" &&
       !Array.isArray(embedded) &&
@@ -7581,10 +7597,14 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         );
       }
       let current = object;
-      for (const update of rows(
-        `json_extract(json, '$.object.id') = ? AND json_extract(json, '$.type') = 'Update'`,
-        objectIri,
-      )) {
+      // An edit shows its own text, and the post that of its last edit.
+      const updates = activity.type === "Create";
+      for (const update of !updates
+        ? []
+        : rows(
+            `json_extract(json, '$.object.id') = ? AND json_extract(json, '$.type') = 'Update'`,
+            objectIri,
+          )) {
         const fields = update.object;
         if (fields && typeof fields === "object" && !Array.isArray(fields)) {
           current = {
@@ -7811,7 +7831,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         ? " WHERE state = 'accepted'"
         : kind === "outbox"
           ? ` WHERE ${PUBLIC_OUTBOX}`
-          : "";
+          : " WHERE accepted_at IS NOT NULL";
     return this.#sql
       .exec<{ n: number }>(`SELECT COUNT(*) AS n FROM ${table} o${where}`)
       .one().n;
@@ -7870,7 +7890,11 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         );
     }
     const table = kind === "followers" ? "followers" : "following";
-    const where = kind === "following" ? " WHERE state = 'accepted'" : "";
+    // Who waits for the owner's approval is not a follower, and not public.
+    const where =
+      kind === "following"
+        ? " WHERE state = 'accepted'"
+        : " WHERE accepted_at IS NOT NULL";
     return this.#sql
       .exec<{ actor: string }>(
         `SELECT actor FROM ${table}${where} ORDER BY added_at DESC LIMIT ? OFFSET ?`,
@@ -8052,6 +8076,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     // shorter as the full one, and removes what is not in it.
     const items: JsonValue[] = [];
     const seen = new Set<string>();
+    const blocked = new Map<string, boolean>();
     for (const { seq, oid, ourl } of hits) {
       const { json, received_at } = this.#sql
         .exec<{ json: string; received_at: number }>(
@@ -8062,6 +8087,10 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       for (const item of toItem({ json, received_at, oid, ourl })) {
         // An account likes or boosts a post one time, whatever it sends.
         const { type, actor } = item as { type: string; actor: { id: string } };
+        // The site takes back what the owner blocked after it came.
+        const isBlocked = blocked.get(actor.id) ?? this.#isBlocked(actor.id);
+        blocked.set(actor.id, isBlocked);
+        if (isBlocked) continue;
         const key = `${type} ${actor.id} ${oid}`;
         if (type !== "reply" && seen.has(key)) continue;
         seen.add(key);
@@ -9286,8 +9315,11 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     // a `Like`/`Announce` embedding the object is someone else's copy, and a
     // reply/quote IRI is chosen by a remote peer, so trusting any row would
     // let one peer forge another's post. The newest row wins (an `Update`
-    // shows the edit), and the object's id must share an origin with the
-    // row's actor, so a peer cannot publish an object under another origin.
+    // shows the edit), but one that a group relayed only when there is no other
+    // until its origin confirmed it. The object's id must share an origin with
+    // the row's actor, so a peer cannot publish an object under another origin.
+    const inDoubtLast =
+      this.#verifyMode() === "off" ? "" : "(verify_state IS 'pending'),";
     const inboxRows = this.#sql
       .exec<{ seq: number; received_at: number; json: string }>(
         `SELECT seq, received_at, json FROM inbox
@@ -9295,7 +9327,7 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
              AND COALESCE(type, json_extract(json, '$.type')) IN ('Create', 'Update')
              AND ${inboxRow}
              ${author === undefined ? "" : `AND ${INBOX_ACTOR} = ?`}
-           ORDER BY seq DESC LIMIT 5`,
+           ORDER BY ${inDoubtLast} seq DESC LIMIT 5`,
         iri,
         ...(author === undefined ? [] : [author]),
       )
@@ -10494,9 +10526,11 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
    * Process due origin verifications of group-relayed activities (§2.2): one
    * bounded fetch per row, coalesced by origin within the batch (rows for a
    * host that already failed this pass are rescheduled without a fetch).
-   * Outcomes: `verified` advances the inbox row; a definitive refutation
-   * (present-when-expected-gone, content gone-when-expected-present, or an
-   * id mismatch in a parsed AS2 document) DELETES the inbox row and bumps
+   * Outcomes: `verified` advances the inbox row, and content takes the text
+   * of the origin in place of the group's copy; a definitive refutation
+   * (present-when-expected-gone, content gone-when-expected-present, or a
+   * parsed AS2 document that is not the one the activity names, or not by its
+   * actor) DELETES the inbox row and bumps
    * the persisted failure counter; a vote's 404 is inconclusive (queue row
    * dropped, inbox row stays pending — vote IRIs are often not public); a
    * 2xx with a non-JSON body (CDN error page) and transient errors back off
@@ -10534,12 +10568,13 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
         continue;
       }
       let response: Response | null;
+      let served = row.target;
       try {
         // Routed through safeFetch (not the bare global `fetch`) so a
         // redirect on this already-validated target is re-validated hop by
         // hop, the same SSRF guard the initial `isSafeTarget` check applies
         // to `row.target` itself (#298).
-        ({ response } = await safeFetch(
+        ({ response, url: served } = await safeFetch(
           fetch,
           row.target,
           { headers: await this.#signedGetHeaders(row.target) },
@@ -10551,6 +10586,11 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
       if (response === null) {
         failedOrigins.add(origin);
         this.#rescheduleOrDrop("verify_queue", row.seq, row.attempts);
+        continue;
+      }
+      // The author's own copy can arrive during the fetch, and settles it.
+      if (!this.#relayedActivity(row.activity_id)) {
+        this.#sql.exec(`DELETE FROM verify_queue WHERE seq = ?`, row.seq);
         continue;
       }
       const gone = response.status === 404 || response.status === 410;
@@ -10585,9 +10625,17 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
           this.#rescheduleOrDrop("verify_queue", row.seq, row.attempts);
           continue;
         }
-        const id = (doc as Record<string, unknown>).id;
-        if (id === undefined || id === row.target) {
-          this.#markVerified(row.seq, row.activity_id);
+        const relayed = this.#relayedActivity(row.activity_id);
+        const confirmed =
+          relayed && sameOrigin(served, row.target) && !isTooDeep(doc)
+            ? confirmedActivity(
+                relayed,
+                row.target,
+                doc as Record<string, JsonValue>,
+              )
+            : undefined;
+        if (confirmed) {
+          this.#confirmRelayed(row.activity_id, confirmed, false);
         } else {
           this.#dropRelayedRow(row.seq, row.activity_id);
         }
@@ -10832,11 +10880,12 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
   }
 
   /**
-   * Queue the push of a new `inbox` row, when it is a notification. It waits as
+   * Queue the push of an `inbox` row, when it is a notification. It waits as
    * long as the fetch of the actor's profile, which gives the name to show.
    */
   #queuePush(seq: number, activity: ActivityObject): void {
-    if (!this.#config?.webPush) return;
+    // The alarm confirms relayed posts, perhaps with no config.
+    if (this.#config ? !this.#config.webPush : !this.#kvGet("webPush")) return;
     const listed = this.#notificationType(seq, activity);
     if (!listed) return;
     const actor = actorIri(activity.actor);
@@ -11099,6 +11148,69 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     };
   }
 
+  /** The copy of an activity that a group relayed, when it is still in doubt. */
+  #relayedActivity(activityId: string): ActivityObject | undefined {
+    const [row] = this.#sql
+      .exec<{ json: string }>(
+        `SELECT json FROM inbox WHERE id = ? AND verify_state = 'pending'`,
+        activityId,
+      )
+      .toArray();
+    return row && (JSON.parse(row.json) as ActivityObject);
+  }
+
+  /**
+   * Keep `activity`, which came from its author's own server, in place of the
+   * copy that a group relayed. Returns whether there was such a copy. With
+   * `isDelivered`, the author sent it to the owner, so it can be a direct post.
+   */
+  #confirmRelayed(
+    activityId: string,
+    activity: ActivityObject,
+    isDelivered: boolean,
+  ): boolean {
+    const relayed = this.#relayedActivity(activityId);
+    if (!relayed) return false;
+    const { objectType, audience } = classifyActivity(activity);
+    const target = interactionTarget(activity);
+    const { seq } = this.#sql
+      .exec<{ seq: number }>(`SELECT seq FROM inbox WHERE id = ?`, activityId)
+      .one();
+    const wasNotification = this.#notificationType(seq, relayed) !== null;
+    const { received_at: receivedAt } = this.#sql
+      .exec<{ received_at: number }>(
+        `UPDATE inbox
+            SET json = ?, object_type = ?, audience = COALESCE(?, relayed_by),
+                target = ?, dismissed_at = COALESCE(dismissed_at, ?),
+                verify_state = 'verified'
+          WHERE seq = ?
+          RETURNING received_at`,
+        JSON.stringify(activity),
+        objectType ?? null,
+        audience ?? null,
+        target ?? null,
+        target && this.#isThreadMuted(target) ? Date.now() : null,
+        seq,
+      )
+      .one();
+    this.#sql.exec(
+      `DELETE FROM verify_queue WHERE activity_id = ?`,
+      activityId,
+    );
+    this.#markNotable("seq = ?", seq);
+    this.#forgetHashtags(seq);
+    this.#indexHashtags(0, seq, receivedAt, activity);
+    if (isDelivered) this.#keepDirectPost(0, seq, receivedAt, activity);
+    this.#keepQuote(activity, false);
+    // The owner heard of it before when the group's copy named them too.
+    if (!wasNotification) {
+      this.#applyNotificationPolicy(seq, activity);
+      this.#queuePush(seq, activity);
+      this.#tellApps(() => this.#streamNotification(seq));
+    }
+    return true;
+  }
+
   #markVerified(seq: number, activityId: string): void {
     this.#sql.exec(
       `UPDATE inbox SET verify_state = 'verified' WHERE id = ?`,
@@ -11107,11 +11219,11 @@ export class ActivityPubObject extends DurableObject<ActivityPubEnv> {
     this.#sql.exec(`DELETE FROM verify_queue WHERE seq = ?`, seq);
   }
 
-  /** A refuted relayed activity: remove it and count the failure. */
+  /** A refuted relayed activity: remove it while in doubt, and count the failure. */
   #dropRelayedRow(seq: number, activityId: string): void {
     const dropped = this.#sql
       .exec<{ seq: number; received_at: number; type: string; actor: string }>(
-        `DELETE FROM inbox WHERE id = ?
+        `DELETE FROM inbox WHERE id = ? AND verify_state = 'pending'
            RETURNING seq, received_at, ${INBOX_TYPE} AS type, ${INBOX_ACTOR} AS actor`,
         activityId,
       )
@@ -12631,6 +12743,41 @@ function isLocalResource(iri: string, iris: ActorIris): boolean {
     ? actor.pathname
     : `${actor.pathname}/`;
   return url.pathname === actor.pathname || url.pathname.startsWith(prefix);
+}
+
+/**
+ * A relayed activity with what its origin says, or `undefined` when `doc`, the
+ * document at `target`, is not what the activity names or not by its actor.
+ * Nothing that only the group said stays, apart from the activity's own address.
+ */
+function confirmedActivity(
+  relayed: ActivityObject,
+  target: string,
+  doc: Record<string, JsonValue>,
+): ActivityObject | undefined {
+  const { id, type, actor } = relayed;
+  const author = actorIri(actor);
+  if (doc.id !== target || !author) return undefined;
+  if (type !== "Create" && type !== "Update") {
+    return doc.type === type &&
+      actorIri(doc.actor) === author &&
+      objectId(doc.object) === objectId(relayed.object)
+      ? relayed
+      : undefined;
+  }
+  const authors = asArray(doc.attributedTo).map((value) => actorIri(value));
+  if (!authors.includes(author)) return undefined;
+  const { to, cc, audience, published } = doc;
+  return {
+    id,
+    type,
+    actor: author,
+    ...(to === undefined ? {} : { to }),
+    ...(cc === undefined ? {} : { cc }),
+    ...(audience === undefined ? {} : { audience }),
+    ...(published === undefined ? {} : { published }),
+    object: doc,
+  } as ActivityObject;
 }
 
 /**
