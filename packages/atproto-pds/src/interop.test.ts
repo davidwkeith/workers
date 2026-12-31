@@ -5,18 +5,24 @@ import { CID, DAG_CBOR_CODEC } from "./cid.js";
 import { decodeMultikey, verifyData } from "./crypto.js";
 import { isValidHandle } from "./identity.js";
 import { buildMst, keyLayer } from "./mst.js";
-import { cborToJson, jsonToCbor, type JsonValue } from "./record.js";
+import {
+  cborToJson,
+  jsonToCbor,
+  recordToCbor,
+  type JsonValue,
+} from "./record.js";
 import { isValidTid } from "./tid.js";
+import { isValidNsid, isValidRecordKey, XrpcError } from "./xrpc.js";
 
 /**
  * The published AT Protocol interop test files, copied (CC-0) from
  * https://github.com/bluesky-social/atproto-interop-tests at 056e5741:
  * `mst/key_heights.json`, `firehose/commit-proof-fixtures.json`,
- * `data-model/data-model-fixtures.json`, `crypto/signature-fixtures.json` and
- * the TID and handle lists in `syntax/`.
+ * the three lists in `data-model/`, `crypto/signature-fixtures.json` and the TID,
+ * handle, record key and NSID lists in `syntax/`.
  *
- * Not here: `data-model-invalid.json` and `lexicon/`, because this package does
- * not validate the content of a record.
+ * Not here: `lexicon/`, because this package has no Lexicon schemas, and the
+ * `syntax/` lists for the string formats that only a Lexicon asks for.
  */
 const KEY_HEIGHTS = [
   { key: "", height: 0 },
@@ -225,6 +231,90 @@ const DATA_MODEL: { json: JsonValue; cbor_base64: string; cid: string }[] = [
   },
 ];
 
+const DATA_MODEL_VALID: { note: string; json: JsonValue }[] = [
+  {
+    note: "trivial record",
+    json: { rcrd: { $type: "com.example.blah", a: 123, b: "blah" } },
+  },
+  {
+    note: "float, but integer-like",
+    json: { rcrd: { $type: "com.example.blah", a: 123.0, b: "blah" } },
+  },
+  {
+    note: "empty list and object",
+    json: { rcrd: { $type: "com.example.blah", a: [], b: {} } },
+  },
+  { note: "list of nullable", json: { arr: [1, 2, null] } },
+  {
+    note: "list of lists",
+    json: {
+      arr: [
+        [1, 2, 3],
+        [4, 5, 6],
+      ],
+      arr2: [null, null, null],
+    },
+  },
+];
+
+const DATA_MODEL_INVALID: { note: string; json: JsonValue }[] = [
+  { note: "top-level not an object", json: "blah" },
+  {
+    note: "float",
+    json: { rcrd: { $type: "com.example.blah", a: 123.456, b: "blah" } },
+  },
+  {
+    note: "record with $type null",
+    json: { rcrd: { $type: null, a: 123, b: "blah" } },
+  },
+  {
+    note: "record with $type wrong type",
+    json: { rcrd: { $type: 123, a: 123, b: "blah" } },
+  },
+  {
+    note: "record with empty $type string",
+    json: { rcrd: { $type: "", a: 123, b: "blah" } },
+  },
+  {
+    note: "blob with string size",
+    json: {
+      blb: {
+        $type: "blob",
+        ref: {
+          $link: "bafkreiccldh766hwcnuxnf2wh6jgzepf2nlu2lvcllt63eww5p6chi4ity",
+        },
+        mimeType: "image/jpeg",
+        size: "10000",
+      },
+    },
+  },
+  {
+    note: "blob with missing key",
+    json: { blb: { $type: "blob", mimeType: "image/jpeg", size: 10000 } },
+  },
+  { note: "bytes with wrong field type", json: { lnk: { $bytes: [1, 2, 3] } } },
+  {
+    note: "bytes with extra fields",
+    json: {
+      lnk: {
+        $bytes: "nFERjvLLiw9qm45JrqH9QTzyC2Lu1Xb4ne6+sBrCzI0",
+        other: "blah",
+      },
+    },
+  },
+  { note: "link with wrong field type", json: { lnk: { $link: 1234 } } },
+  { note: "link with bogus CID", json: { lnk: { $link: "." } } },
+  {
+    note: "link with extra fields",
+    json: {
+      lnk: {
+        $link: "bafkreiccldh766hwcnuxnf2wh6jgzepf2nlu2lvcllt63eww5p6chi4ity",
+        other: "blah",
+      },
+    },
+  },
+];
+
 const SIGNED_MESSAGE = "oWVoZWxsb2V3b3JsZA";
 const SIGNATURES = [
   {
@@ -425,6 +515,102 @@ const SYNTAX = [
       "www.masełkowski.pl.com",
     ],
   },
+  {
+    name: "record key",
+    check: isValidRecordKey,
+    valid: [
+      "self",
+      "example.com",
+      "~1.2-3_",
+      "dHJ1ZQ",
+      "_",
+      "literal:self",
+      "pre:fix",
+      ":",
+      "-",
+      "_",
+      "~",
+      "...",
+      "self.",
+      "lang:",
+      ":lang",
+      "oooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo",
+    ],
+    invalid: [
+      "alpha/beta",
+      ".",
+      "..",
+      "#extra",
+      "@handle",
+      "any space",
+      "any+space",
+      "number[3]",
+      "number(3)",
+      '"quote"',
+      "dHJ1ZQ==",
+      "ooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo",
+    ],
+  },
+  {
+    name: "NSID",
+    check: isValidNsid,
+    valid: [
+      "com.ooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo.foo",
+      "com.example.ooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo",
+      "com.middle.middle.middle.middle.middle.middle.middle.middle.middle.middle.middle.middle.middle.middle.middle.middle.middle.middle.middle.middle.middle.middle.middle.middle.middle.middle.middle.middle.middle.middle.middle.middle.middle.middle.middle.middle.middle.middle.middle.middle.foo",
+      "com.example.fooBar",
+      "com.example.fooBarV2",
+      "net.users.bob.ping",
+      "a.b.c",
+      "m.xn--masekowski-d0b.pl",
+      "one.two.three",
+      "one.two.three.four-and.FiVe",
+      "one.2.three",
+      "a-0.b-1.c",
+      "a0.b1.cc",
+      "cn.8.lex.stuff",
+      "test.12345.record",
+      "a01.thing.record",
+      "a.0.c",
+      "xn--fiqs8s.xn--fiqa61au8b7zsevnm8ak20mc4a87e.record.two",
+      "a0.b1.c3",
+      "com.example.f00",
+      "onion.expyuzz4wqqyqhjn.spec.getThing",
+      "onion.g2zyxa5ihm7nsggfxnu52rck2vv4rvmdlkiu3zzui5du4xyclen53wid.lex.deleteThing",
+      "org.4chan.lex.getThing",
+      "cn.8.lex.stuff",
+      "onion.2gzyxa5ihm7nsggfxnu52rck2vv4rvmdlkiu3zzui5du4xyclen53wid.lex.deleteThing",
+    ],
+    invalid: [
+      "com.oooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo.foo",
+      "com.example.oooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo",
+      "com.middle.middle.middle.middle.middle.middle.middle.middle.middle.middle.middle.middle.middle.middle.middle.middle.middle.middle.middle.middle.middle.middle.middle.middle.middle.middle.middle.middle.middle.middle.middle.middle.middle.middle.middle.middle.middle.middle.middle.middle.middle.middle.middle.middle.middle.middle.middle.middle.middle.middle.foo",
+      "com.example.foo.*",
+      "com.example.foo.blah*",
+      "com.example.foo.*blah",
+      "com.exa💩ple.thing",
+      "a-0.b-1.c-3",
+      "a-0.b-1.c-o",
+      "1.0.0.127.record",
+      "0two.example.foo",
+      "example.com",
+      "com.example",
+      "a.",
+      ".one.two.three",
+      "one.two.three ",
+      "one.two..three",
+      "one .two.three",
+      " one.two.three",
+      "com.exa💩ple.thing",
+      "com.atproto.feed.p@st",
+      "com.atproto.feed.p_st",
+      "com.atproto.feed.p*st",
+      "com.atproto.feed.po#t",
+      "com.atproto.feed.p!ot",
+      "com.example-.foo",
+      "com.example.fooBar.2",
+    ],
+  },
 ];
 
 function base64(text: string): Uint8Array {
@@ -475,6 +661,26 @@ describe("atproto interop: data model", () => {
       expect(cid.toString()).toBe(fixture.cid);
       // Back to JSON and again to the same bytes.
       expect(encodeCbor(jsonToCbor(cborToJson(value)))).toEqual(bytes);
+    });
+  }
+
+  for (const { note, json } of DATA_MODEL_VALID) {
+    it(`accepts: ${note}`, () => {
+      expect(cborToJson(jsonToCbor(json))).toEqual(json);
+    });
+  }
+
+  // The whole file, as a record of the collection it would arrive for.
+  for (const { note, json } of DATA_MODEL_INVALID) {
+    it(`refuses with a 400: ${note}`, () => {
+      let error: unknown;
+      try {
+        recordToCbor("com.example.blah", json);
+      } catch (caught) {
+        error = caught;
+      }
+      expect(error).toBeInstanceOf(XrpcError);
+      expect(error).toMatchObject({ status: 400, errorName: "InvalidRequest" });
     });
   }
 });

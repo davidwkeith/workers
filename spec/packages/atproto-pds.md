@@ -90,6 +90,15 @@ secp256k1 signing curve):
   exported CAR via `writeCarStream` (`car.ts`), which pulls one record body at a
   time off a SQL cursor as the response is read rather than buffering the whole
   repository into one response body.
+- **A record is checked against the data model, not against its Lexicon.**
+  `createRecord` and `putRecord` answer 400 `InvalidRequest`, with the path of the
+  field, for a record that breaks the
+  [data model](https://atproto.com/specs/data-model): a float, an integer over 53
+  bits, a `$type` that is not a non-empty string, an incomplete `blob`, an
+  incorrect `$link` or `$bytes`, or more than 128 nested levels. The `$type` of the record must be its collection;
+  a missing one is added, as the reference PDS does. The checks apply to these
+  writes only. Records that are already stored, and records in an import, stay
+  readable and keep their CIDs.
 - **Storage core is self-contained.** DAG-CBOR, CIDv1, the MST, CAR, and commit
   signing are implemented directly on WebCrypto in this package — it shares
   neither `@dwk/store` nor `@dwk/rdf`, exactly as anticipated below.
@@ -233,10 +242,10 @@ below, now tracked with concrete cost in
 ## Conformance / testing
 
 - The published [interop test files](https://github.com/bluesky-social/atproto-interop-tests)
-  for the MST, commit roots, data model, signatures, TIDs and handles, in
-  `src/interop.test.ts`. The files for invalid records and Lexicons are not
-  covered: this package does not validate the content of a record. So
-  `atproto-interop` stays `pending`.
+  for the MST, commit roots, data model (valid and invalid), signatures, TIDs,
+  handles, record keys and NSIDs, in `src/interop.test.ts`. The Lexicon files are
+  not covered: this package has no Lexicon schemas. So `atproto-interop` stays
+  `pending`.
 - Interop against the reference PDS / Relay / App View and the published
   Lexicon/repo/sync specs. See
   [conformance-and-testing.md](../conformance-and-testing.md).
