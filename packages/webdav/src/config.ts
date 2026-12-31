@@ -92,6 +92,13 @@ export interface WritePreconditions {
   readonly ifMatch?: string;
   /** `If-None-Match` ETag, or `"*"` to require absence (create-only). */
   readonly ifNoneMatch?: string;
+  /**
+   * A check for the backend to run in the transaction of the write, after the
+   * body arrived and before anything changes. The router sets it on `write`: it
+   * throws when another client locked the path during the upload. A backend that
+   * can wait for a body MUST call it, and let the error through unchanged.
+   */
+  readonly guard?: () => void;
 }
 
 /** Outcome of a mutating backend call. */

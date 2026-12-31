@@ -150,9 +150,11 @@ class MemBackend implements WebdavBackend {
     }
     const existing = this.resources.get(path);
     this.#check(existing, pre);
+    const bytes = await toBytes(body);
+    pre.guard?.();
     const etag = `"${crypto.randomUUID()}"`;
     this.resources.set(path, {
-      body: await toBytes(body),
+      body: bytes,
       contentType,
       etag,
       lastModified: this.now(),
@@ -670,6 +672,63 @@ describe("createWebdav — MKCOL / COPY / MOVE (spec §3)", () => {
 });
 
 describe("createWebdav — Class 2 locking (spec §2)", () => {
+  /** A body that takes a lock as `webid`, before its last bytes arrive. */
+  const lockWhileSending = (
+    backend: MemBackend,
+    path: string,
+    text: string,
+  ): ReadableStream<Uint8Array> => {
+    let half = 0;
+    const bytes = new TextEncoder().encode(text);
+    return new ReadableStream({
+      pull(controller) {
+        const middle = bytes.length >> 1;
+        if (half++ === 0) {
+          controller.enqueue(bytes.slice(0, middle));
+          return;
+        }
+        const taken = backend.locks.acquire({
+          path,
+          depth: "0",
+          scope: "exclusive",
+          ownerHref: "",
+          webid: WEBID,
+          timeoutSeconds: 60,
+        });
+        expect(taken.ok).toBe(true);
+        controller.enqueue(bytes.slice(middle));
+        controller.close();
+      },
+    });
+  };
+
+  it("refuses a PUT when another client locked the path during the upload", async () => {
+    await withHandler(async ({ call, backend }) => {
+      await call("PUT", "/slow.txt", { body: "old" });
+      const res = await call("PUT", "/slow.txt", {
+        body: lockWhileSending(backend, "/slow.txt", "new text"),
+      });
+      expect(res.status).toBe(423);
+      expect(await res.text()).toContain("lock-token-submitted");
+      expect(await (await call("GET", "/slow.txt")).text()).toBe("old");
+    });
+  });
+
+  it("refuses a PROPPATCH when another client locked the path as its body arrived", async () => {
+    await withHandler(async ({ call, backend }) => {
+      await call("PUT", "/slow.txt", { body: "old" });
+      const res = await call("PROPPATCH", "/slow.txt", {
+        body: lockWhileSending(
+          backend,
+          "/slow.txt",
+          '<D:propertyupdate xmlns:D="DAV:"><D:set><D:prop><color xmlns="urn:x">red</color></D:prop></D:set></D:propertyupdate>',
+        ),
+      });
+      expect(res.status).toBe(423);
+      expect(backend.properties.list("/slow.txt")).toEqual([]);
+    });
+  });
+
   it("locks a resource, blocks an unkeyed write with 423, and admits the keyed write", async () => {
     await withHandler(async ({ call }) => {
       await call("PUT", "/doc.txt", { body: "v1" });
