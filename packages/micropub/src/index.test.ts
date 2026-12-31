@@ -3064,6 +3064,79 @@ describe("@dwk/micropub fediverse syndication", () => {
     ]);
   });
 
+  it("retracts only the copies that this server recorded", async () => {
+    const OTHER = "https://social.example/users/alice/outbox/99/object";
+    const calls: unknown[] = [];
+    const waited: Promise<unknown>[] = [];
+    const fediverseHandler = createMicropub({
+      baseUrl: BASE,
+      me: ME,
+      fediverse: {
+        publishUrl: "https://social.example/users/alice/publish",
+        publishToken: "s3cret",
+        fetch: async (_input, init) => {
+          calls.push(JSON.parse(String(init?.body)));
+          return new Response(null, { status: 201 });
+        },
+      },
+    });
+    const post = async (scope: string, body: unknown) => {
+      const token = await mintToken(scope);
+      return fediverseHandler(
+        new Request(MICROPUB, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            ...(await authHeaders(token, "POST", MICROPUB)),
+          },
+          body: JSON.stringify(body),
+        }),
+        harness,
+        {
+          waitUntil: (p: Promise<unknown>) => waited.push(p),
+        } as unknown as ExecutionContext,
+      );
+    };
+    const store = createMicropubStore(harness);
+    const created = await post("create", {
+      type: ["h-entry"],
+      properties: {
+        content: ["Not a copy"],
+        syndication: ["https://bsky.example/post/3", OTHER],
+      },
+    });
+    const url = created.headers.get("location")!;
+    const syndication = async () =>
+      (await store.getPost(url))?.properties.syndication;
+    expect(await syndication()).toEqual(["https://bsky.example/post/3"]);
+
+    await post("update", {
+      action: "update",
+      url,
+      add: { syndication: [OTHER] },
+    });
+    expect(await syndication()).toEqual(["https://bsky.example/post/3"]);
+
+    // A copy that the server recorded stays when a client sends it back.
+    const OWN = "https://social.example/users/alice/outbox/98/object";
+    await store.addPropertyValues(url, "syndication", [OWN]);
+    await post("update", {
+      action: "update",
+      url,
+      replace: { syndication: [OWN, OTHER] },
+    });
+    expect(await syndication()).toEqual([OWN]);
+
+    await post("delete", { action: "delete", url });
+    await Promise.all(waited);
+    expect(calls).toEqual([
+      expect.objectContaining({
+        type: "Delete",
+        object: { id: OWN, type: "Tombstone" },
+      }),
+    ]);
+  });
+
   it("retracts the fediverse copy when the post is deleted", async () => {
     const OBJECT = "https://social.example/users/alice/outbox/2/object";
     const calls: { url: string; body: Record<string, unknown> }[] = [];

@@ -13,6 +13,7 @@
  */
 
 import type { ExecutionContext } from "@cloudflare/workers-types";
+import { limitRequestBody } from "@dwk/safe-fetch";
 
 import {
   authorize,
@@ -35,6 +36,9 @@ import {
   NOTIFICATIONS_CHANNEL,
   type MicrosubStore,
 } from "./store.js";
+
+/** The largest request body; it is read before the token is checked. */
+const MAX_BODY_BYTES = 256 * 1024;
 
 /** A `fetch`-compatible Worker handler. */
 export type MicrosubHandler = (
@@ -102,7 +106,10 @@ async function readParams(
   const contentType = request.headers.get("content-type") ?? "";
   if (contentType.includes("application/json")) {
     try {
-      const body = (await request.json()) as Record<string, unknown>;
+      const body = (await limitRequestBody(
+        request,
+        MAX_BODY_BYTES,
+      ).json()) as Record<string, unknown>;
       if (body && typeof body === "object") {
         for (const [key, value] of Object.entries(body)) {
           if (Array.isArray(value)) {
@@ -117,7 +124,7 @@ async function readParams(
     }
   } else {
     try {
-      const form = await request.formData();
+      const form = await limitRequestBody(request, MAX_BODY_BYTES).formData();
       for (const [key, value] of form) {
         if (typeof value === "string") params.append(key, value);
       }

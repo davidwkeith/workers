@@ -33,6 +33,9 @@ runtime dependency (plain-data inputs, injectable `fetch`).
 - **`readBodyCapped` / `readBytesCapped`** — body readers that refuse to
   buffer past a byte cap, ignoring a lying `Content-Length`, or to wait longer
   than a time limit for the complete body (default 10 s).
+- **`limitRequestBody(request, maxBytes)`** — the same incoming `Request` with
+  a limit on its streamed body: `json()`, `formData()`, … fail after
+  `maxBytes`, or at once on a larger stated `Content-Length`.
 - **Observability:** an SSRF block MUST be logged/counted under the
   caller-supplied `logEvent` (default `safe_fetch.ssrf.blocked`) through the
   injected [`@dwk/log`](log.md) seams; a blocked attempt then surfaces to the

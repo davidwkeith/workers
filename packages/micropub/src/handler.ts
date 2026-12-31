@@ -7,6 +7,7 @@
  */
 
 import type { LogFields } from "@dwk/log";
+import { limitRequestBody } from "@dwk/safe-fetch";
 
 import {
   resolveConfig,
@@ -94,6 +95,9 @@ export type MicropubHandler = (
   env: MicropubEnv,
   ctx: ExecutionContext,
 ) => Promise<Response>;
+
+/** The largest JSON or form body; it is read before the token is checked. */
+const MAX_BODY_BYTES = 2 * 1024 * 1024;
 
 const CORS_HEADERS = {
   "access-control-allow-origin": "*",
@@ -312,9 +316,9 @@ function parseContactPage(params: URLSearchParams): {
 /**
  * Whether a request's declared `Content-Length` exceeds `limit`. Used to reject
  * oversized uploads *before* `formData()` reads the whole body into memory; a
- * missing or unparseable header falls through to the post-parse `file.size`
- * guard. The header is a client claim, so it is a cheap early gate, not the
- * authoritative size check.
+ * missing or unparseable header falls through to `limitRequestBody` and the
+ * post-parse `file.size` guard. The header is a client claim, so it is a cheap
+ * early gate, not the authoritative size check.
  */
 function contentLengthExceeds(request: Request, limit: number): boolean {
   const header = request.headers.get("content-length");
@@ -329,7 +333,7 @@ function contentLengthExceeds(request: Request, limit: number): boolean {
 async function readForm(request: Request): Promise<[string, string][]> {
   const entries: [string, string][] = [];
   try {
-    const form = await request.formData();
+    const form = await limitRequestBody(request, MAX_BODY_BYTES).formData();
     for (const [key, value] of form) {
       if (typeof value === "string") entries.push([key, value]);
     }
@@ -358,9 +362,9 @@ async function parseMultipartFields(
   }
   let form: FormData;
   try {
-    form = await request.formData();
+    form = await limitRequestBody(request, config.maxMediaBytes).formData();
   } catch {
-    // A missing or wrong boundary, or a truncated body.
+    // A missing or wrong boundary, or a truncated or too large body.
     throw new Mf2ParseError("request body is not valid multipart/form-data");
   }
   const textEntries: [string, string][] = [];
@@ -517,8 +521,7 @@ async function handleMediaUpload(
     return authError(auth);
   }
 
-  // Reject oversized uploads before `formData()` buffers the whole body.
-  if (contentLengthExceeds(request, config.maxMediaBytes)) {
+  const tooLarge = () => {
     emit(config, "warn", MicropubLogEvent.RequestRejected, {
       reason: "media_too_large",
     });
@@ -527,15 +530,21 @@ async function handleMediaUpload(
       `file exceeds the ${config.maxMediaBytes}-byte limit`,
       413,
     );
-  }
+  };
+  // Reject oversized uploads before `formData()` buffers the whole body.
+  if (contentLengthExceeds(request, config.maxMediaBytes)) return tooLarge();
 
   const files: File[] = [];
   try {
-    const form = await request.formData();
+    const form = await limitRequestBody(
+      request,
+      config.maxMediaBytes,
+    ).formData();
     for (const [key, value] of form) {
       if (key === "file" && typeof value !== "string") files.push(value);
     }
-  } catch {
+  } catch (err) {
+    if (err instanceof RangeError) return tooLarge();
     // fall through to the missing-file error below.
   }
   const file = files[0];
@@ -549,16 +558,7 @@ async function handleMediaUpload(
       400,
     );
   }
-  if (file.size > config.maxMediaBytes) {
-    emit(config, "warn", MicropubLogEvent.RequestRejected, {
-      reason: "media_too_large",
-    });
-    return error(
-      "invalid_request",
-      `file exceeds the ${config.maxMediaBytes}-byte limit`,
-      413,
-    );
-  }
+  if (file.size > config.maxMediaBytes) return tooLarge();
   let url: string;
   try {
     url = await storeMedia(file, env, config);
@@ -727,7 +727,7 @@ async function handleMediaAction(
   if (contentType.includes("application/json")) {
     let body: unknown;
     try {
-      body = await request.json();
+      body = await limitRequestBody(request, MAX_BODY_BYTES).json();
     } catch {
       return error("invalid_request", "request body is not valid JSON", 400);
     }
@@ -1111,7 +1111,7 @@ async function parseRequest(request: Request): Promise<ParsedBody> {
   if (contentType.includes("application/json")) {
     let body: unknown;
     try {
-      body = await request.json();
+      body = await limitRequestBody(request, MAX_BODY_BYTES).json();
     } catch {
       throw new Mf2ParseError("request body is not valid JSON");
     }
@@ -1274,7 +1274,7 @@ async function handleAction(
   try {
     if (isJson) {
       try {
-        rawJson = await request.clone().json();
+        rawJson = await limitRequestBody(request, MAX_BODY_BYTES).json();
       } catch {
         throw new Mf2ParseError("request body is not valid JSON");
       }
@@ -1462,6 +1462,8 @@ export async function publishPost(
     }
   }
 
+  properties = withoutUnknownCopies(properties, [], config);
+
   // Resolve the configured URL policy, retrying on the rare slug collision.
   let url = absoluteUrl(
     await config.generatePostUrl(mf2, commands),
@@ -1513,6 +1515,30 @@ export async function publishPost(
     description: "could not allocate a unique URL for the post",
     status: 409,
   };
+}
+
+/**
+ * The properties without the `syndication` URLs that a client gave for the
+ * actor's own outbox. This server records those (`recordSyndication`), because a
+ * delete of the post retracts them; `known` are the ones that the post has.
+ */
+function withoutUnknownCopies<T extends Readonly<Record<string, unknown[]>>>(
+  properties: T,
+  known: readonly unknown[],
+  config: ResolvedConfig,
+): T | Record<string, unknown[]> {
+  const { syndication, ...rest } = properties;
+  if (!config.fediverse || !syndication) return properties;
+  const copies = ownFediverseCopies(config.fediverse, syndication);
+  const unknown = copies.filter((copy) => !known.includes(copy));
+  const kept = syndication.filter(
+    (value) => !(unknown as readonly unknown[]).includes(value),
+  );
+  if (kept.length === syndication.length) return properties;
+  config.logger.warn("micropub.syndicate.unknown_copy", {
+    count: syndication.length - kept.length,
+  });
+  return kept.length > 0 ? { ...rest, syndication: kept } : rest;
 }
 
 /**
@@ -1686,6 +1712,11 @@ async function doUpdate(
       throw err;
     }
   }
+  next = withoutUnknownCopies(
+    next,
+    record.properties.syndication ?? [],
+    config,
+  );
   // From before the update too: the same update can take them off the post.
   const copies =
     config.fediverse && !openVisibility(next)

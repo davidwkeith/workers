@@ -27,11 +27,14 @@ import {
   type Logger,
   type Metrics,
 } from "@dwk/log";
-import type { FetchLike } from "@dwk/safe-fetch";
+import { limitRequestBody, type FetchLike } from "@dwk/safe-fetch";
 import { createD1Inbox, InboxLimitError, type InboxStore } from "./inbox.js";
 import { WebmentionLogEvent } from "./log.js";
 import { validateWebmentionParams } from "./validate.js";
 import { sourceAnswer, verifySource, verifyVouch } from "./verify.js";
+
+/** The largest form body. */
+const MAX_FORM_BYTES = 64 * 1024;
 
 export {
   validateWebmentionParams,
@@ -288,7 +291,7 @@ export function createWebmention(config: WebmentionConfig): WebmentionHandler {
 
     let form: FormData;
     try {
-      form = await request.formData();
+      form = await limitRequestBody(request, MAX_FORM_BYTES).formData();
     } catch {
       return textResponse(
         400,

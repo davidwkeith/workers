@@ -92,7 +92,8 @@ function hash(input: string): string {
   return (h >>> 0).toString(36);
 }
 
-function defined<T extends object>(obj: T): T {
+/** Drop the fields that have no value. */
+export function defined<T extends object>(obj: T): T {
   for (const key of Object.keys(obj) as (keyof T)[]) {
     if (obj[key] === undefined) delete obj[key];
   }

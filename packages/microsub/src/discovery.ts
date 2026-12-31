@@ -19,6 +19,7 @@
 
 import { noopLogger, noopMetrics, type Logger, type Metrics } from "@dwk/log";
 
+import { cleanEntries } from "./clean.js";
 import { parseHFeed } from "./hfeed.js";
 import { parseFeed, type Jf2Entry } from "./jf2.js";
 import { MicrosubLogEvent } from "./log.js";
@@ -150,7 +151,7 @@ async function parseBody(
   if (isHtmlType(contentType)) {
     return parseHFeed(body, url);
   }
-  return parseFeed(body, contentType, url);
+  return cleanEntries(parseFeed(body, contentType, url), url);
 }
 
 function resolveDeps(options?: DiscoveryOptions): {
@@ -208,7 +209,10 @@ export async function discoverFeed(
   ) {
     return {
       feedUrl: finalUrl,
-      entries: parseFeed(body, contentType, finalUrl),
+      entries: await cleanEntries(
+        parseFeed(body, contentType, finalUrl),
+        finalUrl,
+      ),
     };
   }
 

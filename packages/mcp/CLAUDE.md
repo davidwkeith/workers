@@ -61,7 +61,7 @@ sketched there before implementation).
   always requires a `DPoP` proof header, and
   `buildProtectedResourceMetadata`'s `bearer_methods_supported` is always
   `["DPoP"]`.
-- **Dependency-free except `@dwk/dpop`.** No `@modelcontextprotocol/sdk` —
+- **Dependency-free except `@dwk/dpop` and `@dwk/safe-fetch`.** No `@modelcontextprotocol/sdk` —
   same call as `@dwk/rdf`'s own JSON-LD subset instead of `jsonld.js`.
-  `@dwk/dpop` is a cross-standard lib like this one, so depending on it does
+  Both are cross-standard libs like this one, so depending on them does
   not leak cohort-standard knowledge in.
