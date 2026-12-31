@@ -1,7 +1,5 @@
 ---
 "@dwk/micropub": minor
-"@dwk/microsub": minor
-"@dwk/indieauth": minor
 ---
 
 **Behaviour change for clients with narrow tokens.** Each query now needs a scope that fits it, and a token with an `aud` is accepted only at the resource that it names.
