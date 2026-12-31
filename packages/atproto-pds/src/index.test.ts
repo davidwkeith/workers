@@ -1408,7 +1408,7 @@ describe("an error or a stop between two writes", () => {
       const state = { status: 503, known: false, posts: 0 };
       const realFetch = globalThis.fetch;
       vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {
-        if (!String(input).startsWith(url)) {
+        if (!String(input).startsWith(`${url}/`)) {
           return realFetch(input as RequestInfo, init);
         }
         if (init?.method !== "POST") {
