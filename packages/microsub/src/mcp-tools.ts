@@ -26,10 +26,8 @@ export interface MicrosubMcpToolsConfig {
   readonly maxLimit?: number;
   /**
    * The scope a caller's token must carry to call these tools. Defaults to
-   * `""` (no scope required beyond a valid, authenticated caller), matching
-   * the HTTP `channels`/`timeline` `GET` actions, which require no specific
-   * scope — only mutating Microsub actions (`follow`, marking read) are
-   * scope-gated.
+   * `"read"`, as for the same reads over HTTP. `""` needs only a valid,
+   * authenticated caller.
    */
   readonly requiredScope?: string;
 }
@@ -48,7 +46,12 @@ function toolError(message: string): ToolCallResult {
 export function createMicrosubMcpTools(
   options: MicrosubMcpToolsConfig,
 ): ToolDefinition[] {
-  const { store, pageSize = 20, maxLimit = 100, requiredScope = "" } = options;
+  const {
+    store,
+    pageSize = 20,
+    maxLimit = 100,
+    requiredScope = "read",
+  } = options;
 
   return [
     {

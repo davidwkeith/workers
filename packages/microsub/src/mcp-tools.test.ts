@@ -29,7 +29,7 @@ function entry(id: string, published: string): Jf2Entry {
 }
 
 describe("createMicrosubMcpTools", () => {
-  it("exposes microsub_list_channels and microsub_get_timeline, no scope required by default", () => {
+  it("exposes microsub_list_channels and microsub_get_timeline, with the `read` scope by default", () => {
     const tools = createMicrosubMcpTools({
       store: createMicrosubStore(harness),
     });
@@ -37,7 +37,7 @@ describe("createMicrosubMcpTools", () => {
       "microsub_list_channels",
       "microsub_get_timeline",
     ]);
-    expect(tools.every((t) => t.requiredScope === "")).toBe(true);
+    expect(tools.every((t) => t.requiredScope === "read")).toBe(true);
     expect(tools.every((t) => t.annotations?.readOnlyHint === true)).toBe(true);
   });
 

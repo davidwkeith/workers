@@ -86,7 +86,20 @@ Every request is authorized by a DPoP-bound IndieAuth access token whose subject
 must match the configured `me`, with the proof-of-possession binding completed
 via [`@dwk/dpop`](../dpop) and revocation checked against the strongly-consistent
 token store. `acceptBearerTokens: true` (off by default) also accepts the
-unbound Bearer tokens `@dwk/indieauth` issues under its `bearerTokens` policy. Polling runs off the read path on a Cron-triggered queue; the read
+unbound Bearer tokens `@dwk/indieauth` issues under its `bearerTokens` policy.
+
+Each action needs a scope, so put these in the `scopesSupported` of
+`@dwk/indieauth`:
+
+| Scope      | Gives                                                       |
+| ---------- | ----------------------------------------------------------- |
+| `read`     | The channel and follow lists, timelines, preview and search; mark entries as read and remove them |
+| `follow`   | Follow and unfollow; the follow list, preview and search |
+| `channels` | Create, rename, delete and order channels; follow and unfollow; the channel list |
+
+A token with an `aud` must name this endpoint or a base URL of it.
+
+Polling runs off the read path on a Cron-triggered queue; the read
 path serves stored entries only. Every outbound fetch is SSRF-guarded.
 
 ## License

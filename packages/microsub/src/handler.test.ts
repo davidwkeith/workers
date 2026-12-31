@@ -171,6 +171,42 @@ describe("routing & auth", () => {
     ).toBe(403);
   });
 
+  it("needs a reader scope for each query", async () => {
+    const handler = makeHandler(feedFetch());
+    const { env: testEnv } = makeEnv();
+    const queries = [
+      "action=channels",
+      "action=timeline&channel=notifications",
+      "action=follow&channel=notifications",
+      "action=preview&url=https://blog.example/feed.json",
+      "action=search&query=https://blog.example/",
+    ];
+    const statuses = async (scope: string) => {
+      const token = await mintToken(testEnv, scope);
+      return Promise.all(
+        queries.map(
+          async (q) => (await get(handler, testEnv, q, token)).status,
+        ),
+      );
+    };
+    expect(await statuses("read")).toEqual([200, 200, 200, 200, 200]);
+    expect(await statuses("create profile")).toEqual([403, 403, 403, 403, 403]);
+    expect(await statuses("channels")).toEqual([200, 403, 403, 403, 403]);
+    expect(await statuses("follow")).toEqual([403, 403, 200, 200, 200]);
+  });
+
+  it("refuses a token that names another resource", async () => {
+    const handler = makeHandler();
+    const { env: testEnv } = makeEnv();
+    const status = async (audience: string) => {
+      const token = await mintToken(testEnv, "read", undefined, [audience]);
+      return (await get(handler, testEnv, "action=channels", token)).status;
+    };
+    expect(await status(MICROSUB)).toBe(200);
+    expect(await status(`${BASE}/`)).toBe(200);
+    expect(await status(`${BASE}/micropub`)).toBe(401);
+  });
+
   it("fails loudly when the queue binding is missing", async () => {
     const handler = makeHandler();
     const brokenEnv = {

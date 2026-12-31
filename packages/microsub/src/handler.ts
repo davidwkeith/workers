@@ -203,7 +203,14 @@ async function handleChannelsGet(
   params: URLSearchParams,
   store: MicrosubStore,
 ): Promise<Response> {
-  const auth = await requireAuth(request, env, config, params, [], false);
+  const auth = await requireAuth(
+    request,
+    env,
+    config,
+    params,
+    ["read", "channels"],
+    false,
+  );
   if (!auth.ok) return authError(auth);
 
   return json({ channels: await channelsWithUnread(store) });
@@ -294,7 +301,14 @@ async function handleFollowGet(
   params: URLSearchParams,
   store: MicrosubStore,
 ): Promise<Response> {
-  const auth = await requireAuth(request, env, config, params, [], false);
+  const auth = await requireAuth(
+    request,
+    env,
+    config,
+    params,
+    ["read", "follow"],
+    false,
+  );
   if (!auth.ok) return authError(auth);
 
   const channel = params.get("channel");
@@ -407,7 +421,7 @@ async function handleTimelineGet(
   params: URLSearchParams,
   store: MicrosubStore,
 ): Promise<Response> {
-  const auth = await requireAuth(request, env, config, params, [], false);
+  const auth = await requireAuth(request, env, config, params, ["read"], false);
   if (!auth.ok) return authError(auth);
 
   const channel = params.get("channel");
@@ -475,7 +489,14 @@ async function handlePreview(
   config: ResolvedConfig,
   params: URLSearchParams,
 ): Promise<Response> {
-  const auth = await requireAuth(request, env, config, params, [], false);
+  const auth = await requireAuth(
+    request,
+    env,
+    config,
+    params,
+    ["read", "follow"],
+    false,
+  );
   if (!auth.ok) return authError(auth);
 
   const url = params.get("url");
@@ -497,7 +518,14 @@ async function handleSearch(
   params: URLSearchParams,
   store: MicrosubStore,
 ): Promise<Response> {
-  const auth = await requireAuth(request, env, config, params, [], false);
+  const auth = await requireAuth(
+    request,
+    env,
+    config,
+    params,
+    ["read", "follow"],
+    false,
+  );
   if (!auth.ok) return authError(auth);
 
   const query = (params.get("query") ?? "").trim();

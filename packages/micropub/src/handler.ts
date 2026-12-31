@@ -191,6 +191,17 @@ function scopesForAction(action: string): readonly string[] {
   }
 }
 
+/**
+ * Acceptable scopes for a query. `config` and `syndicate-to` tell a client what
+ * the server can do. The others give the owner's posts (drafts too), contacts and
+ * places, so they need a scope that lets the client work with posts.
+ */
+function scopesForQuery(q: string | null): readonly string[] {
+  return q === "config" || q === "syndicate-to"
+    ? []
+    : ["create", "post", "update", "delete", "undelete"];
+}
+
 /** Resolve a possibly-relative generated post URL against the endpoint origin. */
 export function absoluteUrl(value: string, base: string): string {
   try {
@@ -928,12 +939,14 @@ async function handleQuery(
   config: ResolvedConfig,
   store: MicropubStore,
 ): Promise<Response> {
+  const params = new URL(request.url).searchParams;
+  const q = params.get("q");
   const auth = await authorize(
     request,
     env,
     config,
     tokenFromHeader(request),
-    [],
+    scopesForQuery(q),
     config.micropubEndpoint,
   );
   if (!auth.ok) {
@@ -943,9 +956,6 @@ async function handleQuery(
     });
     return authError(auth);
   }
-
-  const params = new URL(request.url).searchParams;
-  const q = params.get("q");
 
   if (q === "config") {
     // Advertise the extension queries whose maturity group is enabled, so a

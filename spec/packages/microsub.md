@@ -42,7 +42,10 @@ host cannot do:
   DPoP-bound and need a matching proof, unless the deployment opts in with
   `acceptBearerTokens` to the unbound Bearer tokens `@dwk/indieauth` issues
   under its `bearerTokens` policy (same rules as
-  [micropub.md](micropub.md) § Auth / security).
+  [micropub.md](micropub.md) § Auth / security). Reads need the `read` scope; the
+  channel list also takes `channels`, and the follow list, preview and search
+  take `follow`. A token with an `aud` must name this endpoint or a base URL of
+  it, as in Micropub.
 - **Channels** (`action=channels`): list, create, update (rename), delete, and
   **reorder** channels. Reserve the built-in `notifications` channel.
 - **Following** (`action=follow` / `unfollow` / `action=follow` list): manage

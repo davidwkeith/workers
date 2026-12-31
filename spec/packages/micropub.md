@@ -133,10 +133,9 @@ is a client's only way to browse its own drafts (#351).
 Contacts are an opt-in proposed extension: it is advertised in `q=config` and
 routed only when `extensions.proposed` is true and a `contacts` store/provider
 is configured. It is private owner data, so every request uses the existing
-IndieAuth subject binding and mandatory DPoP validation. Reads require an
-authenticated token but no particular action scope (intentionally matching
-`q=source`); create, update, and delete require their corresponding Micropub
-scopes.
+IndieAuth subject binding and mandatory DPoP validation. Reads require a token
+that can work with posts, as `q=source` does (§ Auth / security); create,
+update, and delete require their corresponding Micropub scopes.
 
 `GET ?q=contact` returns `{ "contacts": [...] }`, with h-card value objects
 and response-only `_internal_url` management handles. `filter` (or compatibility
@@ -471,8 +470,8 @@ explicitly allowed future enhancement upstream and are not designed here.
 #### `q=source` at the media endpoint
 
 Authorization: an authenticated, DPoP-bound token with the **`media`** scope.
-This deliberately differs from the post endpoint's `q=source` (which needs no
-action scope): the listing exposes URLs of every upload — including media
+This deliberately differs from the post endpoint's `q=source` (which needs a
+scope for posts): the listing exposes URLs of every upload — including media
 attached to draft, unlisted, or private posts — so it is gated by the media
 endpoint's own least-privilege scope, matching "a token that can upload here
 can enumerate what it uploaded".
@@ -581,7 +580,13 @@ and the gated upload response body.
 
 - Authorize via an **IndieAuth access token + scope** (see
   [indieauth.md](indieauth.md)). The token's scope gates which actions are
-  permitted.
+  permitted. A query for the owner's posts, categories, contacts or places needs
+  one of `create`, `post`, `update`, `delete` or `undelete`; only `q=config` and
+  `q=syndicate-to` need no particular scope.
+- **Audience.** A token with an `aud` (RFC 8707) is accepted only when one of its
+  values is this endpoint, the Micropub endpoint, or a base URL of one of them
+  (`tokenIsForResource` of `@dwk/indieauth`); another is `401 invalid_token`. A
+  token without an `aud` is accepted.
 - **Subject (`me`) binding.** A Micropub endpoint serves a single user's site,
   so the token's subject (`sub`, the canonical `me`) MUST equal the configured
   owner `me` (after canonicalization). Otherwise any token minted by the same
