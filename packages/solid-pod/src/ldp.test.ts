@@ -59,6 +59,9 @@ describe("@dwk/solid-pod ldp helpers", () => {
     // never the reserved key the client asked for.
     expect(childKey("/c/", "evil.acl", false)).toMatch(/^\/c\/[0-9a-f-]{36}$/);
     expect(childKey("/c/", "evil.meta", false)).toMatch(/^\/c\/[0-9a-f-]{36}$/);
+    // Neither is one that names the container or its parent.
+    expect(childKey("/c/", "..", true)).toMatch(/^\/c\/[0-9a-f-]{36}\/$/);
+    expect(childKey("/c/", ".", false)).toMatch(/^\/c\/[0-9a-f-]{36}$/);
     // A benign name with an inner dot is still honored.
     expect(childKey("/c/", "notes.txt", false)).toBe("/c/notes.txt");
   });

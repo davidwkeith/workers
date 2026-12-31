@@ -362,6 +362,12 @@ export class SolidPodObject extends DurableObject<SolidPodEnv> {
       if (error instanceof MalformedBodyError) {
         return text(400, "The body is not valid RDF of its Content-Type");
       }
+      if (error instanceof ContainerSizeError) {
+        return text(413, "The description of a container is too large");
+      }
+      if (error instanceof ContainerBodyError) {
+        return text(415, "The description of a container must be RDF");
+      }
       // A `jti` collision surfaces from inside the write transaction (the row
       // and the write commit or roll back together — see `#consumeJti`).
       if (error instanceof DpopReplayError) {
@@ -699,6 +705,9 @@ export class SolidPodObject extends DurableObject<SolidPodEnv> {
     // stored-XSS vector on public/shared-origin deployments; nosniff stops the
     // browser from re-interpreting a mislabeled blob as HTML/script.
     headers.set("x-content-type-options", "nosniff");
+    // A real HTML or SVG file still opens as one, but in an origin of its own
+    // and with no scripts. Apps read it with `fetch`, which this does not touch.
+    headers.set("content-security-policy", "sandbox");
     if (headOnly) {
       await blob.stream.cancel();
       return new Response(null, { status: 200, headers });
@@ -803,11 +812,20 @@ export class SolidPodObject extends DurableObject<SolidPodEnv> {
       key = childKey(path, null, asContainer);
     }
 
-    // A POST always mints a fresh, non-colliding key, so it is unconditional;
-    // the `jti` is still consumed inside the write transaction.
-    await this.#writeBody(store, origin, key, request, {
-      guard: this.#writeGuard(store, origin, key, request, jti),
-    });
+    // The key is free now, but another request can take it while this body comes
+    // in. The condition is checked, and the `jti` consumed, in the transaction.
+    const guard = this.#writeGuard(store, origin, key, request, jti);
+    try {
+      await this.#writeBody(store, origin, key, request, {
+        ifNoneMatch: "*",
+        guard,
+      });
+    } catch (error) {
+      const isTaken =
+        error instanceof PreconditionFailedError && store.head(key) !== null;
+      if (!isTaken) throw error;
+      return text(409, "Another request took this name. Send it again.");
+    }
     this.#ensureContainerChain(store, origin, key);
     await this.#drainOrphans(store);
 
@@ -897,7 +915,12 @@ export class SolidPodObject extends DurableObject<SolidPodEnv> {
       if (writeDenied) return this.#denied(writeDenied.status);
     }
 
-    const existed = store.head(path) !== null;
+    // From here to the write there is no `await`, so the resource stays as it is.
+    const held = store.head(path);
+    if (held?.kind === "blob") {
+      return text(409, "Only an RDF document can be patched");
+    }
+    const existed = held !== null;
     const current = store.readQuads(path);
     let resolved;
     try {
@@ -920,6 +943,17 @@ export class SolidPodObject extends DurableObject<SolidPodEnv> {
           : text(409, `Patch does not apply: ${error.code}`);
       }
       throw error;
+    }
+
+    // The server alone manages what a container contains.
+    const containerIri = toIri(origin, path);
+    if (
+      isContainer(path) &&
+      [...resolved.deletes, ...resolved.inserts].some((quad) =>
+        isContainsQuad(quad, containerIri),
+      )
+    ) {
+      return text(409, "The server manages the members of a container");
     }
 
     try {
@@ -971,6 +1005,7 @@ export class SolidPodObject extends DurableObject<SolidPodEnv> {
     const meta = store.head(path);
     if (!meta) return text(404, "Not Found");
     const guard = this.#writeGuard(store, origin, path, request, jti);
+    const readers = this.#readers(store, origin, path);
 
     try {
       store.delete(path, {
@@ -999,6 +1034,7 @@ export class SolidPodObject extends DurableObject<SolidPodEnv> {
       }
       throw error;
     }
+    this.#deleteAuxiliaries(store, path);
     // A Solid-door DELETE drops the resource's WebDAV dead properties too —
     // a later same-name resource must not inherit them (spec §3: same pod,
     // two protocols), and neither must it find the lock.
@@ -1006,7 +1042,7 @@ export class SolidPodObject extends DurableObject<SolidPodEnv> {
     this.#webdavLocks().removeTree(path);
     this.#removeContainment(store, origin, path);
     await this.#drainOrphans(store);
-    this.#broadcast(store, origin, path, toIri(origin, path), "Delete");
+    this.#notify(readers, toIri(origin, path), "Delete");
     return new Response(null, {
       status: 204,
       headers: { allow: this.#allow(path) },
@@ -1258,8 +1294,10 @@ export class SolidPodObject extends DurableObject<SolidPodEnv> {
         // a plain map suffices.
         return children
           .map((iri) => {
-            const path = toPath(iri);
-            return path === null ? null : statOf(path);
+            const child = toPath(iri);
+            return child === null || parentContainer(child) !== path
+              ? null
+              : statOf(child);
           })
           .filter((child): child is ResourceStat => child !== null);
       },
@@ -1368,6 +1406,7 @@ export class SolidPodObject extends DurableObject<SolidPodEnv> {
         path: string,
         preconditions: WritePreconditions,
       ): Promise<void> => {
+        const readers = this.#readers(store, origin, path);
         try {
           // WebDAV DELETE on a collection acts as if `Depth: infinity`
           // (RFC 4918 §9.6.1): the whole subtree goes with it — unlike the
@@ -1382,6 +1421,7 @@ export class SolidPodObject extends DurableObject<SolidPodEnv> {
               : {}),
           });
           if (isContainer(path)) this.#webdavDeleteTree(store, path);
+          else this.#deleteAuxiliaries(store, path);
         } catch (error) {
           throw mapStoreError(error);
         }
@@ -1392,7 +1432,7 @@ export class SolidPodObject extends DurableObject<SolidPodEnv> {
         this.#webdavLocks().removeTree(path);
         this.#removeContainment(store, origin, path);
         await this.#drainOrphans(store);
-        this.#broadcast(store, origin, path, toIri(origin, path), "Delete");
+        this.#notify(readers, toIri(origin, path), "Delete");
       },
 
       copy: async (
@@ -1416,7 +1456,7 @@ export class SolidPodObject extends DurableObject<SolidPodEnv> {
         // collision), so the destination subtree never lingers under the copy.
         // One transaction: an error leaves the old destination as it was.
         store.transaction(() => {
-          if (destExisted) this.#webdavDeleteTree(store, dest);
+          if (destExisted) this.#webdavDeleteTree(store, dest, true);
           this.#webdavCopyTree(store, origin, from, dest, depth);
           // Dead properties travel with the copy (RFC 4918 §9.8.2); Depth: 0
           // copies only the named collection's own properties.
@@ -1448,9 +1488,10 @@ export class SolidPodObject extends DurableObject<SolidPodEnv> {
           throw new WebdavResourceConflict("missing destination parent");
         }
         const destExisted = store.head(dest) !== null;
+        const readers = this.#readers(store, origin, from);
         // One transaction, as for COPY: the source goes only with the copy done.
         store.transaction(() => {
-          if (destExisted) this.#webdavDeleteTree(store, dest);
+          if (destExisted) this.#webdavDeleteTree(store, dest, true);
           this.#webdavCopyTree(store, origin, from, dest, "infinity");
           // Dead properties MUST move with the resource (RFC 4918 §9.9.1,
           // litmus `propmove`); the source's rows go with #webdavDeleteTree.
@@ -1469,7 +1510,7 @@ export class SolidPodObject extends DurableObject<SolidPodEnv> {
           toIri(origin, dest),
           destExisted ? "Update" : "Create",
         );
-        this.#broadcast(store, origin, from, toIri(origin, from), "Delete");
+        this.#notify(readers, toIri(origin, from), "Delete");
         return { created: !destExisted };
       },
 
@@ -1522,7 +1563,9 @@ export class SolidPodObject extends DurableObject<SolidPodEnv> {
           .filter((q) => isContainsQuad(q, toIri(origin, from)))
           .map((q) => q.object.value);
         for (const childIri of children) {
+          if (!childIri.startsWith(`${origin}/`)) continue;
           const childPath = childIri.slice(origin.length);
+          if (parentContainer(childPath) !== from) continue;
           const destChild = to + childPath.slice(from.length);
           this.#webdavCopyTree(store, origin, childPath, destChild, "infinity");
           this.#setContainment(store, origin, to, destChild, true);
@@ -1631,13 +1674,34 @@ export class SolidPodObject extends DurableObject<SolidPodEnv> {
   }
 
   /**
+   * Forget the twins of an auxiliary, or of each one in a container, when it goes
+   * with its resource. A later resource of that name has nothing to do with them.
+   */
+  #forgetTwins(path: string): void {
+    const isGone = (column: "path" | "twin") =>
+      isContainer(path)
+        ? `substr(${column}, 1, length(?1)) = ?1`
+        : `${column} = ?1`;
+    this.#sql.exec(
+      `DELETE FROM webdav_aux_twins WHERE ${isGone("path")} OR ${isGone("twin")}`,
+      path,
+    );
+  }
+
+  /**
    * Delete `path` and, when it is a container, every descendant (a prefix scan).
    * Used by COPY/MOVE to clear an overwritten destination and to drop a MOVE's
-   * source; the per-key deletes outbox any displaced R2 blobs for GC.
+   * source; the per-key deletes outbox any displaced R2 blobs for GC. A
+   * destination keeps its own access rules (`keepRules`): what replaces it must
+   * not be open to more people.
    */
-  #webdavDeleteTree(store: Store, path: string): void {
+  #webdavDeleteTree(store: Store, path: string, keepRules = false): void {
+    const kept = keepRules ? auxiliaryPaths(path) : [];
     if (isContainer(path)) {
-      for (const meta of store.list(path)) store.delete(meta.key, {});
+      for (const { key } of store.list(path)) {
+        if (!kept.includes(key)) store.delete(key, {});
+      }
+      this.#forgetTwins(path);
     } else {
       store.delete(path, {});
     }
@@ -1645,6 +1709,16 @@ export class SolidPodObject extends DurableObject<SolidPodEnv> {
     // the MOVE source and an overwritten COPY/MOVE destination).
     this.#webdavProperties().removeTree(path);
     this.#webdavLocks().removeMembers(path);
+  }
+
+  // -- auxiliary resources ---------------------------------------------------
+
+  /** The `.acl` and `.meta` of a resource go with it: a new one starts afresh. */
+  #deleteAuxiliaries(store: Store, path: string): void {
+    for (const auxiliary of auxiliaryPaths(path)) {
+      if (store.head(auxiliary) !== null) store.delete(auxiliary, {});
+      this.#forgetTwins(auxiliary);
+    }
   }
 
   // -- write helpers ---------------------------------------------------------
@@ -1726,6 +1800,14 @@ export class SolidPodObject extends DurableObject<SolidPodEnv> {
       inlineBytes = peeked.bytes;
     }
 
+    // A container is its description and the list of its members. Another kind of
+    // body would replace both; an empty one only asks for the container.
+    const isEmpty = inlineBytes?.byteLength === 0;
+    if (isContainer(path)) {
+      if (!rdfFormat && !isEmpty) throw new ContainerBodyError();
+      if (!inlineBytes) throw new ContainerSizeError();
+    }
+
     if (inlineBytes === null) {
       // Oversized (binary or RDF): stream the body straight through to R2.
       await store.putBlob(path, body ?? new Blob([]), {
@@ -1735,16 +1817,17 @@ export class SolidPodObject extends DurableObject<SolidPodEnv> {
       return;
     }
 
-    if (!rdfFormat) {
+    if (!rdfFormat && !isContainer(path)) {
       // Small opaque body: already in hand, write it as a blob.
       await store.putBlob(path, inlineBytes, { contentType, ...preconditions });
       return;
     }
 
     const bodyText = new TextDecoder().decode(inlineBytes);
+    const bodyType = rdfFormat ? contentType : "text/turtle";
     let quads: Quad[];
     try {
-      quads = await parseRdf(bodyText, contentType, {
+      quads = await parseRdf(bodyText, bodyType, {
         baseIRI: toIri(origin, path),
       });
     } catch (cause) {
@@ -1770,7 +1853,7 @@ export class SolidPodObject extends DurableObject<SolidPodEnv> {
       : stored;
     await store.putResource(path, inlineBytes, {
       quads: withType,
-      contentType,
+      contentType: bodyType,
       ...preconditions,
       ...(isContainer(path)
         ? { preserveWhere: (q: StoredQuad) => isContainsQuad(q, containerIri) }
@@ -1935,19 +2018,21 @@ export class SolidPodObject extends DurableObject<SolidPodEnv> {
     objectIri: string,
     type: ChangeType,
   ): void {
-    const notification = JSON.stringify({
-      "@context": ACTIVITYSTREAMS,
-      type,
-      object: objectIri,
-      published: new Date().toISOString(),
-    });
+    this.#notify(this.#readers(store, origin, path), objectIri, type);
+  }
+
+  /**
+   * The connected subscribers that may read `path` now. For a resource that goes
+   * away, ask before: its own access rules go with it.
+   */
+  #readers(store: Store, origin: string, path: string): WebSocket[] {
     // Sockets commonly share an agent (every anonymous one shares `undefined`),
     // and this loop is synchronous over an unchanged store inside the
     // single-threaded DO — so memoizing the decision *within one broadcast* is
     // equivalent to re-deciding per socket, without N ACL walks per write. The
     // map dies with the call: no decision is cached across requests.
     const decided = new Map<string | undefined, boolean>();
-    for (const ws of this.ctx.getWebSockets()) {
+    return this.ctx.getWebSockets().filter((ws) => {
       const attachment = ws.deserializeAttachment() as {
         agent?: string;
       } | null;
@@ -1957,7 +2042,22 @@ export class SolidPodObject extends DurableObject<SolidPodEnv> {
         allowed = this.#allowedToRead(store, origin, path, agent);
         decided.set(agent, allowed);
       }
-      if (!allowed) continue;
+      return allowed;
+    });
+  }
+
+  #notify(
+    readers: readonly WebSocket[],
+    objectIri: string,
+    type: ChangeType,
+  ): void {
+    const notification = JSON.stringify({
+      "@context": ACTIVITYSTREAMS,
+      type,
+      object: objectIri,
+      published: new Date().toISOString(),
+    });
+    for (const ws of readers) {
       try {
         ws.send(notification);
       } catch {
@@ -2129,6 +2229,12 @@ class UnsupportedIfError extends Error {}
 
 /** Thrown before or in a Solid write when a WebDAV lock governs it (→ 423). */
 class WebdavLockedError extends Error {}
+
+/** Thrown by `#writeBody` for a container body that is not RDF (→ 415). */
+class ContainerBodyError extends Error {}
+
+/** Thrown by `#writeBody` for an RDF container body that is too large (→ 413). */
+class ContainerSizeError extends Error {}
 
 /** Thrown by `#writeBody` when an RDF body does not parse (→ 400). */
 class MalformedBodyError extends Error {}

@@ -178,6 +178,11 @@ files you reach in Finder *are* your pod.
   between the same two names again and does not have such an auxiliary any more, an
   unchanged one at the target goes too. A `COPY` does not take
   them (§7.4): the copy gets the rules of its new place.
+  A destination that is replaced keeps its own, unless a `MOVE` brings some. A
+  `DELETE` removes them with the resource.
+- **A file opens in an origin of its own.** Each file is sent with
+  `X-Content-Type-Options: nosniff` and `Content-Security-Policy: sandbox`, because
+  its writer chose its type. A host that adds a policy of its own MUST send both.
 - **OS litter** (`.DS_Store`, `._*`, `Thumbs.db`, `desktop.ini`) is accepted as
   ordinary blob resources by default — silently dropping a `PUT` that returns
   `201` confuses clients. An **optional** configurable denylist MAY refuse or

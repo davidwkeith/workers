@@ -372,6 +372,8 @@ describe("createWebdav — PUT/GET round-trip (spec §3)", () => {
       const get = await call("GET", "/note.ttl");
       expect(get.status).toBe(200);
       expect(get.headers.get("Content-Type")).toBe("text/turtle");
+      expect(get.headers.get("Content-Security-Policy")).toBe("sandbox");
+      expect(get.headers.get("X-Content-Type-Options")).toBe("nosniff");
       expect(await get.text()).toBe("<a> <b> <c> .");
 
       const head = await call("HEAD", "/note.ttl");
