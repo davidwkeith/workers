@@ -169,6 +169,8 @@ right when adding or moving tests:
   network calls. Tests that need responses stub `fetch` themselves.
   Their test secrets are throwaway values in `miniflare.bindings` in
   `vitest.config.ts`; no secret file (`.dev.vars`) is needed locally or in CI.
+  In `@dwk/activitypub`, no Durable Object alarm fires by itself in a test
+  (`test/hold-alarms.ts`): make the row due, then `runDurableObjectAlarm`.
 
 ## Code conventions
 

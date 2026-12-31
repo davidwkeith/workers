@@ -187,9 +187,10 @@ describe("a scheduled post", () => {
     await owner.schedule({ status: "good" });
     await owner.arrive();
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    // The row has left the table by then, and must be back in it.
+    // The row has left the table by then, and must be back in it. The tags are
+    // there because the random id of the other post can have "bad" in it.
     await owner.sql(
-      `CREATE TRIGGER full BEFORE INSERT ON outbox WHEN NEW.json LIKE '%bad%'
+      `CREATE TRIGGER full BEFORE INSERT ON outbox WHEN NEW.json LIKE '%<p>bad</p>%'
          BEGIN SELECT RAISE(ABORT, 'disk full'); END`,
     );
     await owner.deliver();
