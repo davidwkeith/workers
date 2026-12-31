@@ -187,7 +187,6 @@ async function handleIssue(
   ) {
     const store = getStore(env);
     if (store !== undefined) {
-      await store.init();
       const listUrl = statusListUrl(config, config.statusPurpose);
       const index = await store.allocateIndex(listUrl, config.statusPurpose);
       doc.credentialStatus = buildStatusEntry({
@@ -384,7 +383,6 @@ async function handleStatusUpdate(
   }
 
   const value = body.status === undefined ? true : body.status === true;
-  await store.init();
   await store.setStatus(statusListUrl(config, purpose), purpose, index, value);
   emit(config, "info", VcLogEvent.StatusChanged, {
     statusPurpose: purpose,
@@ -409,7 +407,6 @@ async function handleStatusList(
   }
   const purpose = purposeSegment as StatusPurpose;
   const listUrl = statusListUrl(config, purpose);
-  await store.init();
   const indices = await store.setIndices(listUrl, purpose);
 
   const encodedList = await buildEncodedList(indices, config.statusListLength);
