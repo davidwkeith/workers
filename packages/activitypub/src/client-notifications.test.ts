@@ -7,6 +7,8 @@ import {
   makeOwner,
   type Json,
 } from "../test/owner.js";
+import { INTERNAL_HEADERS } from "./config.js";
+import { forwardedConfig } from "./handler.js";
 
 /**
  * The notifications in a Mastodon app: one by its id, the number of unread ones,
@@ -265,5 +267,52 @@ describe("the number of unread notifications", () => {
     // What `newerThan` makes of it: such an id has the bit of an outbox row.
     expect(await count(encodeSnowflake(at, 8, 1))).toBe(0);
     expect(await count(encodeSnowflake(at - 1, 8, 1))).toBe(1);
+  });
+});
+
+describe("a notification in a database from before the `notable` column", () => {
+  it("shows after the upgrade, and once more after a new address", async () => {
+    const owner = await makeAuthor();
+    const { id } = await owner.receive("Like");
+    await owner.reply(BOB);
+    await owner.sql(`DROP INDEX idx_inbox_notable`);
+    await owner.sql(`ALTER TABLE inbox DROP COLUMN notable`);
+    await owner.sql(`DELETE FROM kv WHERE k = 'notableFor'`);
+    await owner.restart();
+    expect(await owner.actors()).toEqual([BOB, ALICE]);
+
+    // The rows were marked for another address of the actor.
+    await owner.sql(`UPDATE inbox SET notable = NULL`);
+    await owner.sql(
+      `UPDATE kv SET v = 'https://old.example/' WHERE k = 'notableFor'`,
+    );
+    expect(await owner.actors()).toEqual([BOB, ALICE]);
+    expect((await owner.list())[1]!.activity.id).toBe(id);
+  });
+});
+
+describe("a like that comes before the post", () => {
+  it("shows when the site publishes the post", async () => {
+    const owner = await makeAuthor();
+    const page = "https://client.example/blog/new";
+    await owner.receive("Like", ALICE, { object: page });
+    expect(await owner.list()).toEqual([]);
+    const response = await owner.stub.fetch(
+      new Request(owner.config.iris.outbox, {
+        method: "POST",
+        headers: {
+          [INTERNAL_HEADERS.config]: JSON.stringify(
+            forwardedConfig(owner.config),
+          ),
+          [INTERNAL_HEADERS.publish]: "1",
+        },
+        body: JSON.stringify({
+          type: "Create",
+          object: { id: page, type: "Article", name: "New", content: "Text" },
+        }),
+      }),
+    );
+    expect(response.ok, await response.text()).toBe(true);
+    expect(await owner.actors()).toEqual([ALICE]);
   });
 });
