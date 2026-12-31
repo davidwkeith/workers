@@ -4,6 +4,11 @@
  * and test under plain Node.
  */
 
+import { limitRequestBody } from "@dwk/safe-fetch";
+
+/** The largest form body of these endpoints. */
+const MAX_FORM_BODY_BYTES = 64 * 1024;
+
 const JSON_HEADERS = { "content-type": "application/json" } as const;
 
 /** Serialize `body` as a JSON response with the given status. */
@@ -40,7 +45,10 @@ export async function readForm(
   const params = new URLSearchParams();
   const seen = new Set<string>();
   try {
-    const form = await request.formData();
+    const form = await limitRequestBody(
+      request,
+      MAX_FORM_BODY_BYTES,
+    ).formData();
     for (const [key, value] of form) {
       if (typeof value !== "string") continue;
       if (seen.has(key)) return null;
@@ -48,7 +56,7 @@ export async function readForm(
       params.set(key, value);
     }
   } catch {
-    // Malformed/empty body → empty params; the caller's field validation 400s.
+    // Malformed, empty or too large body → empty params; the caller's field validation 400s.
   }
   return params;
 }

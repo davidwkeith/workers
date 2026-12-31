@@ -90,6 +90,48 @@ async function readChunks(
 }
 
 /**
+ * The same incoming request, with a limit on its body: every way to read it
+ * (`json()`, `formData()`, …) fails after `maxBytes`. A stated `Content-Length` over the limit fails before
+ * anything is read. The body is streamed, not held.
+ */
+export function limitRequestBody(request: Request, maxBytes: number): Request {
+  if (request.body === null) return request;
+  const { url, method, headers } = request;
+  const tooLarge = () =>
+    new RangeError(`the request body is larger than ${maxBytes} bytes`);
+  const isStatedTooLarge = Number(headers.get("content-length")) > maxBytes;
+  const reader = request.body.getReader();
+  let left = maxBytes;
+  const body = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      const { done, value } = isStatedTooLarge
+        ? { done: false, value: undefined }
+        : await reader.read();
+      if (done) {
+        controller.close();
+        return;
+      }
+      left -= value?.byteLength ?? Infinity;
+      if (left < 0) {
+        controller.error(tooLarge());
+        // Not awaited: a sender that stalls can also stall this.
+        void reader.cancel().catch(() => undefined);
+        return;
+      }
+      controller.enqueue(value);
+    },
+    cancel: (reason) => reader.cancel(reason),
+  });
+  // Node needs `duplex` for a stream, and not every type of `RequestInit` has it.
+  return new Request(url, {
+    method,
+    headers,
+    body,
+    duplex: "half",
+  } as RequestInit);
+}
+
+/**
  * Read a response body as text, refusing bodies larger than `maxBytes`.
  * Returns `null` when the body is too large, too slow or cannot be read.
  */

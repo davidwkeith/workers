@@ -14,6 +14,7 @@
  */
 
 import { hostFromUrl, type LogFields } from "@dwk/log";
+import { limitRequestBody } from "@dwk/safe-fetch";
 import type { ExecutionContext } from "@cloudflare/workers-types";
 import {
   resolveConfig,
@@ -27,6 +28,9 @@ import {
   validatePublish,
   validateSubscribe,
 } from "./validate.js";
+
+/** The largest form body. */
+const MAX_FORM_BYTES = 64 * 1024;
 
 /** A `fetch`-compatible Worker handler. */
 export type WebSubHandler = (
@@ -86,7 +90,7 @@ export function createWebSub(config: WebSubConfig): WebSubHandler {
 
     let form: FormData;
     try {
-      form = await request.formData();
+      form = await limitRequestBody(request, MAX_FORM_BYTES).formData();
     } catch {
       return textResponse(400, "invalid_request");
     }

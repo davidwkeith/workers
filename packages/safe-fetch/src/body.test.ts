@@ -1,5 +1,10 @@
 import { describe, it, expect } from "vitest";
-import { readBodyCapped, readBytesCapped, MAX_BODY_BYTES } from "./body.js";
+import {
+  limitRequestBody,
+  readBodyCapped,
+  readBytesCapped,
+  MAX_BODY_BYTES,
+} from "./body.js";
 
 describe("readBodyCapped", () => {
   it("returns the body text when under the cap", async () => {
@@ -31,6 +36,61 @@ describe("readBodyCapped", () => {
     expect(MAX_BODY_BYTES).toBe(2 * 1024 * 1024);
     const response = new Response("ok");
     expect(await readBodyCapped(response)).toBe("ok");
+  });
+});
+
+describe("limitRequestBody", () => {
+  const post = (body: BodyInit, headers: Record<string, string> = {}) =>
+    new Request("https://site.example/form?a=1", {
+      method: "POST",
+      headers,
+      body,
+      duplex: "half",
+    } as RequestInit);
+  const chunks = (count: number, onPull: () => void = () => undefined) =>
+    new ReadableStream<Uint8Array>({
+      pull(controller) {
+        onPull();
+        if (count-- > 0) controller.enqueue(new Uint8Array(100).fill(65));
+        else controller.close();
+      },
+    });
+
+  it("keeps a request whose body is in the limit", async () => {
+    const request = limitRequestBody(
+      post(new URLSearchParams({ name: "value" })),
+      1024,
+    );
+    expect(request.url).toBe("https://site.example/form?a=1");
+    expect(request.method).toBe("POST");
+    expect((await request.formData()).get("name")).toBe("value");
+
+    const exact = limitRequestBody(post("12345"), 5);
+    expect(await exact.text()).toBe("12345");
+  });
+
+  it("reads a multipart body", async () => {
+    const form = new FormData();
+    form.set("file", new File(["hello"], "a.txt", { type: "text/plain" }));
+    const read = await limitRequestBody(post(form), 1024).formData();
+    expect(await (read.get("file") as File).text()).toBe("hello");
+  });
+
+  it("fails after the limit, and reads no more", async () => {
+    let pulls = 0;
+    const body = chunks(1000, () => pulls++);
+    await expect(limitRequestBody(post(body), 250).text()).rejects.toThrow();
+    expect(pulls).toBeLessThan(10);
+  });
+
+  it("fails on a stated length over the limit", async () => {
+    const request = post("small", { "content-length": "999999" });
+    await expect(limitRequestBody(request, 1024).json()).rejects.toThrow();
+  });
+
+  it("returns a request with no body as it is", () => {
+    const request = new Request("https://site.example/");
+    expect(limitRequestBody(request, 1)).toBe(request);
   });
 });
 

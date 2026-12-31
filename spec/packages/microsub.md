@@ -71,10 +71,13 @@ host cannot do:
   (extracted from this package's `hfeed.ts`, issue #412) — this package is a
   consumer, not the owner. RSS / Atom / JSON Feed normalisation to JF2 is the
   surface this package adds itself. `@dwk/mf2`'s captured `content.html` is
-  **unsanitized by contract**; `parseHFeed` reduces it to the shared
-  `sanitizeHtml` allowlist before an entry reaches the store or the
-  `microsub_get_timeline` MCP output, since a feed page is untrusted
-  third-party HTML.
+  **unsanitized by contract**, and so is the HTML of the other formats.
+  `cleanEntries` reduces the `content.html` of every format to the shared
+  `sanitizeHtml` allowlist, and keeps only `http(s)` links, before an entry reaches the store or the
+  `microsub_get_timeline` MCP output, since a feed is untrusted third-party
+  text.
+  `name`, `summary` and `content.text` are plain text, as in JF2: a reader MUST
+  escape them. An HTML summary (RSS, and Atom with `type="html"`) becomes its text.
 - **Complements, does not duplicate, [`@dwk/websub`](websub.md):** where a
   followed source advertises a `rel="hub"`, the poller MAY subscribe via WebSub
   for push instead of polling that source — WebSub is the user as *subscriber*

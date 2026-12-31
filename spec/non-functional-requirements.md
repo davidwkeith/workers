@@ -72,6 +72,9 @@ Implications:
   packages as `fetchAllowedHosts`): exact `host[:port]` entries, never read
   from the environment, and audited via the `safe_fetch.ssrf.allowed_host`
   log/metric event whenever it is actually used.
+- **A request body has a limit** — an endpoint package reads a JSON or form
+  body through `limitRequestBody` of `@dwk/safe-fetch` (or an equal limit).
+  A too large body gets the same answer as one that cannot be parsed.
 
 ## Observability
 

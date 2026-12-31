@@ -222,6 +222,9 @@ importers:
       '@dwk/log':
         specifier: workspace:*
         version: link:../log
+      '@dwk/safe-fetch':
+        specifier: workspace:*
+        version: link:../safe-fetch
 
   packages/ldn:
     dependencies:
@@ -245,6 +248,9 @@ importers:
       '@dwk/dpop':
         specifier: workspace:*
         version: link:../dpop
+      '@dwk/safe-fetch':
+        specifier: workspace:*
+        version: link:../safe-fetch
 
   packages/mf2: {}
 
@@ -265,6 +271,9 @@ importers:
       '@dwk/mcp':
         specifier: workspace:*
         version: link:../mcp
+      '@dwk/safe-fetch':
+        specifier: workspace:*
+        version: link:../safe-fetch
 
   packages/microsub:
     dependencies:
@@ -295,6 +304,9 @@ importers:
       '@dwk/log':
         specifier: workspace:*
         version: link:../log
+      '@dwk/safe-fetch':
+        specifier: workspace:*
+        version: link:../safe-fetch
 
   packages/rdf:
     dependencies:

@@ -192,6 +192,18 @@ describe("routing & auth", () => {
 });
 
 describe("channels", () => {
+  it("takes no parameters from a body that is too large", async () => {
+    const handler = makeHandler();
+    const { env: testEnv } = makeEnv();
+    const minted = await mintToken(testEnv, "channels");
+    const create = async (size: number) => {
+      const fields = { action: "channels", name: "x".repeat(size) };
+      return (await post(handler, testEnv, fields, minted)).status;
+    };
+    expect(await create(1000)).toBe(200);
+    expect(await create(256 * 1024)).toBe(400);
+  });
+
   it("lists the reserved channel, then creates/renames/reorders/deletes", async () => {
     const handler = makeHandler();
     const { env: testEnv } = makeEnv();

@@ -267,7 +267,9 @@ the clients:
   permalink as `url`, so each copy links back to the original, and once a copy
   is published the entry records its object IRI as a `syndication` URL
   (POSSE's `u-syndication`), appended atomically so a concurrent edit is
-  kept, and without touching the post's `updated` time. Deleting the entry
+  kept, and without touching the post's `updated` time. Only the server records
+  a URL of the actor's outbox: one that a client sends in a create or an update
+  is left out (log event `micropub.syndicate.unknown_copy`). Deleting the entry
   retracts those copies: Micropub POSTs an AS2 `Delete` (addressed to the
   public and the actor's followers) to the actor's outbox (`outboxUrl`,
   default beside `publishUrl`) for each `syndication` URL that is one of the

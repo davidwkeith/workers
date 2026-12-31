@@ -26,7 +26,8 @@
   },
   "sideEffects": false,
   "dependencies": {
-    "@dwk/dpop": "workspace:*"
+    "@dwk/dpop": "workspace:*",
+    "@dwk/safe-fetch": "workspace:*"
   },
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",

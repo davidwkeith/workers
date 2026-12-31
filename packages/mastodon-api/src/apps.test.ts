@@ -2,7 +2,13 @@ import { beforeEach, describe, expect, it } from "vitest";
 
 import { createMastodonStore } from "./store.js";
 import type { AppResponse } from "./test-harness.js";
-import { api, registerApp, resetDb, testEnv } from "./test-harness.js";
+import {
+  api,
+  obtainAccessToken,
+  registerApp,
+  resetDb,
+  testEnv,
+} from "./test-harness.js";
 
 describe("POST /api/v1/apps", () => {
   beforeEach(resetDb);
@@ -92,6 +98,25 @@ describe("POST /api/v1/apps", () => {
       );
       expect([path, res.status]).toEqual([path, 413]);
     }
+  });
+
+  it("takes nothing from a body that is too large on the other routes", async () => {
+    const token = await obtainAccessToken();
+    const save = async (padding: string) => {
+      const res = await api()(
+        new Request("https://owner.example/api/v1/markers", {
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${token}`,
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({ home: { last_read_id: "1" }, padding }),
+        }),
+      );
+      return Object.keys(await res.json<object>());
+    };
+    expect(await save("")).toEqual(["home"]);
+    expect(await save("x".repeat(1024 * 1024))).not.toContain("home");
   });
 
   it("rejects missing redirect_uris", async () => {

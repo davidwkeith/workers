@@ -927,6 +927,24 @@ describe("@dwk/micropub media endpoint", () => {
     // request is rejected on the header before `formData()` reads the body.
     expect(res.status).toBe(413);
   });
+
+  it("rejects an oversized media upload that does not say its length", async () => {
+    const tiny = createMicropub({ baseUrl: BASE, me: ME, maxMediaBytes: 1000 });
+    const minted = await mintToken("media");
+    const form = new FormData();
+    form.set("file", new File(["x".repeat(5000)], "big.txt"));
+    const whole = new Request(MEDIA, { method: "POST", body: form });
+    const request = new Request(MEDIA, {
+      method: "POST",
+      headers: {
+        ...(await authHeaders(minted, "POST", MEDIA)),
+        "content-type": whole.headers.get("content-type")!,
+      },
+      body: whole.body!.pipeThrough(new TransformStream()),
+    });
+    expect(request.headers.has("content-length")).toBe(false);
+    expect((await tiny(request, harness, ctx)).status).toBe(413);
+  });
 });
 
 describe("@dwk/micropub post-URL policy", () => {
@@ -1678,7 +1696,16 @@ describe("@dwk/micropub query and action edge cases", () => {
     );
   });
 
-  it("rejects a malformed JSON body", async () => {
+  it.each([
+    ["malformed", "{not valid json"],
+    [
+      "too large",
+      JSON.stringify({
+        type: ["h-entry"],
+        properties: { content: ["x".repeat(2 * 1024 * 1024)] },
+      }),
+    ],
+  ])("rejects a %s JSON body", async (_name, body) => {
     const minted = await mintToken("create");
     const res = await handler(
       new Request(MICROPUB, {
@@ -1687,7 +1714,7 @@ describe("@dwk/micropub query and action edge cases", () => {
           ...(await authHeaders(minted, "POST", MICROPUB)),
           "content-type": "application/json",
         },
-        body: "{not valid json",
+        body,
       }),
       harness,
       ctx,
@@ -3061,6 +3088,79 @@ describe("@dwk/micropub fediverse syndication", () => {
     expect(post?.properties.syndication).toEqual([
       "https://bsky.example/post/1",
       OBJECT,
+    ]);
+  });
+
+  it("retracts only the copies that this server recorded", async () => {
+    const OTHER = "https://social.example/users/alice/outbox/99/object";
+    const calls: unknown[] = [];
+    const waited: Promise<unknown>[] = [];
+    const fediverseHandler = createMicropub({
+      baseUrl: BASE,
+      me: ME,
+      fediverse: {
+        publishUrl: "https://social.example/users/alice/publish",
+        publishToken: "s3cret",
+        fetch: async (_input, init) => {
+          calls.push(JSON.parse(String(init?.body)));
+          return new Response(null, { status: 201 });
+        },
+      },
+    });
+    const post = async (scope: string, body: unknown) => {
+      const token = await mintToken(scope);
+      return fediverseHandler(
+        new Request(MICROPUB, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            ...(await authHeaders(token, "POST", MICROPUB)),
+          },
+          body: JSON.stringify(body),
+        }),
+        harness,
+        {
+          waitUntil: (p: Promise<unknown>) => waited.push(p),
+        } as unknown as ExecutionContext,
+      );
+    };
+    const store = createMicropubStore(harness);
+    const created = await post("create", {
+      type: ["h-entry"],
+      properties: {
+        content: ["Not a copy"],
+        syndication: ["https://bsky.example/post/3", OTHER],
+      },
+    });
+    const url = created.headers.get("location")!;
+    const syndication = async () =>
+      (await store.getPost(url))?.properties.syndication;
+    expect(await syndication()).toEqual(["https://bsky.example/post/3"]);
+
+    await post("update", {
+      action: "update",
+      url,
+      add: { syndication: [OTHER] },
+    });
+    expect(await syndication()).toEqual(["https://bsky.example/post/3"]);
+
+    // A copy that the server recorded stays when a client sends it back.
+    const OWN = "https://social.example/users/alice/outbox/98/object";
+    await store.addPropertyValues(url, "syndication", [OWN]);
+    await post("update", {
+      action: "update",
+      url,
+      replace: { syndication: [OWN, OTHER] },
+    });
+    expect(await syndication()).toEqual([OWN]);
+
+    await post("delete", { action: "delete", url });
+    await Promise.all(waited);
+    expect(calls).toEqual([
+      expect.objectContaining({
+        type: "Delete",
+        object: { id: OWN, type: "Tombstone" },
+      }),
     ]);
   });
 

@@ -46,6 +46,87 @@ describe("discoverFeed", () => {
     expect(result?.entries).toHaveLength(1);
   });
 
+  it("cleans the entries of each feed format", async () => {
+    const HTML =
+      '<p onclick="x()">Hello <a href="/more">more</a></p><script>x()</script>';
+    const xml = HTML.replaceAll("<", "&lt;").replaceAll('"', "&quot;");
+    const bodies = [
+      JSON.stringify({
+        version: "https://jsonfeed.org/version/1.1",
+        items: [{ id: "1", url: "javascript:x()", content_html: HTML }],
+      }),
+      `<feed xmlns="http://www.w3.org/2005/Atom"><entry><id>a</id>
+        <link href="javascript:x()"/><content type="html">${xml}</content></entry></feed>`,
+      `<rss version="2.0"><channel><item><guid>a</guid>
+        <link>javascript:x()</link><description>${xml}</description></item></channel></rss>`,
+    ];
+    for (const body of bodies) {
+      const doFetch: FetchLike = vi.fn(async () =>
+        jsonResponse(body, {
+          "content-type": body.startsWith("{")
+            ? "application/feed+json"
+            : "text/xml",
+        }),
+      );
+      for (const result of [
+        await discoverFeed("https://blog.example/feed", { fetch: doFetch }),
+        await fetchFeed("https://blog.example/feed", { fetch: doFetch }),
+      ]) {
+        const [entry] = result!.entries!;
+        expect(entry).not.toHaveProperty("url");
+        expect(JSON.stringify(entry)).not.toMatch(/onclick|script|x\(\)/);
+        expect(entry!.content?.html ?? entry!.summary).toContain(
+          'href="https://blog.example/more"',
+        );
+      }
+    }
+  });
+
+  it.each([
+    [
+      "JSON Feed",
+      JSON.stringify({
+        version: "https://jsonfeed.org/version/1.1",
+        items: [{ id: "1", content_text: "x", summary: "Use <T> & Vec<u8>" }],
+      }),
+      "Use <T> & Vec<u8>",
+    ],
+    [
+      "Atom text",
+      `<feed xmlns="http://www.w3.org/2005/Atom"><entry><id>a</id><content>x</content>
+        <summary>How the &lt;script> tag works, if a &lt; b</summary></entry></feed>`,
+      "How the <script> tag works, if a < b",
+    ],
+    [
+      "Atom HTML",
+      `<feed xmlns="http://www.w3.org/2005/Atom"><entry><id>a</id><content>x</content>
+        <summary type="html">&lt;p>One &amp;lt;T>&lt;/p>&lt;p>Two&lt;/p>&lt;script>x&lt;/script></summary>
+        </entry></feed>`,
+      "One <T>\nTwo",
+    ],
+    [
+      "RSS",
+      `<rss version="2.0"><channel><item><guid>a</guid><content:encoded>x</content:encoded>
+        <description>A &lt;b onclick="x()">bold&lt;/b> &amp;amp; short &lt;br/>text</description>
+        </item></channel></rss>`,
+      "A bold & short \ntext",
+    ],
+  ])("gives the summary of %s as plain text", async (_name, body, summary) => {
+    const doFetch: FetchLike = vi.fn(async () =>
+      jsonResponse(body, {
+        "content-type": body.startsWith("{")
+          ? "application/feed+json"
+          : "text/xml",
+      }),
+    );
+    const result = await fetchFeed("https://blog.example/feed", {
+      fetch: doFetch,
+    });
+    const [entry] = result!.entries!;
+    expect(entry!.summary).toBe(summary);
+    expect(entry).not.toHaveProperty("summaryIsHtml");
+  });
+
   it("follows a declared alternate feed link from an HTML page", async () => {
     const html = `<html><head>
       <link rel="alternate" type="application/feed+json" href="/feed.json"/>

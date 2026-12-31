@@ -8,6 +8,7 @@
 
 import { verifyDpopProof } from "@dwk/dpop";
 import { hostFromUrl, type LogFields } from "@dwk/log";
+import { limitRequestBody } from "@dwk/safe-fetch";
 
 import {
   resolveConfig,
@@ -708,18 +709,21 @@ async function handleIntrospection(
   });
 }
 
+/** The largest form body of these endpoints. */
+const MAX_FORM_BYTES = 64 * 1024;
+
 /** Read an `application/x-www-form-urlencoded` body into `URLSearchParams`. */
 async function readForm(request: Request): Promise<URLSearchParams> {
   const params = new URLSearchParams();
   try {
-    const form = await request.formData();
+    const form = await limitRequestBody(request, MAX_FORM_BYTES).formData();
     for (const [key, value] of form) {
       // Append (not set) so repeatable parameters like RFC 8707 `resource`
       // survive; single-valued reads still use `.get`, which returns the first.
       if (typeof value === "string") params.append(key, value);
     }
   } catch {
-    // A malformed/empty body or wrong content-type yields empty params, so the
+    // A malformed, empty or too large body or wrong content-type yields empty params, so the
     // caller's validation fails gracefully with a 400 rather than throwing.
   }
   return params;

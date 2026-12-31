@@ -1165,6 +1165,27 @@ describe("@dwk/indieauth token endpoint error paths", () => {
     );
   });
 
+  it("takes no parameters from a body that is too large", async () => {
+    const handler = autoApproveHandler();
+    const send = async (padding: string) => {
+      const res = await handler(
+        new Request(`${BASE}/token`, {
+          method: "POST",
+          body: new URLSearchParams({
+            grant_type: "authorization_code",
+            padding,
+          }),
+        }),
+        harness,
+        ctx,
+      );
+      expect(res.status).toBe(400);
+      return ((await res.json()) as { error: string }).error;
+    };
+    expect(await send("")).toBe("invalid_request");
+    expect(await send("x".repeat(64 * 1024))).toBe("unsupported_grant_type");
+  });
+
   it("rejects when the client_id does not match the authorization request", async () => {
     const handler = autoApproveHandler();
     const code = await codeFor(handler);

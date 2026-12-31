@@ -7,10 +7,15 @@
  * @see https://modelcontextprotocol.io/specification/2025-06-18/basic/transports
  */
 
+import { limitRequestBody } from "@dwk/safe-fetch";
+
 import { McpAuthError } from "./auth.js";
 import { JsonRpcErrorCode, errorResponse } from "./jsonrpc.js";
 import { createMcpServer, type McpServerConfig } from "./server.js";
 import type { McpAuthContext } from "./types.js";
+
+/** The largest JSON-RPC message. */
+const MAX_BODY_BYTES = 2 * 1024 * 1024;
 
 export interface McpHandlerConfig extends McpServerConfig {
   /**
@@ -60,19 +65,6 @@ export function createMcp(
       });
     }
 
-    let body: unknown;
-    try {
-      body = await request.json();
-    } catch {
-      return jsonResponse(
-        errorResponse(
-          null,
-          JsonRpcErrorCode.ParseError,
-          "Invalid JSON in request body",
-        ),
-      );
-    }
-
     let auth: McpAuthContext | null = null;
     if (config.authenticate) {
       try {
@@ -86,6 +78,20 @@ export function createMcp(
         }
         throw err;
       }
+    }
+
+    // Read only after the authorization.
+    let body: unknown;
+    try {
+      body = await limitRequestBody(request, MAX_BODY_BYTES).json();
+    } catch {
+      return jsonResponse(
+        errorResponse(
+          null,
+          JsonRpcErrorCode.ParseError,
+          "Invalid JSON in request body",
+        ),
+      );
     }
     const result = await server.handleBody(body, auth ?? NO_SCOPES);
 

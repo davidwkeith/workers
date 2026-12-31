@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   MAX_JSON_BODY_BYTES,
+  readForm,
   readJson,
   wwwAuthenticateChallenge,
 } from "./http.js";
@@ -15,6 +16,18 @@ function postJson(body: unknown): Request {
     body: JSON.stringify(body),
   });
 }
+
+describe("readForm", () => {
+  it("gives no parameters for a body that is too large", async () => {
+    const form = (size: number) =>
+      new Request(ENDPOINT, {
+        method: "POST",
+        body: new URLSearchParams({ client_id: "a".repeat(size) }),
+      });
+    expect((await readForm(form(1000)))?.get("client_id")).toHaveLength(1000);
+    expect([...((await readForm(form(100_000))) ?? [])]).toEqual([]);
+  });
+});
 
 describe("readJson", () => {
   it("parses a well-formed JSON body", async () => {

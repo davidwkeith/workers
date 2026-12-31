@@ -30,6 +30,7 @@ export { safeFetchJson, type SafeFetchJsonOptions } from "./json.js";
 export {
   readBodyCapped,
   readBytesCapped,
+  limitRequestBody,
   MAX_BODY_BYTES,
   type ReadBodyOptions,
 } from "./body.js";

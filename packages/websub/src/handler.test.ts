@@ -58,6 +58,22 @@ describe("createWebSub", () => {
     ]);
   });
 
+  it("refuses a form that is too large", async () => {
+    const { env, sent } = envWithQueue();
+    const response = await createWebSub(config)(
+      formPost({
+        "hub.mode": "subscribe",
+        "hub.callback": "https://sub.example/cb",
+        "hub.topic": "https://example.com/feed",
+        padding: "x".repeat(64 * 1024),
+      }),
+      env,
+      ctx,
+    );
+    expect(response.status).toBe(400);
+    expect(sent).toEqual([]);
+  });
+
   it("accepts an unsubscribe", async () => {
     const handler = createWebSub(config);
     const { env, sent } = envWithQueue();
