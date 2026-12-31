@@ -61,11 +61,14 @@ composer-injected secret — never read from the environment by the package.
 - **Single-use codes** via a conditional `UPDATE … RETURNING` (D1, strongly
   consistent); codes are stored SHA-256-hashed, never in plaintext.
 - Client/redirect validated before any redirect (no open-redirect error sink).
+  A `redirect_uri` must be on the origin of the `client_id`, or in the
+  `redirect_uris` of the [Client ID Document](https://solidproject.org/TR/solid-oidc)
+  there. `redirectUriPolicy` replaces this rule.
 
 ## Scope / deferred
 
 First increment. Not yet implemented (see `spec/packages/solid-oidc.md`):
-client-identifier document validation, refresh tokens, dynamic client
+refresh tokens, dynamic client
 registration / PAR / introspection wiring (building blocks in `@dwk/oauth`),
 DPoP server nonce, and a UserInfo endpoint.
 

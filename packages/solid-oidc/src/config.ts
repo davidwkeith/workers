@@ -9,7 +9,9 @@
 
 import type { D1Database } from "@cloudflare/workers-types";
 import { noopLogger, noopMetrics, type Logger, type Metrics } from "@dwk/log";
+import type { FetchLike } from "@dwk/safe-fetch";
 
+import { isClientRedirect } from "./client-document.js";
 import type { Jwk } from "./jws.js";
 
 /** Cloudflare bindings required by `@dwk/solid-oidc`. */
@@ -46,19 +48,24 @@ export interface SolidOidcAuthorizationRequest {
  * take over (render a login/consent page); the returned `Response` is served
  * unchanged.
  *
- * **Security — the host owns `redirect_uri` validation in v1.** The OP checks
- * that `request.redirectUri` is a syntactically valid absolute URL, but does
- * **not** yet fetch the `request.clientId` document to confirm the
- * `redirect_uri` is one the client registered there (Solid client
- * identifiers / RFC 9449). Until that hardening lands, this hook is the gate:
- * an implementation MUST authenticate the owner and present the `clientId` +
- * `redirectUri` for consent (and MAY refuse mismatches it can detect), so an
- * approval is never granted for a `redirect_uri` the owner did not see.
+ * The request passed {@link SolidOidcConfig.redirectUriPolicy} before this hook
+ * runs. An implementation MUST authenticate the owner and present the `clientId`
+ * + `redirectUri` for consent, so an approval is never granted for a client or a
+ * `redirect_uri` the owner did not see.
  */
 export type ApproveSolidOidcAuthorization = (
   request: SolidOidcAuthorizationRequest,
   httpRequest: Request,
 ) => Promise<SolidOidcApproval | Response>;
+
+/**
+ * Decides whether a client may have its answer at `redirectUri`. Both are
+ * absolute http(s) URLs, `redirectUri` in its normalized form.
+ */
+export type SolidOidcRedirectUriPolicy = (
+  clientId: string,
+  redirectUri: string,
+) => boolean | Promise<boolean>;
 
 /** Configuration passed to {@link createSolidOidc}. */
 export interface SolidOidcConfig {
@@ -90,6 +97,18 @@ export interface SolidOidcConfig {
   readonly idTokenLifetimeSeconds?: number;
   /** Authorization-code lifetime in seconds. Defaults to 600. */
   readonly authorizationCodeLifetimeSeconds?: number;
+  /**
+   * Which `redirect_uri` a client may use. By default one on the origin of the
+   * `client_id`, or one that the Client ID Document at the `client_id` lists.
+   */
+  readonly redirectUriPolicy?: SolidOidcRedirectUriPolicy;
+  /** `fetch` for Client ID Documents; defaults to the global one. */
+  readonly fetch?: FetchLike;
+  /**
+   * Exact `host[:port]` entries that the document fetch may reach although they
+   * are private. **Local development and test only.**
+   */
+  readonly fetchAllowedHosts?: readonly string[];
   /** Path prefix the handler is mounted under (default `""`, i.e. root). */
   readonly mountPath?: string;
   /** Structured logger; defaults to a no-op. */
@@ -110,6 +129,7 @@ export interface ResolvedSolidOidcConfig {
   readonly accessTokenLifetimeSeconds: number;
   readonly idTokenLifetimeSeconds: number;
   readonly authorizationCodeLifetimeSeconds: number;
+  readonly redirectUriPolicy: SolidOidcRedirectUriPolicy;
   readonly mountPath: string;
   readonly logger: Logger;
   readonly metrics: Metrics;
@@ -155,6 +175,17 @@ export function resolveConfig(
     idTokenLifetimeSeconds: config.idTokenLifetimeSeconds ?? 3600,
     authorizationCodeLifetimeSeconds:
       config.authorizationCodeLifetimeSeconds ?? 600,
+    redirectUriPolicy:
+      config.redirectUriPolicy ??
+      ((clientId, redirectUri) =>
+        isClientRedirect(clientId, redirectUri, {
+          fetch: config.fetch ?? ((input, init) => fetch(input, init)),
+          ...(config.fetchAllowedHosts
+            ? { fetchAllowedHosts: config.fetchAllowedHosts }
+            : {}),
+          logger: config.logger ?? noopLogger,
+          metrics: config.metrics ?? noopMetrics,
+        })),
     mountPath: prefix,
     logger: config.logger ?? noopLogger,
     metrics: config.metrics ?? noopMetrics,
