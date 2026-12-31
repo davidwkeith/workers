@@ -98,6 +98,12 @@ Durable Object.
 
 - All writes funnel through the single-threaded per-pod DO.
 - `If-Match` / ETag check and the write happen together with **no TOCTOU**.
+- A Solid `PUT`, `POST`, `PATCH` or `DELETE` that a WebDAV lock governs (see
+  [`@dwk/webdav`](webdav.md)) is refused with **`423`**, unless the request
+  submits the lock token in an `If:` header. The check is in the write
+  transaction and before the DPoP `jti` is consumed. A lock on a member does not
+  block a write to its container. An `.acl` is exempt: a lock MUST NOT keep an
+  owner from changing who has access.
 
 ### Oversized / binary bodies → R2 copy-on-write
 

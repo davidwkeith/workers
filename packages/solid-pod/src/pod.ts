@@ -48,7 +48,9 @@ import {
 } from "./ldp.js";
 import {
   createWebdav,
+  parseIfHeader,
   resolveLockPolicy,
+  submittedLockTokens,
   CollectionNotEmpty as WebdavCollectionNotEmpty,
   PreconditionFailed as WebdavPreconditionFailed,
   ResourceConflict as WebdavResourceConflict,
@@ -339,6 +341,9 @@ export class SolidPodObject extends DurableObject<SolidPodEnv> {
       if (error instanceof LengthRequiredError) {
         return text(411, "Length Required");
       }
+      if (error instanceof WebdavLockedError) {
+        return text(423, "Locked by a WebDAV client");
+      }
       if (error instanceof MalformedBodyError) {
         return text(400, "The body is not valid RDF of its Content-Type");
       }
@@ -467,6 +472,22 @@ export class SolidPodObject extends DurableObject<SolidPodEnv> {
    */
   #replayGuard(jti: string | undefined): () => void {
     return () => this.#consumeJti(jti);
+  }
+
+  /**
+   * Refuse a Solid write that a WebDAV lock governs, unless the request submits
+   * the lock token in an `If:` header, as a WebDAV write does. An `.acl` is not a
+   * file of the mount: a lock must never keep an owner from changing who has
+   * access.
+   */
+  #refuseLocked(path: string, request: Request): void {
+    if (isAclPath(path)) return;
+    const tokens = submittedLockTokens(
+      parseIfHeader(request.headers.get("if")),
+    );
+    if (this.#webdavLocks().governingLock(path, tokens)) {
+      throw new WebdavLockedError();
+    }
   }
 
   /** Prune expired rows, reject a duplicate `jti`, then record this one. */
@@ -650,16 +671,21 @@ export class SolidPodObject extends DurableObject<SolidPodEnv> {
     const blocked = this.#denyAnonymousWrite(jti);
     if (blocked) return blocked;
 
+    this.#refuseLocked(path, request);
     const existed = store.head(path) !== null;
     // Both preconditions are threaded into the store write and re-checked
     // inside its transaction, so there is no TOCTOU window here. `existed` is
     // only used to pick the 201/204 status; it is not relied on for safety.
     // The `jti` replay row is consumed in that same transaction (`replayGuard`),
-    // so a rejected precondition does not burn the proof.
+    // so a rejected precondition does not burn the proof. A WebDAV client can
+    // take a lock while the body arrives, so that check runs there again.
     await this.#writeBody(store, origin, path, request, {
       ifMatch: ifMatchOf(request),
       ifNoneMatch: ifNoneMatchOf(request),
-      guard: this.#replayGuard(jti),
+      guard: () => {
+        this.#refuseLocked(path, request);
+        this.#consumeJti(jti);
+      },
     });
     this.#ensureContainerChain(store, origin, path);
     await this.#drainOrphans(store);
@@ -709,10 +735,15 @@ export class SolidPodObject extends DurableObject<SolidPodEnv> {
       key = childKey(path, null, asContainer);
     }
 
+    this.#refuseLocked(key, request);
+
     // A POST always mints a fresh, non-colliding key, so it is unconditional;
     // the `jti` is still consumed inside the write transaction.
     await this.#writeBody(store, origin, key, request, {
-      guard: this.#replayGuard(jti),
+      guard: () => {
+        this.#refuseLocked(key, request);
+        this.#consumeJti(jti);
+      },
     });
     this.#ensureContainerChain(store, origin, key);
     await this.#drainOrphans(store);
@@ -827,6 +858,8 @@ export class SolidPodObject extends DurableObject<SolidPodEnv> {
       throw error;
     }
 
+    // Nothing waits between this check and the write.
+    this.#refuseLocked(path, request);
     try {
       store.patchQuads(
         path,
@@ -875,6 +908,7 @@ export class SolidPodObject extends DurableObject<SolidPodEnv> {
 
     const meta = store.head(path);
     if (!meta) return text(404, "Not Found");
+    this.#refuseLocked(path, request);
 
     try {
       store.delete(path, {
@@ -905,8 +939,9 @@ export class SolidPodObject extends DurableObject<SolidPodEnv> {
     }
     // A Solid-door DELETE drops the resource's WebDAV dead properties too —
     // a later same-name resource must not inherit them (spec §3: same pod,
-    // two protocols).
+    // two protocols), and neither must it find the lock.
     this.#webdavProperties().removeTree(path);
+    this.#webdavLocks().removeTree(path);
     this.#removeContainment(store, origin, path);
     await this.#drainOrphans(store);
     this.#broadcast(store, origin, path, toIri(origin, path), "Delete");
@@ -1286,8 +1321,9 @@ export class SolidPodObject extends DurableObject<SolidPodEnv> {
         }
         // Dead properties die with the resource (a later same-name resource
         // must not resurrect them); the collection case is covered again by
-        // #webdavDeleteTree, harmlessly.
+        // #webdavDeleteTree, harmlessly. So do its locks.
         this.#webdavProperties().removeTree(path);
+        this.#webdavLocks().removeTree(path);
         this.#removeContainment(store, origin, path);
         await this.#drainOrphans(store);
         this.#broadcast(store, origin, path, toIri(origin, path), "Delete");
@@ -1355,6 +1391,7 @@ export class SolidPodObject extends DurableObject<SolidPodEnv> {
           this.#webdavProperties().copyTree(from, dest, true);
           this.#ensureContainerChain(store, origin, dest);
           this.#webdavDeleteTree(store, from);
+          this.#webdavLocks().removeTree(from);
           this.#removeContainment(store, origin, from);
         });
         await this.#drainOrphans(store);
@@ -1919,6 +1956,9 @@ function webdavPreconditions(
 
 /** Thrown by `#writeBody` when an unsized body is too large to buffer or stream (→ 411). */
 class LengthRequiredError extends Error {}
+
+/** Thrown before or in a Solid write when a WebDAV lock governs it (→ 423). */
+class WebdavLockedError extends Error {}
 
 /** Thrown by `#writeBody` when an RDF body does not parse (→ 400). */
 class MalformedBodyError extends Error {}

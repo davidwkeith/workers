@@ -33,6 +33,7 @@ const FORWARDED_HEADERS = [
   "accept",
   "content-type",
   "content-length",
+  "if",
   "if-match",
   "if-none-match",
   "slug",

@@ -107,6 +107,22 @@ function pathDepth(path: string): number {
   return trimmed === "" ? 0 : trimmed.split("/").length;
 }
 
+/**
+ * The first of `locks` that no submitted token satisfies. Locks are grouped by
+ * locked path: any one token of a group satisfies it.
+ */
+function unsatisfied(
+  locks: readonly LockRecord[],
+  submittedTokens: readonly string[],
+): LockRecord | null {
+  const held = new Set(
+    locks
+      .filter((lock) => submittedTokens.includes(lock.token))
+      .map((lock) => lock.path),
+  );
+  return locks.find((lock) => !held.has(lock.path)) ?? null;
+}
+
 /** Class 2 exclusive-write lock store, backed by DO SQLite. */
 export class LockStore {
   readonly #sql: SqlStorage;
@@ -199,24 +215,38 @@ export class LockStore {
     path: string,
     submittedTokens: readonly string[],
   ): LockRecord | null {
-    const submitted = new Set(submittedTokens);
-    const byPath = new Map<string, LockRecord[]>();
-    const add = (lock: LockRecord) => {
-      const group = byPath.get(lock.path);
-      if (group) group.push(lock);
-      else byPath.set(lock.path, [lock]);
-    };
     const prefix = subtreePrefix(path);
-    for (const lock of this.locksOn(path)) add(lock);
+    const governing = this.locksOn(path);
+    const members = this.#liveLocks().filter(
+      (lock) => lock.path !== path && lock.path.startsWith(prefix),
+    );
+    return unsatisfied([...governing, ...members], submittedTokens);
+  }
+
+  /**
+   * As {@link blockingLock}, for a write that changes `path` and none of its
+   * members, such as a Solid write of a container's own triples: a lock on a
+   * descendant does not block it.
+   */
+  governingLock(
+    path: string,
+    submittedTokens: readonly string[],
+  ): LockRecord | null {
+    return unsatisfied(this.locksOn(path), submittedTokens);
+  }
+
+  /**
+   * Drop the locks on `path` and on its members, for the backend adapter: a
+   * `DELETE` destroys the locks of what it deletes, and a `MOVE` does not take
+   * them along (RFC 4918 §9.6, §7.7). The lock of an ancestor stays.
+   */
+  removeTree(path: string): void {
+    const prefix = subtreePrefix(path);
     for (const lock of this.#liveLocks()) {
-      if (lock.path.startsWith(prefix)) add(lock);
-    }
-    for (const group of byPath.values()) {
-      if (!group.some((lock) => submitted.has(lock.token))) {
-        return group[0] ?? null;
+      if (lock.path === path || lock.path.startsWith(prefix)) {
+        this.unlock(lock.token);
       }
     }
-    return null;
   }
 
   /** Attempt to take a write lock. */

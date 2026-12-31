@@ -702,6 +702,30 @@ describe("createWebdav — Class 2 locking (spec §2)", () => {
     });
   };
 
+  it("makes a collection below a locked one only with the lock token", async () => {
+    await withHandler(async ({ call, backend }) => {
+      await call("MKCOL", "/box");
+      const taken = backend.locks.acquire({
+        path: "/box/",
+        depth: "infinity",
+        scope: "exclusive",
+        ownerHref: "",
+        webid: WEBID,
+        timeoutSeconds: 60,
+      });
+      if (!taken.ok) throw new Error("no lock");
+
+      const refused = await call("MKCOL", "/box/sub");
+      expect(refused.status).toBe(423);
+      expect(await refused.text()).toContain("lock-token-submitted");
+      expect(await backend.stat("/box/sub/")).toBeNull();
+
+      const headers = { if: `</box/> (<${taken.lock.token}>)` };
+      expect((await call("MKCOL", "/box/sub", { headers })).status).toBe(201);
+      expect((await call("MKCOL", "/other")).status).toBe(201);
+    });
+  });
+
   it("refuses a PUT when another client locked the path during the upload", async () => {
     await withHandler(async ({ call, backend }) => {
       await call("PUT", "/slow.txt", { body: "old" });

@@ -256,6 +256,51 @@ describe("LockStore", () => {
     });
   });
 
+  it("lets a write of the collection alone pass a lock on a member", async () => {
+    await withSql((sql) => {
+      const locks = new LockStore(sql, policy, "/", () => 0);
+      const take = (path: string, depth: "0" | "infinity") => {
+        const result = locks.acquire({
+          path,
+          depth,
+          scope: "exclusive",
+          ownerHref: "",
+          webid: "w",
+          timeoutSeconds: 60,
+        });
+        if (!result.ok) throw new Error("no lock");
+        return result.lock.token;
+      };
+      take("/a/b.txt", "0");
+      expect(locks.governingLock("/a/", [])).toBeNull();
+      expect(locks.governingLock("/a/b.txt", [])).not.toBeNull();
+      const token = take("/c/", "infinity");
+      expect(locks.governingLock("/c/new/", [])?.token).toBe(token);
+      expect(locks.governingLock("/c/new/", [token])).toBeNull();
+    });
+  });
+
+  it("removes the locks of a subtree and keeps the others", async () => {
+    await withSql((sql) => {
+      const locks = new LockStore(sql, policy, "/", () => 0);
+      for (const path of ["/a/", "/a/b.txt", "/a/c/d.txt", "/ab", "/"]) {
+        locks.acquire({
+          path,
+          depth: "0",
+          scope: "exclusive",
+          ownerHref: "",
+          webid: "w",
+          timeoutSeconds: 60,
+        });
+      }
+      locks.removeTree("/a/");
+      const left = ["/a/", "/a/b.txt", "/a/c/d.txt", "/ab", "/"].filter(
+        (path) => locks.locksOn(path).length > 0,
+      );
+      expect(left).toEqual(["/ab", "/"]);
+    });
+  });
+
   it("does not treat a name-prefix sibling as inside an infinity lock", async () => {
     await withSql((sql) => {
       const locks = new LockStore(sql, policy, "/", () => 0);
