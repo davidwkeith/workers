@@ -131,6 +131,13 @@ large media; bodies **MUST** stream and **MUST NOT** be buffered in the DO.
   (`__client/notification`), the unread count (`__client/unread`), the groups
   (`__client/notification_groups`) and Web Push
   agree. The rows MUST stay: threads, counts and the backfeed read them.
+- **Notifications have an index of their own.** `inbox.notable` is 1 in each row
+  that can be one (`notableRows`), and `idx_inbox_notable` has only those, so a
+  page or a count does not read the posts in between. A mark says no more than
+  that: each read still applies `notificationRows`. A row MUST get its mark when it
+  arrives, when the owner's post that it is about arrives later, or when its stored
+  `json` changes so that it can be one (the permission of a quote). The first read
+  marks the rows from before the column, or from before a new address of the actor.
 - **A like or a boost names the post by an address**, and the client reads add
   the post from the copy that the actor holds. They never use a copy inside the
   activity, because that one is the sender's. A post of the owner has the text of

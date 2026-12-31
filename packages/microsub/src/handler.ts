@@ -30,6 +30,7 @@ import { discoverFeed } from "./discovery.js";
 import { orderEntriesForInsert } from "./jf2.js";
 import { MicrosubLogEvent } from "./log.js";
 import {
+  channelsWithUnread,
   createMicrosubStore,
   NOTIFICATIONS_CHANNEL,
   type MicrosubStore,
@@ -198,15 +199,7 @@ async function handleChannelsGet(
   const auth = await requireAuth(request, env, config, params, [], false);
   if (!auth.ok) return authError(auth);
 
-  const channels = await store.listChannels();
-  const withUnread = await Promise.all(
-    channels.map(async (channel) => ({
-      uid: channel.uid,
-      name: channel.name,
-      unread: await store.unreadCount(channel.uid),
-    })),
-  );
-  return json({ channels: withUnread });
+  return json({ channels: await channelsWithUnread(store) });
 }
 
 async function handleChannelsPost(

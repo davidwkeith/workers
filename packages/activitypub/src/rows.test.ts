@@ -40,6 +40,10 @@ async function countRows(owner: Owner, run: () => Promise<unknown>) {
       statements: cursors.length,
       /** Read by the statements that give a page of the inbox. */
       pageRead: pages.reduce((sum, { cursor }) => sum + cursor.rowsRead, 0),
+      /** Read by the statements that choose notifications. */
+      notableRead: cursors
+        .filter(({ query }) => /notable = 1 AND/.test(query))
+        .reduce((sum, { cursor }) => sum + cursor.rowsRead, 0),
       written: cursors.reduce((sum, { cursor }) => sum + cursor.rowsWritten, 0),
     };
   });
@@ -90,6 +94,42 @@ describe("the app timelines", () => {
     expect(texts[0]).toBe(`post ${POSTS}`);
     expect(pageRead).toBeGreaterThan(0);
     expect(pageRead).toBeLessThan(POSTS);
+  });
+});
+
+describe("the notifications", () => {
+  it.each([
+    ["list", (owner: Owner) => owner.backend.notifications({ limit: 20 })],
+    [
+      "unread count",
+      (owner: Owner) => owner.backend.unreadNotifications!({ limit: 20 }),
+    ],
+  ])("read few rows of an inbox with many posts: %s", async (_name, read) => {
+    const owner = await makeReader();
+    const follow = { type: "Follow", object: owner.me };
+    for (const actor of [ALICE, BOB]) {
+      await owner.receive({ ...follow, id: `${actor}/follow`, actor });
+    }
+    await read(owner);
+    const { notableRead, written } = await countRows(owner, () => read(owner));
+    expect(notableRead).toBeGreaterThan(0);
+    expect(notableRead).toBeLessThan(POSTS / 10);
+    expect(written).toBe(0);
+  });
+
+  it("cost no row for a post that is none", async () => {
+    const owner = await makeOwner();
+    const post = { id: `${ALICE}/1`, type: "Note", content: "Hi" };
+    await owner.receive({
+      id: `${ALICE}/1/activity`,
+      type: "Create",
+      actor: ALICE,
+      to: [PUBLIC],
+      object: post,
+    });
+    expect(await owner.sql(`SELECT notable FROM inbox`)).toEqual([
+      { notable: null },
+    ]);
   });
 });
 

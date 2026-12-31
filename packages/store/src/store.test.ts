@@ -537,6 +537,126 @@ describe("@dwk/store delete → GC ordering", () => {
   });
 });
 
+describe("@dwk/store copy", () => {
+  const bytes = (text: string) => new TextEncoder().encode(text);
+  const bodyOf = async (store: Store, key: string) => {
+    const blob = await store.readBlob(key);
+    return blob && new Response(blob.stream).text();
+  };
+
+  it("points a copied blob at the same R2 object, which outlives the source", async () => {
+    await withStore(async ({ store, env, state }) => {
+      const etag = await store.putBlob("/a", bytes("photo"), {
+        contentType: "image/png",
+      });
+      const copied = store.copy("/a", "/b");
+      expect(copied).not.toBe(etag);
+      expect(store.head("/b")).toMatchObject({
+        kind: "blob",
+        etag: copied,
+        contentType: "image/png",
+        size: 5,
+      });
+      const { objects } = await env.BLOBS.list({ prefix: `${state.id}/` });
+      expect(objects).toHaveLength(1);
+
+      store.delete("/a");
+      expect(store.collectOrphans()).toEqual([]);
+      expect(await bodyOf(store, "/b")).toBe("photo");
+      store.delete("/b");
+      expect(store.collectOrphans()).toHaveLength(1);
+    });
+  });
+
+  it("copies quads and reports the blob that the copy replaced", async () => {
+    await withStore(async ({ store }) => {
+      store.writeQuads("/a", QUADS, { contentType: "text/turtle", size: 42 });
+      await store.putBlob("/b", bytes("old"));
+      expect(store.copy("/a", "/b")).toMatch(/^".+"$/);
+      expect(store.readQuads("/b")).toHaveLength(QUADS.length);
+      expect(store.head("/b")).toMatchObject({ kind: "rdf", size: 42 });
+      expect(store.collectOrphans()).toHaveLength(1);
+    });
+  });
+
+  it("removes the quads that a copied blob replaced", async () => {
+    await withStore(async ({ store }) => {
+      await store.putBlob("/a", bytes("new"));
+      store.writeQuads("/b", QUADS);
+      store.copy("/a", "/b");
+      expect(store.readQuads("/b")).toEqual([]);
+      expect(await bodyOf(store, "/b")).toBe("new");
+    });
+  });
+
+  it("answers null for a missing source and leaves the destination", async () => {
+    await withStore(({ store }) => {
+      const etag = store.writeQuads("/b", QUADS);
+      expect(store.copy("/missing", "/b")).toBeNull();
+      expect(store.head("/b")?.etag).toBe(etag);
+      expect(store.copy("/b", "/b")).toBe(etag);
+      expect(store.readQuads("/b")).toHaveLength(QUADS.length);
+    });
+  });
+});
+
+describe("@dwk/store transaction", () => {
+  it("commits its writes together and returns the result", async () => {
+    await withStore(({ store }) => {
+      const result = store.transaction(() => {
+        store.writeQuads("/a", QUADS);
+        store.copy("/a", "/b");
+        return store.transaction(() => store.list("/").map(({ key }) => key));
+      });
+      expect(result).toEqual(["/a", "/b"]);
+    });
+  });
+
+  it("rolls every write back on an error, also one that was caught", async () => {
+    await withStore(({ store }) => {
+      const etag = store.writeQuads("/a", QUADS);
+      expect(() =>
+        store.transaction(() => {
+          store.delete("/a");
+          throw new Error("stop");
+        }),
+      ).toThrow("stop");
+      expect(() =>
+        store.transaction(() => {
+          store.delete("/a");
+          try {
+            store.writeQuads("/b", QUADS, { ifMatch: '"no"' });
+          } catch {
+            // The transaction must not commit without this write.
+          }
+        }),
+      ).toThrow(PreconditionFailedError);
+      expect(store.head("/a")?.etag).toBe(etag);
+      expect(store.readQuads("/a")).toHaveLength(QUADS.length);
+
+      // The store works again after a rollback.
+      store.delete("/a");
+      expect(store.head("/a")).toBeNull();
+    });
+  });
+
+  it("refuses an async function and rolls its first writes back", async () => {
+    await withStore(async ({ store }) => {
+      expect(() =>
+        store.transaction(async () => {
+          store.writeQuads("/a", QUADS);
+          await Promise.resolve();
+          throw new Error("late");
+        }),
+      ).toThrow(TypeError);
+      expect(store.head("/a")).toBeNull();
+      await Promise.resolve();
+      store.transaction(() => store.writeQuads("/b", QUADS));
+      expect(store.head("/b")).not.toBeNull();
+    });
+  });
+});
+
 describe("@dwk/store resurrection cancels a forwarded GC row", () => {
   it("un-orphans a key resurrected after its orphan row was forwarded", async () => {
     const content = new TextEncoder().encode("resurrect-me");
