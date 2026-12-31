@@ -56,8 +56,9 @@ secp256k1 signing curve):
   configured, a freshly minted account registers its genesis operation with the
   directory **via a Durable Object alarm** — repo init (and the first request)
   never blocks on the external call, and the alarm **retries with exponential
-  backoff** (10 s → capped at 1 h, up to 10 attempts) until the directory accepts
-  it, surviving hibernation. The persisted directory URL lets the alarm run
+  backoff** (10 s → capped at 1 h, and once a day after 10 attempts) until the
+  directory accepts it or already has the DID, surviving hibernation. Each start of
+  the object arms the alarm again when an account is not registered. The persisted directory URL lets the alarm run
   without a request; the `plc_submitted` flag stops it once registered. The
   default is unset, so nothing reaches the network unless asked. `did:plc` necessarily depends on the external
   PLC directory — a trade-off accepted only to interoperate with the existing
@@ -152,7 +153,11 @@ core**:
   status), and blob upload/serve (`uploadBlob` → R2).
 - **Per-account repository DO** as the single-writer authority that holds the
   **MST + signs each commit**, keeping the signing key inside the DO and the
-  commit chain strongly consistent.
+  commit chain strongly consistent. A record change, its signed head and its
+  firehose event are stored in **one transaction**, after the signature is made: an
+  error leaves no record without a commit. The setup (keys, DID, genesis commit) is
+  one transaction too, and a setup that an earlier version left incomplete is
+  completed with the keys that it has.
 - **Blockstore** = DAG-CBOR blocks (DO SQLite for the MST nodes, R2 for the
   CAR/blob bodies) — a **new** layer; `@dwk/store`'s RDF tier is unused.
 - **Firehose** via the DO's **hibernatable WebSockets** (the same primitive

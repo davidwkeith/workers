@@ -51,7 +51,7 @@ import {
 } from "./crypto.js";
 import { buildDidDocument, isValidHandle } from "./identity.js";
 import { importRepoFromCar } from "./migrate.js";
-import { submitPlcOperation } from "./plc-directory.js";
+import { resolvePlcDid, submitPlcOperation } from "./plc-directory.js";
 import { resolveSigningKey } from "./resolve.js";
 import {
   didPlcFromGenesis,
@@ -132,6 +132,8 @@ const MAX_BACKFILL_BYTES = 16 * 1024 * 1024; // 16 MiB
 const PLC_SUBMIT_MAX_ATTEMPTS = 10;
 const PLC_SUBMIT_BASE_MS = 10_000; // 10s
 const PLC_SUBMIT_CAP_MS = 3_600_000; // 1h
+/** The time between two tries after the first {@link PLC_SUBMIT_MAX_ATTEMPTS}. */
+const PLC_SUBMIT_SLOW_MS = 86_400_000; // 1 day
 
 /** Backoff delay before the Nth PLC-submission retry (1-based), capped. */
 export function plcRetryDelayMs(attempt: number): number {
@@ -187,6 +189,26 @@ function* repoBlocks(
     yield { cid: CID.parse(cidStr), bytes };
   }
   yield* repoRecordBlocks(sql);
+}
+
+/** The records of a repository: the entries of its MST, and their blocks. */
+interface RepoContents {
+  readonly entries: MstEntry[];
+  readonly blocks: CarBlock[];
+}
+
+/** What a commit changes, apart from the head. Each part is optional. */
+interface CommitChange {
+  /** The records after the change. Default: the stored ones. */
+  readonly contents?: RepoContents;
+  /** The writes that make the change. They run in the transaction of the head. */
+  readonly apply?: () => void;
+  /** The operations for the firehose. Without them there is no event. */
+  readonly ops?: readonly FirehoseRepoOp[];
+  /** The commit to chain to. Default: the stored head. */
+  readonly previous?: { readonly cid: CID; readonly rev: string };
+  /** The account, while `apply` has not stored it yet. */
+  readonly account?: { readonly did: string; readonly sign: Signer };
 }
 
 export class AtprotoRepoObject extends DurableObject<AtprotoPdsEnv> {
@@ -306,23 +328,52 @@ export class AtprotoRepoObject extends DurableObject<AtprotoPdsEnv> {
   }
 
   async #initRepo(): Promise<void> {
-    const existing = this.#kvGet("signing_key");
-    if (existing) return this.#repairHead();
+    if (
+      this.#kvGet("head_cid") &&
+      (this.#kvGet("account_did") || this.#cfg.did)
+    ) {
+      await this.#repairHead();
+    } else {
+      await this.#setUpRepo();
+    }
+    await this.#schedulePlcSubmission();
+  }
+
+  /**
+   * Make the keys, the account DID and the genesis commit, and store them in one
+   * transaction: a stop on the way leaves nothing, and the next request starts
+   * again. An earlier version stored each part at once, so it can have left a
+   * repository without a head. What is there stays: the key may be public.
+   */
+  async #setUpRepo(): Promise<void> {
     // The curve is chosen at genesis from config and then fixed: it is recorded
     // alongside the key so verification and the DID document never have to guess
     // it from raw key bytes (P-256 and secp256k1 keys are both 65 bytes raw).
-    const keypair = await createRepoKeypair(this.#cfg.signingCurve);
-    this.#kvSet("signing_curve", keypair.curve);
-    this.#kvSet("signing_key", keypair.privateKeyExport);
-    this.#kvSet("pubkey_raw", base64(keypair.publicKeyRaw));
-    this.#signerFn = await loadSigner(keypair.curve, keypair.privateKeyExport);
+    const storedKey = this.#kvGet("signing_key");
+    const keypair: RepoKeypair = storedKey
+      ? {
+          curve: this.#signingCurve(),
+          privateKeyExport: storedKey,
+          publicKeyRaw: this.#publicKeyRaw(),
+        }
+      : await createRepoKeypair(this.#cfg.signingCurve);
+    const sign = await loadSigner(keypair.curve, keypair.privateKeyExport);
     // Resolve the account DID before the genesis commit, since the commit is
     // signed over it. did:web is known from config; a fresh did:plc is derived
     // here from a self-signed genesis operation (and an adopted did:plc, e.g.
     // from migration, is taken as-is).
-    this.#kvSet("account_did", await this.#resolveAccountDid(keypair));
-    await this.#commit();
-    await this.#schedulePlcSubmission();
+    const { did, rows } = await this.#resolveAccountDid(keypair);
+    await this.#commit({
+      account: { did, sign },
+      apply: () => {
+        this.#kvSet("signing_curve", keypair.curve);
+        this.#kvSet("signing_key", keypair.privateKeyExport);
+        this.#kvSet("pubkey_raw", base64(keypair.publicKeyRaw));
+        this.#kvSet("account_did", did);
+        for (const [key, value] of rows) this.#kvSet(key, value);
+      },
+    });
+    this.#signerFn = sign;
   }
 
   /**
@@ -356,7 +407,9 @@ export class AtprotoRepoObject extends DurableObject<AtprotoPdsEnv> {
    * directory. Only when a directory URL is configured and a genesis operation
    * was minted here (not for `did:web`, nor an adopted/migrated DID). The URL is
    * persisted so the alarm — which runs without a request, hence without config —
-   * can submit independently. Registration is never on the request path.
+   * can submit independently. Registration is never on the request path. This
+   * runs at each start of the object, so an account that has no alarm any more
+   * and is not registered gets a new one.
    */
   async #schedulePlcSubmission(): Promise<void> {
     const directoryUrl = this.#cfg.plcDirectoryUrl;
@@ -367,14 +420,19 @@ export class AtprotoRepoObject extends DurableObject<AtprotoPdsEnv> {
     ) {
       return;
     }
-    this.#kvSet("plc_directory_url", directoryUrl);
+    if (this.#kvGet("plc_directory_url") !== directoryUrl) {
+      this.#kvSet("plc_directory_url", directoryUrl);
+    }
     // Fire as soon as possible; failures reschedule with backoff in alarm().
-    await this.ctx.storage.setAlarm(Date.now());
+    if ((await this.ctx.storage.getAlarm()) === null) {
+      await this.ctx.storage.setAlarm(Date.now());
+    }
   }
 
   /**
    * Alarm handler: drives PLC genesis submission with exponential backoff until
-   * the directory accepts it (or {@link PLC_SUBMIT_MAX_ATTEMPTS} is exhausted).
+   * the directory accepts it, and once a day after
+   * {@link PLC_SUBMIT_MAX_ATTEMPTS} tries.
    * Runs without request config, so it reads everything it needs from storage.
    */
   override async alarm(): Promise<void> {
@@ -394,34 +452,67 @@ export class AtprotoRepoObject extends DurableObject<AtprotoPdsEnv> {
       });
       this.#kvSet("plc_submitted", "1");
     } catch (error) {
-      const attempts = Number(this.#kvGet("plc_attempts") ?? "0") + 1;
-      this.#kvSet("plc_attempts", String(attempts));
-      if (attempts >= PLC_SUBMIT_MAX_ATTEMPTS) {
-        console.warn(
-          `@dwk/atproto-pds: PLC genesis submission gave up after ${attempts} attempts (needs a manual re-submit): ${String(error)}`,
-        );
+      // The directory refuses a second genesis operation, so an earlier try can
+      // have arrived although its answer was lost.
+      if (await this.#isRegistered(did, directoryUrl)) {
+        this.#kvSet("plc_submitted", "1");
         return;
       }
-      await this.ctx.storage.setAlarm(Date.now() + plcRetryDelayMs(attempts));
+      const attempts = Number(this.#kvGet("plc_attempts") ?? "0") + 1;
+      this.#kvSet("plc_attempts", String(attempts));
+      const isSlow = attempts >= PLC_SUBMIT_MAX_ATTEMPTS;
+      if (isSlow) {
+        console.warn(
+          `@dwk/atproto-pds: PLC genesis submission failed ${attempts} times, next try in a day: ${String(error)}`,
+        );
+      }
+      await this.ctx.storage.setAlarm(
+        Date.now() + (isSlow ? PLC_SUBMIT_SLOW_MS : plcRetryDelayMs(attempts)),
+      );
     }
   }
 
-  /** Determine and persist the account DID at genesis (see {@link #initRepo}). */
-  async #resolveAccountDid(signing: RepoKeypair): Promise<string> {
+  /**
+   * Whether the directory knows the DID. It comes from the hash of our genesis
+   * operation, so nobody else can have registered it.
+   */
+  async #isRegistered(did: string, directoryUrl: string): Promise<boolean> {
+    try {
+      return (await resolvePlcDid(did, { directoryUrl })) !== null;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Determine the account DID at genesis, and the `kv` rows to store with it (see
+   * {@link #setUpRepo}).
+   */
+  async #resolveAccountDid(signing: RepoKeypair): Promise<{
+    readonly did: string;
+    readonly rows: readonly (readonly [string, string])[];
+  }> {
     const cfg = this.#cfg;
-    if (cfg.didMethod !== "plc") return cfg.did;
+    if (cfg.didMethod !== "plc") return { did: cfg.did, rows: [] };
     // Adopt a pre-existing did:plc (migration) rather than minting a new one.
-    if (cfg.did) return cfg.did;
+    if (cfg.did) return { did: cfg.did, rows: [] };
+    const genesis = this.#kvGet("plc_genesis");
+    if (genesis) {
+      const signed = JSON.parse(genesis) as SignedPlcOperation;
+      return { did: await didPlcFromGenesis(signed), rows: [] };
+    }
     return this.#createPlcGenesis(signing);
   }
 
   /**
    * Mint a fresh `did:plc`: generate a DO-custodied secp256k1 rotation key, sign
-   * a genesis operation with it, derive the DID, and persist both. The rotation
-   * key never leaves the DO — like the signing key, custody stays as tight as
+   * a genesis operation with it, and derive the DID. The rotation key never leaves the DO — like the signing key, custody stays as tight as
    * possible. Directory submission is a separate concern (not yet wired).
    */
-  async #createPlcGenesis(signing: RepoKeypair): Promise<string> {
+  async #createPlcGenesis(signing: RepoKeypair): Promise<{
+    readonly did: string;
+    readonly rows: readonly (readonly [string, string])[];
+  }> {
     const cfg = this.#cfg;
     const rotation = await createRepoKeypair("secp256k1");
     const op: UnsignedPlcOperation = {
@@ -444,10 +535,14 @@ export class AtprotoRepoObject extends DurableObject<AtprotoPdsEnv> {
       rotation.privateKeyExport,
     );
     const signed = await signPlcOperation(op, rotationSigner);
-    this.#kvSet("rotation_curve", "secp256k1");
-    this.#kvSet("rotation_key", rotation.privateKeyExport);
-    this.#kvSet("plc_genesis", JSON.stringify(signed));
-    return didPlcFromGenesis(signed);
+    return {
+      did: await didPlcFromGenesis(signed),
+      rows: [
+        ["rotation_curve", "secp256k1"],
+        ["rotation_key", rotation.privateKeyExport],
+        ["plc_genesis", JSON.stringify(signed)],
+      ],
+    };
   }
 
   /**
@@ -962,25 +1057,33 @@ export class AtprotoRepoObject extends DurableObject<AtprotoPdsEnv> {
     if (!collection || !rkey)
       throw invalidRequest("`collection` and `rkey` are required");
     if (this.#recordExists(collection, rkey)) {
-      this.#sql.exec(
-        "DELETE FROM records WHERE collection = ? AND rkey = ?",
-        collection,
-        rkey,
-      );
-      this.#sql.exec(
-        "DELETE FROM record_blobs WHERE collection = ? AND rkey = ?",
-        collection,
-        rkey,
-      );
-      const rev = await this.#commit([
-        { action: "delete", path: recordPath(collection, rkey), cid: null },
-      ]);
+      const path = recordPath(collection, rkey);
+      const { entries, blocks } = this.#contents();
+      const rev = await this.#commit({
+        contents: {
+          entries: entries.filter(({ key }) => key !== path),
+          blocks,
+        },
+        apply: () => {
+          this.#sql.exec(
+            "DELETE FROM records WHERE collection = ? AND rkey = ?",
+            collection,
+            rkey,
+          );
+          this.#sql.exec(
+            "DELETE FROM record_blobs WHERE collection = ? AND rkey = ?",
+            collection,
+            rkey,
+          );
+        },
+        ops: [{ action: "delete", path, cid: null }],
+      });
       return jsonResponse({ commit: { cid: this.#kvGet("head_cid"), rev } });
     }
     return jsonResponse({});
   }
 
-  /** Encode + store a record, then produce a new signed commit + firehose event. */
+  /** Store an encoded record with its new signed commit + firehose event. */
   async #writeRecord(
     collection: string,
     rkey: string,
@@ -990,21 +1093,32 @@ export class AtprotoRepoObject extends DurableObject<AtprotoPdsEnv> {
     const cborValue = jsonToCbor(record);
     const bytes = encodeCbor(cborValue);
     const cid = await CID.create(DAG_CBOR_CODEC, bytes);
-    this.#sql.exec(
-      `INSERT INTO records (collection, rkey, cid, value, indexed_at)
-       VALUES (?, ?, ?, ?, ?)
-       ON CONFLICT (collection, rkey) DO UPDATE SET cid = excluded.cid,
-         value = excluded.value, indexed_at = excluded.indexed_at`,
-      collection,
-      rkey,
-      cid.toString(),
-      base64(bytes),
-      Date.now(),
-    );
-    this.#indexRecordBlobs(collection, rkey, extractBlobCids(cborValue));
-    const rev = await this.#commit([
-      { action, path: recordPath(collection, rkey), cid },
-    ]);
+    const path = recordPath(collection, rkey);
+    const { entries, blocks } = this.#contents();
+    const rev = await this.#commit({
+      contents: {
+        entries: [
+          ...entries.filter(({ key }) => key !== path),
+          { key: path, value: cid },
+        ],
+        blocks: [...blocks, { cid, bytes }],
+      },
+      apply: () => {
+        this.#sql.exec(
+          `INSERT INTO records (collection, rkey, cid, value, indexed_at)
+           VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT (collection, rkey) DO UPDATE SET cid = excluded.cid,
+             value = excluded.value, indexed_at = excluded.indexed_at`,
+          collection,
+          rkey,
+          cid.toString(),
+          base64(bytes),
+          Date.now(),
+        );
+        this.#indexRecordBlobs(collection, rkey, extractBlobCids(cborValue));
+      },
+      ops: [{ action, path, cid }],
+    });
     return { cid, rev };
   }
 
@@ -1295,9 +1409,9 @@ export class AtprotoRepoObject extends DurableObject<AtprotoPdsEnv> {
     }
 
     // Replace the record set with the imported records, stored verbatim so their
-    // CIDs are preserved, then re-sign a fresh head over them. The clear + inserts
-    // run in one transaction so the record set is never left half-replaced (and to
-    // avoid a per-statement fsync).
+    // CIDs are preserved, and sign a fresh head over them that chains to the
+    // imported one. All of it is stored in one transaction, so the repository is
+    // never left half-replaced (and to avoid a per-statement fsync).
     // Pre-decode blob references per record outside the transaction (CPU work,
     // no storage), then write records + the blob-ref index together.
     const withBlobs = imported.records.map((record) => ({
@@ -1305,7 +1419,7 @@ export class AtprotoRepoObject extends DurableObject<AtprotoPdsEnv> {
       blobCids: extractBlobCids(decodeCbor(record.bytes)),
     }));
     const now = Date.now();
-    this.ctx.storage.transactionSync(() => {
+    const replaceRecords = () => {
       this.#sql.exec("DELETE FROM records");
       this.#sql.exec("DELETE FROM record_blobs");
       for (const { record, blobCids } of withBlobs) {
@@ -1327,11 +1441,7 @@ export class AtprotoRepoObject extends DurableObject<AtprotoPdsEnv> {
           );
         }
       }
-      // Chain the next commit's `prev` to the imported head — atomic with the
-      // record replacement.
-      this.#kvSet("head_cid", imported.head.toString());
-      this.#kvSet("head_rev", imported.rev);
-    });
+    };
     // Announce the migrated repository on the firehose so Relays pick it up: one
     // `#commit` whose ops are the imported records (each a create).
     const ops: FirehoseRepoOp[] = imported.records.map((record) => ({
@@ -1339,7 +1449,18 @@ export class AtprotoRepoObject extends DurableObject<AtprotoPdsEnv> {
       path: recordPath(record.collection, record.rkey),
       cid: record.cid,
     }));
-    const rev = await this.#commit(ops);
+    const rev = await this.#commit({
+      contents: {
+        entries: imported.records.map(({ collection, rkey, cid }) => ({
+          key: recordPath(collection, rkey),
+          value: cid,
+        })),
+        blocks: imported.records.map(({ cid, bytes }) => ({ cid, bytes })),
+      },
+      apply: replaceRecords,
+      ops,
+      previous: { cid: imported.head, rev: imported.rev },
+    });
     return jsonResponse({
       did,
       head: this.#kvGet("head_cid"),
@@ -1350,8 +1471,8 @@ export class AtprotoRepoObject extends DurableObject<AtprotoPdsEnv> {
 
   // --- commit + sync --------------------------------------------------------
 
-  /** Read all records into MST entries (sorted by the recordPath key). */
-  #entries(): { entries: MstEntry[]; blocks: CarBlock[] } {
+  /** Read all records into MST entries and their blocks. */
+  #contents(): RepoContents {
     const rows = this.#sql
       .exec("SELECT collection, rkey, cid, value FROM records")
       .toArray();
@@ -1372,7 +1493,7 @@ export class AtprotoRepoObject extends DurableObject<AtprotoPdsEnv> {
    * Read all records into MST entries without decoding any record body — used
    * by {@link #getRepo}, which streams record blocks separately (see
    * {@link repoRecordBlocks}) instead of buffering every decoded body up
-   * front the way {@link #entries} does for the commit path.
+   * front the way {@link #contents} does for the commit path.
    */
   #mstEntries(): MstEntry[] {
     return this.#sql
@@ -1385,31 +1506,38 @@ export class AtprotoRepoObject extends DurableObject<AtprotoPdsEnv> {
   }
 
   /**
-   * Build the MST, sign a new commit chaining to the prior head, and store it.
+   * Build the MST and sign a new commit chaining to the prior head, then store
+   * the change, the head and the event in one transaction. Nothing is written
+   * before the signature is there, so an error or a stop on the way leaves the
+   * repository as it was: a record always has its commit.
    * When `ops` is given (a record write/delete or a migration import), a
    * `#commit` event is appended to the firehose and broadcast to subscribers;
    * the empty genesis commit passes none, so it does not appear on the stream.
    */
-  async #commit(ops?: readonly FirehoseRepoOp[]): Promise<string> {
-    const { entries, blocks: recordBlocks } = this.#entries();
+  async #commit(change: CommitChange = {}): Promise<string> {
+    const { ops = [], previous, account } = change;
+    const { entries, blocks: recordBlocks } =
+      change.contents ?? this.#contents();
     const { root, blocks: nodeBlocks } = await buildMst(entries);
     const rev = this.#tid.next();
-    const prevCid = this.#kvGet("head_cid");
-    const prev = prevCid ? CID.parse(prevCid) : null;
+    const headCid = this.#kvGet("head_cid");
+    const prev = previous?.cid ?? (headCid ? CID.parse(headCid) : null);
     // The previous head's revision is this event's `since` — captured before the
     // new head overwrites it.
-    const since = this.#kvGet("head_rev");
-    const sign = await this.#signer();
+    const since = previous?.rev ?? this.#kvGet("head_rev");
+    const did = account?.did ?? this.#accountDid();
     const { cid, bytes } = await formatCommit(
-      { did: this.#accountDid(), version: 3, data: root, rev, prev },
-      sign,
+      { did, version: 3, data: root, rev, prev },
+      account?.sign ?? (await this.#signer()),
     );
-    this.#kvSet("head_cid", cid.toString());
-    this.#kvSet("head_rev", rev);
-    this.#kvSet("head_bytes", base64(bytes));
-    this.#kvSet("head_format", HEAD_FORMAT);
-    if (ops && ops.length > 0) {
-      this.#emitCommit({
+    const frame = this.ctx.storage.transactionSync(() => {
+      change.apply?.();
+      this.#kvSet("head_cid", cid.toString());
+      this.#kvSet("head_rev", rev);
+      this.#kvSet("head_bytes", base64(bytes));
+      this.#kvSet("head_format", HEAD_FORMAT);
+      if (ops.length === 0) return null;
+      return this.#storeCommitFrame({
         commitCid: cid,
         commitBytes: bytes,
         rev,
@@ -1418,7 +1546,8 @@ export class AtprotoRepoObject extends DurableObject<AtprotoPdsEnv> {
         nodeBlocks,
         recordBlocks,
       });
-    }
+    });
+    if (frame) this.#broadcast(frame);
     return rev;
   }
 
@@ -1434,13 +1563,14 @@ export class AtprotoRepoObject extends DurableObject<AtprotoPdsEnv> {
   /**
    * Append a `#commit` event to the firehose: assemble the diff CAR (the signed
    * commit block, the rebuilt MST node blocks, and the blocks of the records
-   * this commit created/updated), frame it, persist it for backfill, trim the
-   * retention window, and broadcast it to every connected subscriber. Following
+   * this commit created/updated), frame it, persist it for backfill and trim the
+   * retention window. The caller broadcasts the frame after its transaction,
+   * because nobody can take back a sent frame. Following
    * the package's "rebuild the whole MST each commit" stance, all node blocks are
    * included rather than computing a minimal proof set; the CAR still lets a
    * consumer apply the commit without a full `getRepo`.
    */
-  #emitCommit(args: {
+  #storeCommitFrame(args: {
     commitCid: CID;
     commitBytes: Uint8Array;
     rev: string;
@@ -1448,7 +1578,7 @@ export class AtprotoRepoObject extends DurableObject<AtprotoPdsEnv> {
     ops: readonly FirehoseRepoOp[];
     nodeBlocks: Map<string, Uint8Array>;
     recordBlocks: readonly CarBlock[];
-  }): void {
+  }): Uint8Array {
     const seq = this.#nextSeq();
     const recordByCid = new Map(
       args.recordBlocks.map((block) => [block.cid.toString(), block.bytes]),
@@ -1497,7 +1627,8 @@ export class AtprotoRepoObject extends DurableObject<AtprotoPdsEnv> {
       tooBig,
       time: new Date().toISOString(),
     });
-    this.#appendFrame(seq, frame);
+    this.#storeFrame(seq, frame);
+    return frame;
   }
 
   /**
@@ -1536,6 +1667,11 @@ export class AtprotoRepoObject extends DurableObject<AtprotoPdsEnv> {
 
   /** Persist a framed event to the backfill ring (trimming it) and broadcast. */
   #appendFrame(seq: number, frame: Uint8Array): void {
+    this.#storeFrame(seq, frame);
+    this.#broadcast(frame);
+  }
+
+  #storeFrame(seq: number, frame: Uint8Array): void {
     this.#sql.exec(
       "INSERT INTO firehose (seq, frame) VALUES (?, ?)",
       seq,
@@ -1545,6 +1681,10 @@ export class AtprotoRepoObject extends DurableObject<AtprotoPdsEnv> {
       "DELETE FROM firehose WHERE seq <= ?",
       seq - FIREHOSE_RETENTION,
     );
+  }
+
+  /** Send a stored frame to every connected subscriber. */
+  #broadcast(frame: Uint8Array): void {
     for (const ws of this.ctx.getWebSockets()) {
       try {
         ws.send(frame);

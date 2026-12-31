@@ -1,5 +1,9 @@
-import { env, runInDurableObject } from "cloudflare:test";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  env,
+  runDurableObjectAlarm,
+  runInDurableObject,
+} from "cloudflare:test";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { base58btcDecode } from "./bytes.js";
 import { readCar, writeCar, type CarBlock } from "./car.js";
@@ -1214,6 +1218,234 @@ describe("AT Protocol PDS", () => {
  * `forwardToDo` reading the response the DO handed back — doesn't depend on
  * why the DO failed, only on the response shape it failed with.
  */
+describe("an error or a stop between two writes", () => {
+  const POST = "app.bsky.feed.post";
+  const kvOf = (host: string) =>
+    runInDurableObject(
+      testEnv.REPO.get(testEnv.REPO.idFromName(host)),
+      (_instance, state) =>
+        new Map(
+          state.storage.sql
+            .exec<{ k: string; v: string }>("SELECT k, v FROM kv")
+            .toArray()
+            .map(({ k, v }) => [k, v]),
+        ),
+    );
+  /** Give an object that did not start yet these rows, as from an earlier run. */
+  const putKv = (host: string, rows: Iterable<readonly [string, string]>) =>
+    runInDurableObject(
+      testEnv.REPO.get(testEnv.REPO.idFromName(host)),
+      (_instance, state) => {
+        for (const [k, v] of rows) {
+          state.storage.sql.exec(
+            "INSERT OR REPLACE INTO kv (k, v) VALUES (?, ?)",
+            k,
+            v,
+          );
+        }
+      },
+    );
+  /** Make the next signature of a commit fail. */
+  const failNextCommit = () => {
+    const sign = crypto.subtle.sign.bind(crypto.subtle);
+    const spy = vi.spyOn(crypto.subtle, "sign");
+    spy.mockImplementation((algorithm, key, data) => {
+      const name = typeof algorithm === "string" ? algorithm : algorithm.name;
+      if (name !== "ECDSA") return sign(algorithm, key, data);
+      spy.mockRestore();
+      return Promise.reject(new Error("stop"));
+    });
+  };
+  const xrpc = (host: string, token: string) => ({
+    write: (method: string, rkey: string, text?: string) =>
+      call(pds(host), host, `/xrpc/com.atproto.repo.${method}`, {
+        body: {
+          repo: host,
+          collection: POST,
+          rkey,
+          ...(text === undefined ? {} : { record: { $type: POST, text } }),
+        },
+        token,
+      }),
+    text: async (rkey: string) => {
+      const res = await call(
+        pds(host),
+        host,
+        `/xrpc/com.atproto.repo.getRecord?repo=${host}&collection=${POST}&rkey=${rkey}`,
+      );
+      return res.ok
+        ? ((await res.json()) as { value: { text: string } }).value.text
+        : null;
+    },
+  });
+  const latest = async (host: string) =>
+    (
+      await call(pds(host), host, "/xrpc/com.atproto.sync.getLatestCommit")
+    ).json() as Promise<{ cid?: string }>;
+
+  beforeEach(() => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it.each([
+    ["createRecord", "new", "new"],
+    ["putRecord", "kept", "changed"],
+    ["deleteRecord", "kept", undefined],
+  ])(
+    "leaves the repository as it was when %s fails",
+    async (method, rkey, text) => {
+      const host = `stop-${method.toLowerCase()}.example`;
+      const { write, text: textOf } = xrpc(host, await login(pds(host), host));
+      await write("createRecord", "kept", "kept");
+      const before = [await latest(host), await textOf(rkey)];
+
+      failNextCommit();
+      expect((await write(method, rkey, text)).status).toBe(500);
+      expect([await latest(host), await textOf(rkey)]).toEqual(before);
+
+      expect((await write(method, rkey, text)).status).toBe(200);
+      expect(await textOf(rkey)).toBe(text ?? null);
+      expect(await latest(host)).not.toEqual(before[0]);
+    },
+  );
+
+  it("stores nothing when the setup fails, and starts again", async () => {
+    const host = "stop-setup.example";
+    failNextCommit();
+    expect((await call(pds(host), host, "/xrpc/x.y.z")).status).toBe(500);
+    expect(await kvOf(host)).toEqual(new Map());
+    expect((await latest(host)).cid).toBeTruthy();
+  });
+
+  it("completes a setup that an earlier version did not end, with its key", async () => {
+    const whole = "whole-setup.example";
+    await latest(whole);
+    const rows = await kvOf(whole);
+    const host = "half-setup.example";
+    const keys = ["signing_curve", "signing_key", "pubkey_raw"];
+    await putKv(
+      host,
+      keys.map((key) => [key, rows.get(key)!] as const),
+    );
+
+    const { write, text } = xrpc(host, await login(pds(host), host));
+    expect((await latest(host)).cid).toBeTruthy();
+    const kv = await kvOf(host);
+    expect(kv.get("signing_key")).toBe(rows.get("signing_key"));
+    expect(kv.get("account_did")).toBe(`did:web:${host}`);
+    expect((await write("createRecord", "a", "hello")).status).toBe(200);
+    expect(await text("a")).toBe("hello");
+  });
+
+  describe("registration of a did:plc", () => {
+    /** A PDS on `host`, and a directory that answers `status` to a new operation. */
+    const directory = (host: string) => {
+      const state = { status: 503, known: false, posts: 0 };
+      const realFetch = globalThis.fetch;
+      vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {
+        if (!String(input).includes("plc.example")) {
+          return realFetch(input as RequestInfo, init);
+        }
+        if (init?.method !== "POST") {
+          return state.known
+            ? Response.json({ id: "did" })
+            : new Response(null, { status: 404 });
+        }
+        state.posts++;
+        return new Response(null, { status: state.status });
+      });
+      const handler = createAtprotoPds({
+        baseUrl: `https://${host}`,
+        password: PASSWORD,
+        jwtSecret: SECRET,
+        didMethod: "plc",
+        plcDirectoryUrl: "https://plc.example",
+      });
+      const stub = testEnv.REPO.get(testEnv.REPO.idFromName(host));
+      return {
+        state,
+        did: async () =>
+          (await call(handler, host, "/.well-known/atproto-did")).text(),
+        attempts: async () => (await kvOf(host)).get("plc_attempts"),
+        submitted: async () => (await kvOf(host)).get("plc_submitted"),
+        fire: () => runDurableObjectAlarm(stub),
+        alarmIn: () =>
+          runInDurableObject(
+            stub,
+            async (_instance, { storage }) =>
+              ((await storage.getAlarm()) ?? NaN) - Date.now(),
+          ),
+      };
+    };
+
+    it("goes on once a day after 10 failures", async () => {
+      const host = "plc-slow.example";
+      const { state, did, attempts, submitted, fire, alarmIn } =
+        directory(host);
+      await did();
+      await vi.waitFor(async () => expect(await attempts()).toBe("1"));
+      await putKv(host, [["plc_attempts", "9"]]);
+      await fire();
+      expect(await attempts()).toBe("10");
+      expect(await alarmIn()).toBeGreaterThan(86_000_000);
+      state.status = 200;
+      await fire();
+      expect(await submitted()).toBe("1");
+      expect(await alarmIn()).toBeNaN();
+    });
+
+    it("starts again for an account that gave up in an earlier version", async () => {
+      const first = "plc-gave-up.example";
+      const old = directory(first);
+      const did = await old.did();
+      await vi.waitFor(async () => expect(await old.attempts()).toBe("1"));
+
+      const host = "plc-gave-up-restarted.example";
+      await putKv(host, [...(await kvOf(first)), ["plc_attempts", "10"]]);
+      const again = directory(host);
+      again.state.status = 200;
+      expect(await again.did()).toBe(did);
+      await vi.waitFor(async () => expect(await again.submitted()).toBe("1"));
+    });
+
+    it("ends when the directory has the DID although the answer was lost", async () => {
+      const lost = directory("plc-lost-answer.example");
+      lost.state.status = 400;
+      lost.state.known = true;
+      await lost.did();
+      await vi.waitFor(async () => expect(await lost.submitted()).toBe("1"));
+      expect(lost.state.posts).toBe(1);
+      expect(await lost.alarmIn()).toBeNaN();
+    });
+
+    it("keeps the DID of a setup that stopped after the genesis operation", async () => {
+      const first = directory("plc-whole.example");
+      const did = await first.did();
+      const rows = await kvOf("plc-whole.example");
+      const host = "plc-half.example";
+      await putKv(
+        host,
+        [
+          "signing_curve",
+          "signing_key",
+          "pubkey_raw",
+          "rotation_curve",
+          "rotation_key",
+          "plc_genesis",
+        ].map((key) => [key, rows.get(key)!] as const),
+      );
+      const half = directory(host);
+      expect(await half.did()).toBe(did);
+      expect((await latest(host)).cid).toBeTruthy();
+    });
+  });
+});
+
 describe("front-door unhandled-error logging", () => {
   function fakeEnv(fetchImpl: (request: Request) => Promise<Response>) {
     const stub = { fetch: fetchImpl };
