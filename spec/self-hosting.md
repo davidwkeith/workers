@@ -172,7 +172,10 @@ For each incoming Express request the adapter builds a Web `Request`:
 - **URL:** reconstruct the absolute URL from the configured public origin
   (`baseUrl`) + `req.originalUrl`. The origin comes from config, **not** from
   the `Host` header, because the handlers derive identity (issuer, WebID, post
-  URLs) from `baseUrl` and a spoofable `Host` must never feed that.
+  URLs) from `baseUrl` and a spoofable `Host` must never feed that. The request
+  target gives only the path, the query and the fragment: `//other.example/` and
+  `http://other.example/` are paths on the configured origin. A WebSocket upgrade
+  uses the same function.
 - **Method / headers:** copied straight across.
 - **Body:** Express request streams are Node `Readable`s; wrap as a
   `ReadableStream` (`Readable.toWeb`) so large uploads (Micropub media, R2
@@ -292,6 +295,10 @@ singleton instance of the DO class per id, serialised behind a **per-id async
 mutex** (a promise chain / `async-mutex`). In a single Node process this
 reproduces the single-writer guarantee faithfully — arguably more simply than
 the distributed original, because there is exactly one process.
+
+One request holds the mutex to its end, while on Cloudflare another one continues at
+an `await`. So the first 2 MiB of a body are read before the request takes the
+mutex, and a slow client does not hold the others. The rest is streamed.
 
 - **`SqlStorage`** is backed by a **per-object SQLite database** (one file per
   pod id), exposing the `sql.exec(query, ...bindings)` cursor interface

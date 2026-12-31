@@ -46,6 +46,9 @@ recorded passing.
 ## Prerequisites
 
 - [ ] Docker + Docker Compose v2 (`docker compose version`).
+- [ ] `packages/server/.env` with your own values for `DWK_S3_ACCESS_KEY_ID`,
+      `DWK_S3_SECRET_ACCESS_KEY` and `DWK_TOKEN_SIGNING_KEY`. The stack does not
+      start without them.
 - [ ] The repo built once so the compose build stage's `pnpm build` step
       has a warm pnpm store (not required, just faster): `pnpm install &&
 pnpm build` from the repo root.

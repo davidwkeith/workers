@@ -18,7 +18,12 @@ type Handler = (
   ctx: ExecutionContext,
 ) => Promise<Response>;
 
-const HTML_HEADERS = { "content-type": "text/html; charset=utf-8" };
+const HTML_HEADERS = {
+  "content-type": "text/html; charset=utf-8",
+  "content-security-policy":
+    "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+  "x-content-type-options": "nosniff",
+};
 
 function escapeHtml(value: string): string {
   return value
@@ -51,8 +56,12 @@ function valueText(value: unknown): string {
   return JSON.stringify(value);
 }
 
-/** The mf2 class prefix for a property: `u-` for URL-ish ones, `dt-` for dates, else `p-`/`e-`. */
+/**
+ * The mf2 class prefix for a property: `u-` for URL-ish ones, `dt-` for dates, else `p-`/`e-`.
+ * A client chooses the names, and one that is no property name gets no class.
+ */
 function classFor(name: string): string {
+  if (!/^[a-z0-9-]+$/i.test(name)) return "";
   if (name === "content") return "e-content";
   if (["published", "updated", "start", "end"].includes(name))
     return `dt-${name}`;

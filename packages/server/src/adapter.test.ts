@@ -1,7 +1,7 @@
 import { describe, it, expect, afterEach } from "vitest";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { toWebRequest, sendWebResponse } from "./adapter.js";
+import { requestUrl, toWebRequest, sendWebResponse } from "./adapter.js";
 
 type WebHandler = (request: Request) => Promise<Response>;
 
@@ -36,6 +36,18 @@ describe("Express⇄Fetch adapter", () => {
       headers: { host: "evil.example" },
     });
     expect(await res.text()).toBe("http://127.0.0.1/path?q=1");
+  });
+
+  it.each([
+    ["/a?b=/c?d#e?f", "https://pod.example/a?b=/c?d#e?f"],
+    ["/a/../b%2Fc", "https://pod.example/b%2Fc"],
+    ["//other.example/x?y", "https://pod.example//other.example/x?y"],
+    ["/\\other.example/x", "https://pod.example//other.example/x"],
+    ["http://other.example/x", "https://pod.example/http://other.example/x"],
+    ["*", "https://pod.example/*"],
+    ["", "https://pod.example/"],
+  ])("keeps the configured origin for the target %s", (target, url) => {
+    expect(requestUrl(target, "https://pod.example").href).toBe(url);
   });
 
   it("passes method and headers through", async () => {

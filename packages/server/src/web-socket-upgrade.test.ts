@@ -100,6 +100,29 @@ function failedUpgrade(
 }
 
 describe("attachWebSocketUpgrade rejections", () => {
+  it("keeps the origin when the request target names another host", async () => {
+    const urls: string[] = [];
+    const mount: Mount = {
+      name: "all",
+      reservedPaths: ["/sub", "//other.example/sub"],
+      handler: (request) => {
+        urls.push(new URL(request.url).origin);
+        return Promise.resolve(new Response(null, { status: 401 }));
+      },
+    };
+    const h = await start([mount]);
+    try {
+      await rawUpgrade(h.origin, "//other.example/sub");
+      await rawUpgrade(h.origin, "/sub");
+      expect(urls).toEqual(["http://host", "http://host"]);
+      expect(await rawUpgrade(h.origin, "http://other.example/sub")).toMatch(
+        /^HTTP\/1\.1 404 /,
+      );
+    } finally {
+      await h.close();
+    }
+  });
+
   it("relays a non-101 handler Response (status + headers) to the client", async () => {
     const mount: Mount = {
       name: "deny",
@@ -137,10 +160,10 @@ describe("attachWebSocketUpgrade rejections", () => {
     }
   });
 
-  it("returns 400 for a request target that is not a URL", async () => {
+  it("returns 404 for a request target that is not a URL", async () => {
     const h = await start([]);
     try {
-      expect(await rawUpgrade(h.origin, "//")).toMatch(/^HTTP\/1\.1 400 /);
+      expect(await rawUpgrade(h.origin, "//")).toMatch(/^HTTP\/1\.1 404 /);
       expect((await failedUpgrade(`${h.origin}/elsewhere`)).status).toBe(404);
     } finally {
       await h.close();

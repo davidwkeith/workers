@@ -968,6 +968,33 @@ describe("post permalinks", () => {
     expect((await call(location.pathname)).status).toBe(410);
   });
 
+  it("gives a class only to a plain property name", async () => {
+    const token = await bearerTokenRequest("create");
+    const { access_token } = (await token.json()) as { access_token: string };
+    const created = await call("/micropub", {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${access_token}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        type: ["h-entry"],
+        properties: { content: ["x"], rating: ["5"], 'a"><b>': ["y"] },
+      }),
+    });
+    expect(created.status, await created.clone().text()).toBe(201);
+    const page = await call(
+      new URL(created.headers.get("location") ?? "").pathname,
+    );
+    expect(page.headers.get("content-security-policy")).toContain(
+      "default-src 'none'",
+    );
+    const html = await page.text();
+    expect(html).toContain('<span class="p-rating">5</span>');
+    expect(html).toContain('<span class="">y</span>');
+    expect(html).not.toContain("<b>");
+  });
+
   it("renders a nested h-cite by its URL, not as JSON", async () => {
     const token = await bearerTokenRequest("create");
     const { access_token } = (await token.json()) as { access_token: string };

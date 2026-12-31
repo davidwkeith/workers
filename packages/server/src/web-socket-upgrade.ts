@@ -24,6 +24,7 @@ import { WebSocketServer, type WebSocket as WsWebSocket } from "ws";
 import type { Logger } from "@dwk/log";
 import { responseWebSocket, type EmulatedWebSocket } from "@dwk/cf-shims";
 import { HostExecutionContext, type WaitUntilTracker } from "./context.js";
+import { requestUrl } from "./adapter.js";
 import { isReservedPath, type Mount } from "./config.js";
 
 /** Wiring the upgrade handler needs — a subset of the server's own state. */
@@ -36,8 +37,7 @@ export interface UpgradeContext {
 }
 
 /** A web `Request` reconstructed from a raw HTTP upgrade (always a bodyless GET). */
-function upgradeRequest(req: IncomingMessage, origin: string): Request {
-  const url = new URL(req.url ?? "/", origin);
+function upgradeRequest(req: IncomingMessage, url: URL): Request {
   const headers = new Headers();
   for (const [name, value] of Object.entries(req.headers)) {
     if (typeof value === "string") headers.set(name, value);
@@ -139,15 +139,9 @@ export function attachWebSocketUpgrade(
     // event with none ends the process. A client can disconnect at any time.
     socket.on("error", () => socket.destroy());
 
-    let pathname: string;
-    try {
-      pathname = new URL(req.url ?? "/", ctx.origin).pathname;
-    } catch {
-      rejectStatus(socket, 400, "Bad Request");
-      return;
-    }
+    const url = requestUrl(req.url ?? "/", ctx.origin);
     const mount = ctx.mounts.find((m) =>
-      isReservedPath(pathname, m.reservedPaths),
+      isReservedPath(url.pathname, m.reservedPaths),
     );
     if (mount === undefined) {
       rejectStatus(socket, 404, "Not Found");
@@ -156,7 +150,7 @@ export function attachWebSocketUpgrade(
 
     void (async () => {
       try {
-        const request = upgradeRequest(req, ctx.origin);
+        const request = upgradeRequest(req, url);
         const exec = new HostExecutionContext(ctx.tracker);
         const response = await mount.handler(request, ctx.env as never, exec);
         const pod = responseWebSocket(response);
