@@ -11,9 +11,12 @@
  * @packageDocumentation
  */
 
+import { hostFromUrl } from "@dwk/log";
+
 import type { ResolvedSolidOidcConfig } from "./config.js";
 import { randomToken } from "./encoding.js";
 import { oauthError } from "./http.js";
+import { SolidOidcLogEvent } from "./log.js";
 import { isValidChallenge } from "./pkce.js";
 import type { CodeStore } from "./store.js";
 
@@ -65,10 +68,21 @@ export async function handleAuthorize(
       "redirect_uri must be an absolute http(s) URL",
     );
   }
-  // NOTE: v1 does not yet fetch the client_id document to confirm this
-  // redirect_uri is registered there (RFC 9449 / Solid-OIDC client identifiers);
-  // the owner consent hook is the gate. Client-doc redirect validation is a
-  // documented follow-up hardening.
+  // The client must say that the redirect is its own. Until then nothing is sent
+  // there, not even an error.
+  if (!(await config.redirectUriPolicy(clientId, redirectUri.toString()))) {
+    const fields = {
+      clientHost: hostFromUrl(clientId),
+      redirectHost: redirectUri.host,
+    };
+    config.logger.warn(SolidOidcLogEvent.RedirectRejected, fields);
+    config.metrics.count(SolidOidcLogEvent.RedirectRejected, fields);
+    return oauthError(
+      400,
+      "invalid_request",
+      "redirect_uri is not on the origin of client_id, and the document at client_id does not list it",
+    );
+  }
 
   const state = q.get("state") ?? undefined;
   const responseType = q.get("response_type");

@@ -16,6 +16,11 @@ export const SolidOidcLogEvent = {
   /** The token endpoint rejected a PKCE verifier that didn't match the
    * stored challenge. */
   PkceMismatch: "solid_oidc.token.pkce_mismatch",
+  /** The client did not register the `redirect_uri` of a request. */
+  RedirectRejected: "solid_oidc.authorize.redirect_rejected",
+  /** The `client_id` is on a host that the server must not fetch from, or its
+   * address redirects (`too_many_redirects`). */
+  SsrfBlocked: "solid_oidc.client_document.blocked",
 } as const;
 
 /** Union of the event-name string literals in {@link SolidOidcLogEvent}. */

@@ -49,6 +49,7 @@
   "dependencies": {
     "@dwk/dpop": "workspace:*",
     "@dwk/log": "workspace:*",
-    "@dwk/oauth": "workspace:*"
+    "@dwk/oauth": "workspace:*",
+    "@dwk/safe-fetch": "workspace:*"
   }
 }

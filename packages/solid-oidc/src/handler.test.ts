@@ -1,5 +1,5 @@
 import { env } from "cloudflare:test";
-import { describe, expect, it, beforeEach } from "vitest";
+import { describe, expect, it, beforeEach, vi } from "vitest";
 
 import { createSolidOidc } from "./handler.js";
 import { generateSigningJwk } from "./jws.js";
@@ -766,5 +766,134 @@ describe("createSolidOidc — performance (CodeStore memoization)", () => {
 
     // Schema check should only happen once, not on every request
     expect(schemaCheckCalls).toBe(1);
+  });
+});
+
+describe("the redirect_uri of a client", () => {
+  const DOCUMENT = "https://apps.example/viewer/id";
+  const authorize = async (
+    clientId: string,
+    redirectUri: string,
+    overrides: Partial<SolidOidcConfig> = {},
+  ) => {
+    const approve = vi.fn(async () => ({ webid: WEBID }));
+    const handler = await makeHandler({
+      approveAuthorization: approve,
+      ...overrides,
+    });
+    const url = new URL(`${ISSUER}/authorize`);
+    url.search = new URLSearchParams({
+      response_type: "code",
+      client_id: clientId,
+      redirect_uri: redirectUri,
+      code_challenge: (await pkce()).challenge,
+      code_challenge_method: "S256",
+    }).toString();
+    const res = await handler(new Request(url), testEnv, ctx);
+    return { status: res.status, asked: approve.mock.calls.length };
+  };
+  const serving = (document: unknown, status = 200) =>
+    vi.fn(async (_input: string) => Response.json(document, { status }));
+
+  it("needs no document on the origin of the client_id", async () => {
+    for (const fetch of [
+      serving({}),
+      serving({}, 404),
+      vi.fn(async () => Promise.reject(new Error("no answer"))),
+    ]) {
+      expect(
+        await authorize(DOCUMENT, "https://apps.example/back", { fetch }),
+      ).toEqual({ status: 302, asked: 1 });
+    }
+  });
+
+  it("must be in the document also on the same origin", async () => {
+    const status = async (redirect: string, document: object) =>
+      (
+        await authorize(DOCUMENT, redirect, {
+          fetch: serving({ client_id: DOCUMENT, ...document }),
+        })
+      ).status;
+    const back = "https://apps.example/back";
+    expect(await status(back, { redirect_uris: [back] })).toBe(302);
+    expect(await status(`${back}/2`, { redirect_uris: [back] })).toBe(400);
+    expect(await status(back, {})).toBe(400);
+  });
+
+  it("does not take a document from where the client_id redirects", async () => {
+    const id = "https://apps.example/out?to=https%3A%2F%2Fother.example%2Fid";
+    const redirect = "https://other.example/back";
+    const fetch = vi.fn(async (input: string) =>
+      input === id
+        ? Response.redirect("https://other.example/id", 302)
+        : Response.json({ client_id: id, redirect_uris: [redirect] }),
+    );
+    expect(await authorize(id, redirect, { fetch })).toEqual({
+      status: 400,
+      asked: 0,
+    });
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("must be in the document when it is on another origin", async () => {
+    const fetch = serving({
+      client_id: DOCUMENT,
+      redirect_uris: [
+        "https://viewer.example",
+        "http://127.0.0.1/callback",
+        "http://viewer.example/callback",
+      ],
+    });
+    const status = async (redirect: string) =>
+      (await authorize(DOCUMENT, redirect, { fetch })).status;
+    expect(await status("https://viewer.example/")).toBe(302);
+    expect(await status("http://127.0.0.1:53124/callback")).toBe(302);
+
+    expect(await status("https://viewer.example/other")).toBe(400);
+    expect(await status("https://other.example/")).toBe(400);
+    expect(await status("http://viewer.example:8080/callback")).toBe(400);
+    expect(fetch.mock.calls[0]![0]).toBe(DOCUMENT);
+  });
+
+  it("is refused, before the owner is asked, without a good document", async () => {
+    const REMOTE = "https://viewer.example/";
+    const good = { client_id: DOCUMENT, redirect_uris: [REMOTE] };
+    for (const fetch of [
+      serving(good, 404),
+      serving({ ...good, client_id: "https://apps.example/other" }),
+      serving({ client_id: DOCUMENT }),
+      serving(null),
+      vi.fn(async () => new Response("<p>hi</p>")),
+      vi.fn(async () => Promise.reject(new Error("no answer"))),
+    ]) {
+      expect(await authorize(DOCUMENT, REMOTE, { fetch })).toEqual({
+        status: 400,
+        asked: 0,
+      });
+    }
+  });
+
+  it("does not fetch a document from a private host", async () => {
+    const fetch = serving({});
+    const { status } = await authorize(
+      "http://192.168.1.1/id",
+      "https://viewer.example/",
+      { fetch },
+    );
+    expect(status).toBe(400);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("follows the policy of the deployment", async () => {
+    const redirectUriPolicy = vi.fn(async () => true);
+    expect(
+      await authorize(DOCUMENT, "https://viewer.example", {
+        redirectUriPolicy,
+      }),
+    ).toEqual({ status: 302, asked: 1 });
+    expect(redirectUriPolicy).toHaveBeenCalledWith(
+      DOCUMENT,
+      "https://viewer.example/",
+    );
   });
 });

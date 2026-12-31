@@ -26,6 +26,7 @@ export {
   type SolidOidcApproval,
   type SolidOidcAuthorizationRequest,
   type ApproveSolidOidcAuthorization,
+  type SolidOidcRedirectUriPolicy,
 } from "./config.js";
 export {
   importSigningKey,
