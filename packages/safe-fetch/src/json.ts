@@ -4,7 +4,7 @@
  * @packageDocumentation
  */
 
-import { readBytesCapped, MAX_BODY_BYTES } from "./body.js";
+import { readBodyCapped, MAX_BODY_BYTES } from "./body.js";
 import {
   safeFetch,
   type FetchLike,
@@ -65,13 +65,12 @@ export async function safeFetchJson(
       `unexpected content-type: ${response.headers.get("content-type")}`,
     );
   }
-  const bytes = await readBytesCapped(
+  const text = await readBodyCapped(
     response,
     options?.maxBodyBytes ?? MAX_BODY_BYTES,
   );
-  if (bytes === null) {
+  if (text === null) {
     throw new Error("response body too large");
   }
-  // JSON is always UTF-8 (RFC 8259 §8.1), also as `text/plain; charset=…`.
-  return JSON.parse(new TextDecoder().decode(bytes)) as unknown;
+  return JSON.parse(text) as unknown;
 }

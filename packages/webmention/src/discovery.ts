@@ -19,7 +19,7 @@ import {
   scanElements,
   splitTokens,
 } from "./html.js";
-import { readBodyCapped, safeFetch, type FetchLike } from "@dwk/safe-fetch";
+import { readTextCapped, safeFetch, type FetchLike } from "@dwk/safe-fetch";
 import { WebmentionLogEvent } from "./log.js";
 
 // The legacy rel values predating the standardized `webmention` token. They are
@@ -171,7 +171,7 @@ export async function discoverEndpoint(
     return null;
   }
 
-  const html = await readBodyCapped(response);
+  const html = await readTextCapped(response);
   if (html === null) {
     return null;
   }

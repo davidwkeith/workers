@@ -23,11 +23,7 @@ import { cleanEntries } from "./clean.js";
 import { parseHFeed } from "./hfeed.js";
 import { parseFeed, type Jf2Entry } from "./jf2.js";
 import { MicrosubLogEvent } from "./log.js";
-import {
-  readBodyCapped as readTextCapped,
-  safeFetch,
-  type FetchLike,
-} from "@dwk/safe-fetch";
+import { readTextCapped, safeFetch, type FetchLike } from "@dwk/safe-fetch";
 
 /** Shared options for the discovery/fetch helpers. */
 export interface DiscoveryOptions {

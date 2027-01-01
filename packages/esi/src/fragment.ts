@@ -6,7 +6,7 @@
 
 import {
   safeFetch,
-  readBodyCapped,
+  readTextCapped,
   MAX_BODY_BYTES,
   type FetchLike,
   type SafeFetchOptions,
@@ -69,7 +69,7 @@ async function fetchFragmentBody(
     if (!isSpliceableContentType(response.headers.get("content-type"))) {
       return null;
     }
-    return await readBodyCapped(response, maxFragmentBytes);
+    return await readTextCapped(response, maxFragmentBytes);
   } catch {
     return null;
   }

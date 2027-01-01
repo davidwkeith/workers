@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { readBodyCapped } from "./body.js";
+import { readBodyCapped, readTextCapped } from "./body.js";
 import { decodeText } from "./encoding.js";
 
 /** The bytes of `text`, one for each character. */
@@ -12,17 +12,22 @@ const CAFE = "\x93Caf\xe9\x94";
 /** “日本” in Shift_JIS. */
 const JAPAN = "\x93\xfa\x96\x7b";
 
-describe("readBodyCapped", () => {
+describe("readTextCapped", () => {
+  const headers = { "content-type": "text/html; charset=ISO-8859-1" };
+
   it("reads the encoding in the Content-Type header", async () => {
-    const response = new Response(latin1(CAFE), {
-      headers: { "content-type": "text/html; charset=ISO-8859-1" },
-    });
-    expect(await readBodyCapped(response)).toBe("“Café”");
+    const response = new Response(latin1(CAFE), { headers });
+    expect(await readTextCapped(response)).toBe("“Café”");
   });
 
-  it("reads a request body without a type as UTF-8", async () => {
-    const response = new Response(new TextEncoder().encode("name=José"));
-    expect(await readBodyCapped(response)).toBe("name=José");
+  it("has the limit of readBodyCapped", async () => {
+    const response = new Response(latin1(CAFE), { headers });
+    expect(await readTextCapped(response, 5)).toBeNull();
+  });
+
+  it("leaves readBodyCapped at UTF-8, whatever the charset says", async () => {
+    const response = new Response("José", { headers });
+    expect(await readBodyCapped(response)).toBe("José");
   });
 });
 
@@ -53,6 +58,8 @@ describe("decodeText", () => {
     `<html data-a="<meta charset=utf-8>"><meta charset="shift_jis">`,
     `<meta name="a" content="about charset=utf-8"><meta charset="shift_jis">`,
     `<meta charset="nonsense"><meta charset="shift_jis">`,
+    `<script>'<meta charset="utf-8">'</script><meta charset="shift_jis">`,
+    `<TEXTAREA rows=2><meta charset="utf-8"></textarea><meta charset="shift_jis">`,
     `<title>${"a".repeat(2000)}</title><meta charset="shift_jis">`,
     `<?xml version="1.0" encoding="shift_jis"?><html>`,
   ])("finds the name in the page: %s", (head) => {
@@ -103,7 +110,15 @@ describe("decodeText", () => {
 
   it("reads a large page with no end in a short time", () => {
     const started = Date.now();
-    for (const piece of ["<", "<!--", "<a ", "<meta ", '<a b="', "<?xml "]) {
+    for (const piece of [
+      "<",
+      "<!--",
+      "<a ",
+      "<meta ",
+      '<a b="',
+      "<script>",
+      "<?xml ",
+    ]) {
       decodeText(latin1(piece.repeat(300_000)), HTML);
     }
     expect(Date.now() - started).toBeLessThan(2000);

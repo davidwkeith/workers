@@ -16,6 +16,10 @@
  */
 const MAX_SCAN_BYTES = 64 * 1024;
 
+/** A start tag after which everything up to its end tag is text. */
+const TEXT_ELEMENT =
+  /^<(script|style|title|textarea|noscript|noframes|noembed|iframe|xmp)[\t\n\f\r />]/;
+
 /**
  * Decode `bytes` as the text that `contentType` and the document say it is.
  * JSON and URL-encoded forms are always UTF-8, and so is everything that names
@@ -78,17 +82,20 @@ function declaredEncoding(document: string): string | undefined {
   );
 }
 
-/** The encoding that a `<meta>` element in the head of an HTML page names. */
+/**
+ * The encoding that a `<meta>` element in the head of an HTML page names.
+ * A tag in a script or in other text is not an element.
+ */
 function metaEncoding(page: string): string | undefined {
+  const lowercase = page.toLowerCase();
   let position = page.indexOf("<");
   while (position >= 0) {
     // Long enough for every start that this looks for.
-    const start = page.slice(position, position + 7).toLowerCase();
+    const start = lowercase.slice(position, position + 10);
     let end: number;
     if (start.startsWith("<!--")) {
       // The two hyphens of the start can also be the ones of the end: `<!-->`.
       end = page.indexOf("-->", position + 2);
-      if (end < 0) return undefined;
     } else if (
       position >= 1024 &&
       (start.startsWith("<body") || start.startsWith("</head"))
@@ -100,11 +107,13 @@ function metaEncoding(page: string): string | undefined {
         const encoding = namedEncoding(tag.attributes);
         if (encoding !== undefined) return encoding;
       }
-      end = tag.end;
+      const text = start.match(TEXT_ELEMENT)?.[1];
+      end =
+        text === undefined ? tag.end : lowercase.indexOf(`</${text}`, tag.end);
     } else {
       end = /^<[!/?]/.test(start) ? page.indexOf(">", position) : position;
-      if (end < 0) return undefined;
     }
+    if (end < 0) return undefined;
     position = page.indexOf("<", end + 1);
   }
   return undefined;
