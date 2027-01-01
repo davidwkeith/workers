@@ -71,8 +71,9 @@ you'll need all three later.
 
 ### Step 2 — Seed the pod
 
-The pod is lazily materialized, so `PROPFIND` on an empty pod 404s even for
-the owner. Write one resource first:
+Only for a deployment from before
+[#806](https://github.com/davidwkeith/workers/issues/806), where `PROPFIND` on an
+empty pod gives `404`. The CI job still does it. Write one resource first:
 
 ```bash
 curl -sS -X PUT https://conformance.dwk.io/dav/seed.txt \
@@ -365,7 +366,7 @@ referencing this run.
   secret (for example, after the Worker secret was rotated). Set both to the
   same value.
 - **`PROPFIND` on `/dav/` 404s** — the pod hasn't been seeded yet (Step 2);
-  this is expected for a freshly-reset deployment, not a bug.
+  this is expected for an empty deployment from before #806, not a bug.
 - **`401` on the mount** — wrong username/secret, or the credential was
   already revoked (Step 4 of a previous run); mint a new one.
 - **`423 Locked` on a write that should have succeeded** — confirm you're

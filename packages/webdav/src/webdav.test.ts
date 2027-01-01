@@ -268,8 +268,10 @@ async function withHandler(
   fn: (h: Harness) => Promise<void>,
   options: {
     scope?: ("read" | "write")[];
-    pathPrefix?: string;
+    pathPrefix?: string | undefined;
     now?: () => number;
+    baseUrl?: string;
+    mountPath?: string;
   } = {},
 ): Promise<void> {
   const id = harness.WEBDAV_DO.idFromName(crypto.randomUUID());
@@ -290,7 +292,10 @@ async function withHandler(
     });
     const basic = `Basic ${btoa(`${cred.username}:${cred.secret}`)}`;
     const handler = createWebdav({
-      baseUrl: "https://pod.example",
+      baseUrl: options.baseUrl ?? "https://pod.example",
+      ...(options.mountPath !== undefined
+        ? { mountPath: options.mountPath }
+        : {}),
       backend: () => backend,
       now,
       denyOsLitter: false,
@@ -1605,6 +1610,8 @@ describe("createWebdav — RFC 4918 conformance (§9/§10)", () => {
         backend: () => backend,
         now,
       });
+      const root = backend.resources.get("/")!;
+      backend.resources.set("/caf%E9/", root);
       const res = await handler(
         new Request("https://pod.example/caf%E9/plain.txt", {
           method: "PUT",
@@ -1619,9 +1626,6 @@ describe("createWebdav — RFC 4918 conformance (§9/§10)", () => {
   });
 
   it("never advertises DELETE on the mount root reached via a trailing slash", async () => {
-    // A sub-path baseUrl makes storageRoot `/dav/`, and `pathOf` resolves the
-    // trailing-slash mount root down to a bare `/`; the Allow set must still omit
-    // DELETE for it (the root is undeletable).
     await runInDurableObject(
       harness.WEBDAV_DO.get(harness.WEBDAV_DO.idFromName(crypto.randomUUID())),
       async () => {
@@ -1666,5 +1670,217 @@ describe("createWebdav — RFC 4918 conformance (§9/§10)", () => {
       expect(res.headers.get("DAV")).toBe("1, 2");
       expect(await res.text()).not.toBe("");
     });
+  });
+});
+
+describe("createWebdav — mountPath", () => {
+  /** A pod at `/pod`, and its door at `mountPath`. Paths are those of the URL. */
+  async function withMount(
+    fn: (h: Harness) => Promise<void>,
+    { mountPath = "/dav", pathPrefix }: Record<string, string | undefined> = {},
+  ): Promise<void> {
+    await withHandler(
+      async ({ call, backend }) => {
+        backend.resources.set("/pod/", backend.resources.get("/")!);
+        await fn({ call, backend });
+      },
+      { baseUrl: "https://pod.example/pod", mountPath, pathPrefix },
+    );
+  }
+  const hrefs = async (res: Response) =>
+    [...(await res.text()).matchAll(/<D:href>([^<]*)<\/D:href>/g)].map(
+      ([, href]) => href,
+    );
+  const LOCK_BODY =
+    '<D:lockinfo xmlns:D="DAV:"><D:lockscope><D:exclusive/></D:lockscope>' +
+    "<D:locktype><D:write/></D:locktype></D:lockinfo>";
+
+  it("stores a file under the storage root, and lists it under the mount", async () => {
+    await withMount(async ({ call, backend }) => {
+      expect((await call("MKCOL", "/dav/a%20b/")).status).toBe(201);
+      expect((await call("PUT", "/dav/a%20b/c", { body: "c" })).status).toBe(
+        201,
+      );
+      expect([...backend.resources.keys()]).toEqual([
+        "/",
+        "/pod/",
+        "/pod/a%20b/",
+        "/pod/a%20b/c",
+      ]);
+      const list = (path: string) =>
+        call("PROPFIND", path, { headers: { depth: "1" } });
+      expect(await hrefs(await list("/dav/"))).toEqual([
+        "/dav/",
+        "/dav/a%20b/",
+      ]);
+      // Without its last slash too (RFC 4918 §5.2).
+      expect(await hrefs(await list("/dav"))).toEqual(["/dav/", "/dav/a%20b/"]);
+      expect(await hrefs(await list("/dav/a%20b/"))).toEqual([
+        "/dav/a%20b/",
+        "/dav/a%20b/c",
+      ]);
+    });
+  });
+
+  it.each(["/dav", "/dav/"])("accepts the setting as %s", async (mountPath) => {
+    await withMount(
+      async ({ call, backend }) => {
+        await call("PUT", "/dav/x", { body: "x" });
+        expect(backend.resources.has("/pod/x")).toBe(true);
+      },
+      { mountPath },
+    );
+  });
+
+  it("maps the root of a host, and a path that needs escapes", async () => {
+    await withMount(
+      async ({ call, backend }) => {
+        await call("PUT", "/x", { body: "x" });
+        expect(backend.resources.has("/pod/x")).toBe(true);
+      },
+      { mountPath: "/" },
+    );
+    await withMount(
+      async ({ call, backend }) => {
+        await call("PUT", "/my%20files/x", { body: "x" });
+        expect(backend.resources.has("/pod/x")).toBe(true);
+      },
+      { mountPath: "/my files" },
+    );
+  });
+
+  it.each(["dav", "", "//dav", "/\\dav", "/\t/dav", "/dav?x", "/dav#x"])(
+    "refuses %j as a mount path",
+    (mountPath) => {
+      expect(() =>
+        createWebdav({
+          baseUrl: "https://pod.example/pod",
+          mountPath,
+          backend: () => ({}) as never,
+        }),
+      ).toThrow(/mountPath/);
+    },
+  );
+
+  it("never leaves the mount", async () => {
+    await withMount(async ({ call, backend }) => {
+      backend.resources.set("/secret", {
+        ...backend.resources.get("/")!,
+        collection: false,
+      });
+      for (const path of [
+        "/secret",
+        "/davx/secret",
+        "/dav/../secret",
+        "/dav/%2e%2e/secret",
+        "/dav/.%2E/secret",
+        "/dav/..\\secret",
+        "/dav/..%2fsecret",
+        "/dav/%2e%2e%2fsecret",
+        "/dav//secret",
+      ]) {
+        expect([path, (await call("GET", path)).status]).toEqual([path, 404]);
+      }
+      // What the URL parser does not resolve is a name in the storage root.
+      await call("PUT", "/dav/..%2fx", { body: "x" });
+      expect([...backend.resources.keys()]).toContain("/pod/..%2Fx");
+      expect((await call("GET", "/dav/x.acl")).status).toBe(404);
+    });
+  });
+
+  it("maps the Destination, and refuses one outside the mount (§9.8.5)", async () => {
+    await withMount(async ({ call, backend }) => {
+      await call("PUT", "/dav/a", { body: "a" });
+      const copy = (destination: string, method = "COPY", from = "/dav/a") =>
+        call(method, from, { headers: { destination } });
+      expect((await copy("https://pod.example/dav/b")).status).toBe(201);
+      expect((await copy("/dav/c", "MOVE")).status).toBe(201);
+      const names = ["/", "/pod/", "/pod/b", "/pod/c"];
+      expect([...backend.resources.keys()].sort()).toEqual(names);
+
+      for (const [destination, status] of [
+        ["https://pod.example/pod/d", 502],
+        ["https://pod.example/dav/../pod/d", 502],
+        ["https://pod.example/dav/%2e%2e/d", 502],
+        ["https://other.example/dav/d", 502],
+        ["https://pod.example/dav/c.acl", 403],
+        // The mount itself: to overwrite it is to delete the source first.
+        ["https://pod.example/dav", 409],
+        ["https://pod.example/dav/", 409],
+      ] as const) {
+        const res = await copy(destination, "MOVE", "/dav/c");
+        expect([destination, res.status]).toEqual([destination, status]);
+      }
+      expect([...backend.resources.keys()].sort()).toEqual(names);
+    });
+  });
+
+  it("refuses to delete or move the root, with and without its slash", async () => {
+    await withMount(async ({ call, backend }) => {
+      const headers = { destination: "https://pod.example/dav/x/" };
+      for (const path of ["/dav", "/dav/"]) {
+        for (const method of ["DELETE", "MOVE"]) {
+          const res = await call(method, path, { headers });
+          expect([method, path, res.status]).toEqual([method, path, 405]);
+          expect(res.headers.get("Allow")).not.toMatch(/DELETE|MOVE/);
+        }
+      }
+      expect(backend.resources.has("/pod/")).toBe(true);
+    });
+  });
+
+  it("maps the lock root, and the resource that an If tag names", async () => {
+    await withMount(async ({ call, backend }) => {
+      await call("MKCOL", "/dav/d/");
+      const lock = await call("LOCK", "/dav/d/", {
+        headers: { depth: "0" },
+        body: LOCK_BODY,
+      });
+      const token = lock.headers.get("Lock-Token")!;
+      expect(await lock.text()).toContain(
+        "<D:lockroot><D:href>/dav/d/</D:href></D:lockroot>",
+      );
+      expect(backend.locks.locksOn("/pod/d/")).toHaveLength(1);
+
+      const put = (headers: Record<string, string> = {}) =>
+        call("PUT", "/dav/d/new", { body: "x", headers });
+      const refused = await put();
+      expect(refused.status).toBe(423);
+      expect(await hrefs(refused)).toEqual(["/dav/d/"]);
+      const tagged = (tag: string) => put({ if: `<${tag}> (${token})` });
+      // The name in the pod is not the name of the resource at this door.
+      expect((await tagged("https://pod.example/pod/d/")).status).toBe(412);
+      expect((await tagged("https://pod.example/dav/d/")).status).toBe(201);
+      expect(
+        (await call("UNLOCK", "/dav/d/", { headers: { "lock-token": token } }))
+          .status,
+      ).toBe(204);
+    });
+  });
+
+  it("asks for access by the name in the pod", async () => {
+    await withMount(async ({ call, backend }) => {
+      await call("PUT", "/dav/open", { body: "x" });
+      await call("PUT", "/dav/closed", { body: "x" });
+      backend.allow = (_webid, path) => path !== "/pod/closed";
+      expect((await call("GET", "/dav/open")).status).toBe(200);
+      expect((await call("GET", "/dav/closed")).status).toBe(403);
+      const headers = { destination: "https://pod.example/dav/closed" };
+      expect((await call("COPY", "/dav/open", { headers })).status).toBe(403);
+    });
+    // So does the path limit of an app password.
+    await withMount(
+      async ({ call }) => {
+        expect((await call("MKCOL", "/dav/a/")).status).toBe(201);
+        expect((await call("MKCOL", "/dav/b/")).status).toBe(403);
+      },
+      { pathPrefix: "/pod/a" },
+    );
+    await withMount(
+      async ({ call }) => {
+        expect((await call("MKCOL", "/dav/a/")).status).toBe(403);
+      },
+      { pathPrefix: "/dav/a" },
+    );
   });
 });

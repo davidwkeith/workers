@@ -204,7 +204,8 @@ Populated for the 8 packages Anglesite composes today (`indieauth`,
 data door; `/dav-credentials` for the app-password admin endpoint — both
 wired through `@dwk/solid-pod`'s `createSolidPodWebdav`/
 `createSolidPodWebdavCredentials`, the actual composed handlers, not
-`@dwk/webdav`'s bare `createWebdav`), `remotestorage` (`/storage/`),
+`@dwk/webdav`'s bare `createWebdav`; the composer gives the data door
+`mountPath: "/dav"`, or it does not show the files of `/pod`), `remotestorage` (`/storage/`),
 `atproto-pds` (`/xrpc/`, plus the authority-bound `/.well-known/atproto-did`
 and `/.well-known/did.json`), and `webauthn` (the four ceremony endpoints
 under `/webauthn/`).

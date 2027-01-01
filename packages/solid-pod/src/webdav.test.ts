@@ -9,7 +9,11 @@ import { createStore, ensureGcSchema } from "@dwk/store";
 import { CredentialStore, type AppPasswordScope } from "@dwk/webdav";
 
 import { INTERNAL_HEADERS } from "./config.js";
-import { createSolidPodWebdav, type SolidPodEnv } from "./index.js";
+import {
+  createSolidPod,
+  createSolidPodWebdav,
+  type SolidPodEnv,
+} from "./index.js";
 
 /**
  * End-to-end tests for the WebDAV "second door": the real
@@ -1198,5 +1202,193 @@ describe("@dwk/solid-pod WebDAV door — dead properties (spec §4)", () => {
       });
       expect(await find.text()).toContain("HTTP/1.1 404 Not Found");
     });
+  });
+});
+
+describe("@dwk/solid-pod WebDAV door — a new pod", () => {
+  it("shows its root as an empty collection before the first write", async () => {
+    await withPod(RW, async ({ call }) => {
+      const res = await call("PROPFIND", "/", { headers: { depth: "1" } });
+      expect(res.status).toBe(207);
+      const body = await res.text();
+      expect(body.match(/<D:response>/g)).toHaveLength(1);
+      expect(body).toContain(
+        "<D:resourcetype><D:collection/></D:resourcetype>",
+      );
+      // What a Finder asks for next.
+      const lock = await call("LOCK", "/", {
+        headers: { depth: "0" },
+        body: LOCKINFO,
+      });
+      expect(lock.status).toBe(200);
+      expect((await call("DELETE", "/")).status).toBe(405);
+    });
+  });
+});
+
+describe("@dwk/solid-pod WebDAV door — one pod, two doors", () => {
+  const FRIEND = "https://friend.example/profile#me";
+
+  /** A pod at `/pod` of a fresh host, and its WebDAV door for `webid`. */
+  async function twoDoors(
+    mountPath: string | undefined,
+    { webid = OWNER, davOrigin }: { webid?: string; davOrigin?: string } = {},
+  ) {
+    const origin = freshBase();
+    const config = {
+      baseUrl: `${origin}/pod`,
+      owner: OWNER,
+      authenticate: () => ({
+        webid: OWNER,
+        jti: crypto.randomUUID(),
+        jkt: "test",
+      }),
+    };
+    const stub = testEnv.POD.get(testEnv.POD.idFromName(config.baseUrl));
+    const { username, secret } = await runInDurableObject(
+      stub,
+      (_instance, state) =>
+        new CredentialStore(state.storage.sql).mint({
+          webid,
+          label: "Finder",
+          scope: RW,
+          iterations: 1000,
+        }),
+    );
+    const doors = {
+      solid: [createSolidPod(config), origin],
+      dav: [
+        createSolidPodWebdav({
+          ...config,
+          ...(mountPath !== undefined ? { mountPath } : {}),
+        }),
+        davOrigin ?? origin,
+      ],
+    } as const;
+    const at =
+      (door: keyof typeof doors) =>
+      (
+        method: string,
+        path: string,
+        headers: Record<string, string> = {},
+        body?: string,
+      ) =>
+        doors[door][0](
+          new Request(`${doors[door][1]}${path}`, {
+            method,
+            headers: {
+              ...(door === "dav"
+                ? { authorization: `Basic ${btoa(`${username}:${secret}`)}` }
+                : {}),
+              ...headers,
+            },
+            ...(body !== undefined ? { body } : {}),
+          }),
+          testEnv,
+          createExecutionContext(),
+        );
+    const names = async (path: string) => {
+      const res = await at("dav")("PROPFIND", path, { depth: "1" });
+      expect(res.status).toBe(207);
+      return [...(await res.text()).matchAll(/<D:response><D:href>([^<]*)/g)]
+        .map(([, href]) => href)
+        .sort();
+    };
+    return { origin, solid: at("solid"), dav: at("dav"), names };
+  }
+  const TTL = { "content-type": "text/turtle" };
+  const TXT = { "content-type": "text/plain" };
+
+  it("finds the new, empty pod at both", async () => {
+    const { solid, names } = await twoDoors("/dav");
+    expect(await names("/dav/")).toEqual(["/dav/"]);
+    const root = await solid("GET", "/pod/");
+    expect(root.status).toBe(200);
+    expect(await root.text()).toContain("BasicContainer");
+  });
+
+  it("shows a file of one door at the other", async () => {
+    const { origin, solid, dav, names } = await twoDoors("/dav");
+    expect((await solid("PUT", "/pod/app/n.txt", TXT, "app")).status).toBe(201);
+    expect(await names("/dav/")).toEqual(["/dav/", "/dav/app/"]);
+    expect(await names("/dav/app/")).toEqual(["/dav/app/", "/dav/app/n.txt"]);
+    expect(await (await dav("GET", "/dav/app/n.txt")).text()).toBe("app");
+
+    const relative = "<> <https://example/p> <#x> .";
+    expect((await dav("PUT", "/dav/f.ttl", TTL, relative)).status).toBe(201);
+    const turtle = await (await solid("GET", "/pod/f.ttl")).text();
+    expect(turtle).toContain("https://example/p");
+    expect(turtle).not.toContain("/dav/");
+    const list = await (await solid("GET", "/pod/")).text();
+    expect(list).toContain(`${origin}/pod/f.ttl`);
+  });
+
+  it("shares a lock between the doors", async () => {
+    const { solid, dav } = await twoDoors("/dav");
+    await dav("PUT", "/dav/f.txt", TXT, "old");
+    const lock = await dav("LOCK", "/dav/f.txt", { depth: "0" }, LOCKINFO);
+    expect(lock.status).toBe(200);
+    expect((await solid("PUT", "/pod/f.txt", TXT, "new")).status).toBe(423);
+  });
+
+  it("applies the access rules of the pod to the mount", async () => {
+    const { origin, solid, dav } = await twoDoors("/dav", { webid: FRIEND });
+    const rule = (path: string, mode: string) =>
+      solid(
+        "PUT",
+        `${path}.acl`,
+        TTL,
+        `@prefix acl: <http://www.w3.org/ns/auth/acl#>.
+        <#r> a acl:Authorization; acl:agent <${FRIEND}>;
+          acl:accessTo <${origin}${path}>; acl:default <${origin}${path}>;
+          acl:mode ${mode}.`,
+      );
+    await solid("PUT", "/pod/shared/f.txt", TXT, "shared");
+    await solid("PUT", "/pod/private/f.txt", TXT, "private");
+    expect((await dav("GET", "/dav/shared/f.txt")).status).toBe(403);
+    expect((await rule("/pod/shared/", "acl:Read")).status).toBe(201);
+    expect((await dav("GET", "/dav/shared/f.txt")).status).toBe(200);
+    expect((await dav("PUT", "/dav/shared/f.txt", TXT, "x")).status).toBe(403);
+    expect((await dav("GET", "/dav/private/f.txt")).status).toBe(403);
+    expect((await dav("GET", "/dav/shared/.acl")).status).toBe(404);
+    const headers = { destination: `${origin}/dav/shared/g.txt` };
+    expect((await dav("COPY", "/dav/shared/f.txt", headers)).status).toBe(403);
+  });
+
+  it("shows the files of the pod on a host of its own", async () => {
+    const { origin, solid, dav, names } = await twoDoors("/", {
+      davOrigin: "https://files.example",
+    });
+    await solid("PUT", "/pod/app.txt", TXT, "app");
+    expect((await dav("PUT", "/f.txt", TXT, "f")).status).toBe(201);
+    expect(await names("/")).toEqual(["/", "/app.txt", "/f.txt"]);
+    const list = await (await solid("GET", "/pod/")).text();
+    expect(list).toContain(`${origin}/pod/f.txt`);
+    expect(list).not.toContain("files.example");
+  });
+
+  it("keeps a folder of its own without the setting, which a MOVE empties into the pod", async () => {
+    const { origin, solid, dav, names } = await twoDoors(undefined);
+    await solid("PUT", "/pod/app.txt", TXT, "app");
+    expect((await dav("MKCOL", "/dav/")).status).toBe(201);
+    await dav("PUT", "/dav/f.txt", TXT, "f");
+    expect(await names("/dav/")).toEqual(["/dav/", "/dav/f.txt"]);
+    const to = (name: string) => ({
+      destination: `${origin}/pod/${name}`,
+      overwrite: "F",
+    });
+    expect((await dav("MOVE", "/dav/f.txt", to("app.txt"))).status).toBe(412);
+    expect((await dav("MOVE", "/dav/f.txt", to("f.txt"))).status).toBe(201);
+    expect(await (await solid("GET", "/pod/f.txt")).text()).toBe("f");
+    expect(await names("/dav/")).toEqual(["/dav/"]);
+  });
+
+  it("refuses a bad mount path when the door is made", () => {
+    expect(() =>
+      createSolidPodWebdav({
+        baseUrl: "https://pod.example/pod",
+        mountPath: "dav",
+      }),
+    ).toThrow(/mountPath/);
   });
 });

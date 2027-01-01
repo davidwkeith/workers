@@ -123,6 +123,10 @@ interface ForwardedConfig {
    * advertised `Allow` omits it.
    */
   readonly storageRoot?: string;
+  /** The origin of the pod `baseUrl`. A door can be on another host. */
+  readonly origin?: string;
+  /** The URL path of a WebDAV door that shows the files of the storage root. */
+  readonly webdavMountPath?: string;
 }
 
 /** A change to announce to notification subscribers. */
@@ -178,8 +182,8 @@ export class SolidPodObject extends DurableObject<SolidPodEnv> {
   #credentials: CredentialStore | null = null;
   /** WebDAV dead-property store, lazily built over this DO's SQLite (spec §4). */
   #deadProps: PropertyStore | null = null;
-  /** The WebDAV Class 2 verb router, built once over the in-DO backend. */
-  #webdavHandler: WebdavHandler | null = null;
+  /** The WebDAV Class 2 verb router of each mount, over the in-DO backend. */
+  readonly #webdavHandlers = new Map<string | undefined, WebdavHandler>();
 
   constructor(state: DurableObjectState, env: SolidPodEnv) {
     super(state, env);
@@ -241,6 +245,8 @@ export class SolidPodObject extends DurableObject<SolidPodEnv> {
     const store = this.#getStore(config);
     const url = new URL(request.url);
     const origin = url.origin;
+    const podOrigin = config.origin ?? origin;
+    this.#ensureStorageRoot(store, podOrigin);
     // Keep the path percent-encoded: decoding `%2F` would conflate it with a
     // real path separator and corrupt store keys / resource IRIs.
     const path = url.pathname;
@@ -270,7 +276,13 @@ export class SolidPodObject extends DurableObject<SolidPodEnv> {
     // through the Class 2 verb router over this same pod's store + lock /
     // app-password SQLite, instead of the Solid LDP path (spec `@dwk/webdav`).
     if (request.headers.get(INTERNAL_HEADERS.webdav) === "1") {
-      return this.#webdav(request, store, origin);
+      const { webdavMountPath: mountPath } = config;
+      return this.#webdav(
+        request,
+        store,
+        mountPath === undefined ? origin : podOrigin,
+        mountPath,
+      );
     }
 
     if (method === "OPTIONS") return this.#options(path);
@@ -1199,47 +1211,27 @@ export class SolidPodObject extends DurableObject<SolidPodEnv> {
 
   /**
    * Route a WebDAV request through the Class 2 verb router (`@dwk/webdav`) over
-   * this pod's store, WAC, and lock / app-password SQLite. `COPY`/`MOVE` and the
-   * owner-gated app-password mint endpoint land in a later increment; the
-   * storage root stays undeletable as on the Solid door.
+   * this pod's store, WAC, and lock / app-password SQLite. The router maps the
+   * URLs of the mount; the backend sees only the paths and IRIs of the pod.
    */
   async #webdav(
     request: Request,
     store: Store,
     origin: string,
+    mountPath: string | undefined,
   ): Promise<Response> {
-    const method = request.method.toUpperCase();
-    const path = new URL(request.url).pathname;
-    if (
-      (method === "MOVE" || method === "DELETE") &&
-      path === this.#storageRoot
-    ) {
-      // The storage root container is immovable and undeletable.
-      return text(
-        405,
-        "The storage root container cannot be moved or deleted",
-        {
-          allow: this.#allow(path),
-        },
-      );
-    }
-    if (this.#webdavHandler === null) {
-      const baseUrl =
-        this.#storageRoot === "/"
-          ? origin
-          : `${origin}${this.#storageRoot.replace(/\/$/, "")}`;
-      this.#webdavHandler = createWebdav({
-        baseUrl,
+    let handler = this.#webdavHandlers.get(mountPath);
+    if (!handler) {
+      handler = createWebdav({
+        baseUrl: toIri(origin, this.#storageRoot),
+        ...(mountPath !== undefined ? { mountPath } : {}),
         backend: () => this.#webdavBackend(store, origin),
       });
+      this.#webdavHandlers.set(mountPath, handler);
     }
     // The router never touches `ctx`; the DO has no `ExecutionContext`, so a cast
     // satisfies the shared handler signature without inventing a fake one.
-    return this.#webdavHandler(
-      request,
-      this.env,
-      this.ctx as unknown as ExecutionContext,
-    );
+    return handler(request, this.env, this.ctx as unknown as ExecutionContext);
   }
 
   /** The in-DO storage seam the WebDAV router translates verbs onto. */
@@ -1870,15 +1862,25 @@ export class SolidPodObject extends DurableObject<SolidPodEnv> {
    * with `409 Conflict` when the parent doesn't already exist (litmus
    * `put_no_parent`/`mkcol_no_parent`) — so the WebDAV backend closures check
    * this before writing, instead of calling `#ensureContainerChain` blind.
-   * This pod's own storage root (`this.#storageRoot` — `"/dav/"`, say, for a
-   * pod whose `baseUrl` has its own path component, not just the universal
-   * `"/"`) is always implicitly present; it's never stat-able as a resource
-   * a client wrote, unlike every other container.
    */
   #hasExistingParent(store: Store, path: string): boolean {
     const parent = parentContainer(path);
-    if (parent === null || parent === this.#storageRoot) return true;
-    return store.head(parent) !== null;
+    return parent === null || store.head(parent) !== null;
+  }
+
+  /**
+   * Create the storage root of a new pod. A client must find it before the first
+   * write: a WebDAV mount starts with a `PROPFIND` of it.
+   */
+  #ensureStorageRoot(store: Store, origin: string): void {
+    const root = this.#storageRoot;
+    if (store.head(root) !== null) return;
+    store.transaction(() => {
+      store.writeQuads(root, containerTypeQuads(toIri(origin, root)), {
+        contentType: "text/turtle",
+      });
+      this.#ensureContainerChain(store, origin, root);
+    });
   }
 
   /** Ensure every ancestor container of `key` exists and contains its child. */

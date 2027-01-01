@@ -66,29 +66,73 @@ import {
 } from "@dwk/solid-pod";
 
 const podConfig = {
-  baseUrl: "https://pod.example",
+  baseUrl: "https://example.com/pod",
   issuer: "https://issuer.example",
   jwksUri: "https://issuer.example/jwks",
-  owner: "https://pod.example/profile/card#me",
+  owner: "https://example.com/#me",
 };
 
 const pod = createSolidPod(podConfig);
-const dav = createSolidPodWebdav(podConfig);
+// `mountPath` is where the door is: `/dav/x` is then the resource `/pod/x`.
+const dav = createSolidPodWebdav({ ...podConfig, mountPath: "/dav" });
 const davCredentials = createSolidPodWebdavCredentials(podConfig);
 
 const gc = createSolidPodGc({
-  baseUrl: "https://pod.example",
+  baseUrl: podConfig.baseUrl,
   gcSafetyWindowMs: 300_000,
 });
 
 export default {
-  fetch: pod, // mount `dav` and `davCredentials` under their own path prefixes
+  // Send `/dav` and `/dav/…` to `dav`, and `/dav-credentials` to `davCredentials`.
+  fetch: pod,
   scheduled: gc,
 };
 
 // Bind the per-pod Durable Object class in your Worker.
 export { SolidPodObject };
 ```
+
+### Give an existing WebDAV door a `mountPath`
+
+Without `mountPath`, the door does not show the files of the pod: it uses the URL
+path as the name of a file, so a door at `/dav` has a folder of its own. An update
+changes nothing there. Move the files of that folder first, because with
+`mountPath` the door does not show them. Nothing deletes them: take the setting away
+and they are back.
+
+**The door and the pod have the same `baseUrl`**, for example
+`https://example.com/pod`. Move each file and each folder of `/dav/` into the pod,
+before you set `mountPath`. Write a folder with its last slash in both addresses.
+`Overwrite: F` refuses a name that is in the pod already (`412`).
+
+```bash
+curl -X MOVE "https://example.com/dav/photos/" -u "<username>:<secret>" \
+  -H "Destination: https://example.com/pod/photos/" -H "Overwrite: F"
+```
+
+Do not move `/dav/` itself onto `/pod/`. The `.acl` and the `.meta` of a file move
+with it. In an RDF file, each link to an address under `/dav/` stays as it is.
+
+**The door has a `baseUrl` of its own**, for example `https://example.com/dav`. Then
+it is another pod, and a `MOVE` between the two is not possible. Show both for a
+time, and copy the files in a file manager:
+
+```ts
+const dav = createSolidPodWebdav({ ...podConfig, mountPath: "/dav" });
+const oldDav = createSolidPodWebdav({ ...oldDavConfig, mountPath: "/dav-old" });
+```
+
+Give `createSolidPodWebdavCredentials` the `podConfig` too, and make new app
+passwords: each pod has its own. An old one still opens `/dav-old`. Access rules
+(`.acl`) are not files of a mount, so set them again in the new place.
+
+In both cases:
+
+- A file without an `.acl` of its own gets the access rules of its new folder. When
+  the pod is open to other people, look at these rules first.
+- The path limit of an app password (`scope.pathPrefix`) is a name in the pod, such
+  as `/pod/photos`. At the new door, a password with a limit under `/dav/` opens
+  nothing: make a new one.
 
 ### Required bindings & `wrangler.toml`
 

@@ -251,9 +251,9 @@ issue #457).
 
    The response contains `username` and `secret` (shown once).
 
-2. Seed the pod: it is lazily materialized, so an empty pod's root 404s even
-   for the owner — PROPFIND on `/dav/` will fail until at least one resource
-   exists. Write one before running the suite:
+2. Only for a deployment from before
+   [#806](https://github.com/davidwkeith/workers/issues/806), where the root of an
+   empty pod gives `404`: write one file before running the suite.
 
    ```bash
    curl -sS -X PUT https://conformance.dwk.io/dav/seed.txt \

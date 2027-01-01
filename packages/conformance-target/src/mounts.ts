@@ -205,7 +205,8 @@ export function buildMounts(env: ConformanceEnv): readonly Mount[] {
     {
       name: "@dwk/webdav (litmus pod door)",
       matches: (u) => u.pathname === "/dav" || u.pathname.startsWith("/dav/"),
-      handler: createSolidPodWebdav(c.davPod),
+      // The same names as without `mountPath`, but litmus then tests the mapping.
+      handler: createSolidPodWebdav({ ...c.davPod, mountPath: "/dav" }),
     },
     {
       name: "@dwk/webdav (credentials)",

@@ -148,6 +148,25 @@ files you reach in Finder *are* your pod.
   R2 blob tier — **the exact size-routing and parse path `solid-pod` already
   uses on `PUT`** (so an `.ttl` written from Finder is a first-class Solid
   resource, and a JPEG is a streamed R2 blob).
+- **The mount path.** With `mountPath`, the door shows the storage root at that
+  path: for a pod with the `baseUrl` `https://example.com/pod` and a door at
+  `/dav`, `/dav/x` is the resource `/pod/x`. The router maps the request URL, the
+  `Destination` and the tags of `If:` to the pod, and each `href` back. Everything
+  behind it (the store, WAC, locks, dead properties, the path limit of an app
+  password, notifications) knows only the name in the pod.
+  - A `Destination` outside the mount, or on another host, gives `502`
+    ([RFC 4918 §9.8.5](https://www.rfc-editor.org/rfc/rfc4918#section-9.8.5)). All
+    other URLs outside the mount give `404`.
+  - The mapping comes after the URL parser resolved each `..`, also as `%2e%2e`.
+    An escaped slash (`%2F`) stays a part of a name.
+  - The mount path without its last slash is the storage root too
+    ([§5.2](https://www.rfc-editor.org/rfc/rfc4918#section-5.2)).
+  - The door can be on another host than the pod. The IRIs in the pod are always
+    those of `baseUrl`.
+  - Without `mountPath`, the URL path of a request is the name of the resource. A
+    door at `/dav` of a pod at `/pod` then has a folder of its own, `/dav/`, outside
+    the storage root. This stays as it is, so that an update does not hide the files
+    of a live site.
 - **Content-type inference for OS clients.** Finder/Explorer routinely `PUT`
   files with a generic `application/octet-stream`/`text/plain` or no
   `Content-Type` at all — which would store a `.ttl` as an opaque blob instead of
@@ -245,8 +264,8 @@ and the N3 Patch parser.
 `PROPPATCH` (dead-property store, live properties protected — §4), `MKCOL`,
 `GET`, `HEAD`, `PUT`, `DELETE`,
 `COPY`, `MOVE`, `LOCK`, `UNLOCK`. Successful responses and `OPTIONS` advertise an
-accurate `Allow`; the storage root is undeletable (inherited from
-`solid-pod`'s `#server-delete-protect-root-container`). Collection `DELETE`
+accurate `Allow`; the storage root can be neither deleted nor moved (`405`), and it
+is there before the first write ([solid-pod.md](solid-pod.md)). Collection `DELETE`
 acts as if `Depth: infinity` (RFC 4918 §9.6.1) — the whole subtree is removed,
 unlike the Solid door's LDP refuse-on-non-empty semantics; litmus's own
 `begin` fixture depends on this to clear a previous run's leftovers
@@ -296,7 +315,8 @@ global environment.
 
 ### Config
 
-- `baseUrl` and the mount path prefix.
+- `baseUrl` and the mount path (`mountPath`, §3). A `mountPath` that is not a URL
+  path makes the factory throw.
 - App-password policy: KDF iterations, default + max expiry, scope vocabulary.
 - Lock policy: default + max lock timeout.
 - Optional OS-litter denylist (off by default).
