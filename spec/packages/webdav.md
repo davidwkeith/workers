@@ -161,6 +161,11 @@ files you reach in Finder *are* your pod.
     An escaped slash (`%2F`) stays a part of a name.
   - The mount path without its last slash is the storage root too
     ([§5.2](https://www.rfc-editor.org/rfc/rfc4918#section-5.2)).
+  - **Known limit:** this door makes the hex digits of an escape uppercase
+    (`%c3` → `%C3`), and the Solid door keeps them as they come. So a file that a
+    Solid app writes with lowercase escapes is in the listing, but gives `404`. Use
+    uppercase escapes in `baseUrl` too. Browsers and most libraries write uppercase
+    ([RFC 3986 §2.1](https://www.rfc-editor.org/rfc/rfc3986#section-2.1)).
   - The door can be on another host than the pod. The IRIs in the pod are always
     those of `baseUrl`.
   - Without `mountPath`, the URL path of a request is the name of the resource. A

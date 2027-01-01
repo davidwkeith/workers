@@ -449,7 +449,14 @@ function isAuxiliary(path: string): boolean {
 
 function basename(path: string): string {
   const trimmed = path.endsWith("/") ? path.slice(0, -1) : path;
-  return decodeURIComponent(trimmed.slice(trimmed.lastIndexOf("/") + 1));
+  const name = trimmed.slice(trimmed.lastIndexOf("/") + 1);
+  try {
+    return decodeURIComponent(name);
+  } catch {
+    // Not valid UTF-8 escapes, such as `100%.txt`. One such name must not fail the
+    // listing of its folder.
+    return name;
+  }
 }
 
 /** Every lock token the request's `If:` header submits (RFC 4918 §7.1). */

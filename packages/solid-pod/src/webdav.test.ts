@@ -1323,6 +1323,16 @@ describe("@dwk/solid-pod WebDAV door — one pod, two doors", () => {
     expect(list).toContain(`${origin}/pod/f.ttl`);
   });
 
+  it.each(["100%.txt", "caf%E9.txt"])(
+    "lists and opens a file whose name is not valid UTF-8: %s",
+    async (name) => {
+      const { solid, dav, names } = await twoDoors("/dav");
+      expect((await solid("PUT", `/pod/${name}`, TXT, "app")).status).toBe(201);
+      expect(await names("/dav/")).toEqual(["/dav/", `/dav/${name}`]);
+      expect(await (await dav("GET", `/dav/${name}`)).text()).toBe("app");
+    },
+  );
+
   it("shares a lock between the doors", async () => {
     const { solid, dav } = await twoDoors("/dav");
     await dav("PUT", "/dav/f.txt", TXT, "old");
