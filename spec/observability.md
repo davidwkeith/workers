@@ -101,8 +101,6 @@ each runtime that has a `console` (Workers, Node.js, Deno, browsers).
   `console.error`: the method with the same name as its level in
   [Severity](#severity). The runtime takes the level from the method
   ([severity of a log level](https://console.spec.whatwg.org/#loglevel-severity)).
-  A host program (`dwk-serve`, `dwk-migrate`) also uses these methods, and does
-  not write to `process.stdout` or `process.stderr`.
 - **A record is one argument:** `consoleLogger`, and code in a Durable Object
   that writes the same record, MUST pass one JSON string and no second argument.
   The standard sends a single argument to the output with
@@ -116,15 +114,21 @@ each runtime that has a `console` (Workers, Node.js, Deno, browsers).
   one. Thus the first argument MUST be a string literal without `%`, and each
   value MUST be an argument of its own. Pass a caught error as the error itself:
   the runtime then keeps its stack.
+- **A host program writes text lines:** `dwk-serve` and `dwk-migrate` are
+  commands, and a person reads their output. They use the same methods, and do
+  not write to `process.stdout` or `process.stderr`. Each log is one string
+  argument: `dwk-serve <event> <JSON of the fields>`, or
+  `dwk-serve: <error message>` without a stack when the program stops.
 - **No format specifiers:** do not use `%s`, `%o` and the others. A Tail Worker
   gets the arguments before the format step, so it would show the specifier.
 - **Event names:** an event name MUST NOT contain `%`. The global `console`
   satisfies the `Logger` interface, and the event name is then its first
   argument.
 
-The lint configuration (`eslint.config.js`) enforces the methods and the first
-argument of a direct message. The [redaction policy](#redaction-policy) applies
-to each argument.
+The lint configuration (`eslint.config.js`) enforces the methods, the first
+argument of a direct message, and that no code under `packages/` writes to the
+process streams. The [redaction policy](#redaction-policy) applies to each
+argument.
 
 **Why a JSON string and not an object.** The standard permits both. Workers Logs
 [indexes the fields](https://developers.cloudflare.com/workers/observability/logs/workers-logs/#logging-structured-json-objects)

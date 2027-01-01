@@ -73,10 +73,16 @@ afterAll(() => {
   for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
 });
 
-/** Run the `dwk-serve` executable; stop it once `until` is in its stdout. */
-function runBin(config: string, until?: string) {
-  const bin = join(fileURLToPath(import.meta.url), "../../bin/dwk-serve.mjs");
-  const child = spawn(process.execPath, [bin, config, "--port", "0"]);
+/**
+ * Run an executable of `bin/`; stop it once `until` is in its stdout, or after
+ * 15 seconds, so that a failed test shows the output and leaves no process.
+ */
+function runBin(name: string, args: string[], until?: string) {
+  const bin = join(fileURLToPath(import.meta.url), `../../bin/${name}.mjs`);
+  const child = spawn(process.execPath, [bin, ...args], {
+    timeout: 15_000,
+    killSignal: "SIGKILL",
+  });
   return new Promise<{ code: number | null; stdout: string; stderr: string }>(
     (resolve) => {
       let stdout = "";
@@ -91,22 +97,33 @@ function runBin(config: string, until?: string) {
   );
 }
 
-describe("dwk-serve executable", () => {
+describe("the executables", () => {
   it("logs info to stdout through the console, one line per event", async () => {
     const { stdout, stderr } = await runBin(
-      configFile(pingConfig()),
+      "dwk-serve",
+      [configFile(pingConfig()), "--port", "0"],
       "cli.listening",
     );
     expect(stderr).not.toContain("dwk-serve");
     expect(stdout).toMatch(/^dwk-serve cli\.listening \{"baseUrl":.*\}$/m);
   }, 20_000);
 
-  it("logs a failed start to stderr and exits 1", async () => {
-    const { code, stdout, stderr } = await runBin(join(workdir(), "none.mjs"));
-    expect(code).toBe(1);
-    expect(stdout).toBe("");
-    expect(stderr).toMatch(/^dwk-serve: .*none\.mjs/m);
-  }, 20_000);
+  it.each([
+    ["dwk-serve", [], /^$/],
+    ["dwk-migrate", ["to-central"], /^dwk-migrate migrate\.start \{.*\}\n$/],
+  ])(
+    "%s logs a failed start to stderr and exits 1",
+    async (name, args, output) => {
+      const { code, stdout, stderr } = await runBin(name, [
+        ...args,
+        join(workdir(), "none.mjs"),
+      ]);
+      expect(code).toBe(1);
+      expect(stdout).toMatch(output);
+      expect(stderr).toMatch(new RegExp(`^${name}: .*none\\.mjs`, "m"));
+    },
+    20_000,
+  );
 });
 
 describe("dwk-serve CLI", () => {

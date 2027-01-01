@@ -511,7 +511,9 @@ export class AtprotoRepoObject extends DurableObject<AtprotoPdsEnv> {
       const isSlow = attempts >= PLC_SUBMIT_MAX_ATTEMPTS;
       if (isSlow) {
         console.warn(
-          `@dwk/atproto-pds: PLC genesis submission failed ${attempts} times, next try in a day: ${String(error)}`,
+          "@dwk/atproto-pds: PLC genesis submission failed, next try in a day",
+          { attempts },
+          error,
         );
       }
       await this.ctx.storage.setAlarm(
