@@ -16,9 +16,18 @@
  */
 const MAX_SCAN_BYTES = 64 * 1024;
 
-/** A start tag after which everything up to its end tag is text. */
-const TEXT_ELEMENT =
-  /^<(script|style|title|textarea|noscript|noframes|noembed|iframe|xmp)[\t\n\f\r />]/;
+/** The elements with only text up to their end tag. */
+const TEXT_ELEMENTS: ReadonlySet<string> = new Set([
+  "script",
+  "style",
+  "title",
+  "textarea",
+  "noscript",
+  "noframes",
+  "noembed",
+  "iframe",
+  "xmp",
+]);
 
 /**
  * Decode `bytes` as the text that `contentType` and the document say it is.
@@ -91,7 +100,7 @@ function metaEncoding(page: string): string | undefined {
   let position = page.indexOf("<");
   while (position >= 0) {
     // Long enough for every start that this looks for.
-    const start = lowercase.slice(position, position + 10);
+    const start = lowercase.slice(position, position + 7);
     let end: number;
     if (start.startsWith("<!--")) {
       // The two hyphens of the start can also be the ones of the end: `<!-->`.
@@ -107,9 +116,9 @@ function metaEncoding(page: string): string | undefined {
         const encoding = namedEncoding(tag.attributes);
         if (encoding !== undefined) return encoding;
       }
-      const text = start.match(TEXT_ELEMENT)?.[1];
-      end =
-        text === undefined ? tag.end : lowercase.indexOf(`</${text}`, tag.end);
+      end = TEXT_ELEMENTS.has(tag.name)
+        ? lowercase.indexOf(`</${tag.name}`, tag.end)
+        : tag.end;
     } else {
       end = /^<[!/?]/.test(start) ? page.indexOf(">", position) : position;
     }
@@ -137,14 +146,14 @@ const SPACE = /[\t\n\f\r ]/;
 const SPACE_OR_SLASH = /[\t\n\f\r /]/;
 
 /**
- * The attributes of the tag whose name starts at `start`, and the position of
- * the `>` at its end. A `>` in a quoted value is not the end. Each character is
- * read once, also when the tag never ends.
+ * The tag whose name starts at `start`: the name, the attributes, and the
+ * position of the `>` at its end. A `>` in a quoted value is not the end. Each
+ * character is read once, also when the tag never ends.
  */
 function readTag(
   page: string,
   start: number,
-): { attributes: Map<string, string>; end: number } {
+): { name: string; attributes: Map<string, string>; end: number } {
   const attributes = new Map<string, string>();
   let position = start;
   /** Moves on while the character passes `test`, and returns those characters. */
@@ -153,11 +162,13 @@ function readTag(
     while (position < page.length && test(page.charAt(position))) position += 1;
     return page.slice(from, position);
   };
-  take((character) => !SPACE_OR_SLASH.test(character) && character !== ">");
+  const tagName = take(
+    (character) => !SPACE_OR_SLASH.test(character) && character !== ">",
+  ).toLowerCase();
   for (;;) {
     take((character) => SPACE_OR_SLASH.test(character));
     if (position >= page.length || page.charAt(position) === ">") {
-      return { attributes, end: position };
+      return { name: tagName, attributes, end: position };
     }
     const first = position;
     const name = take(
@@ -176,7 +187,9 @@ function readTag(
         position += 1;
         value = take((character) => character !== quote);
         // The page ended inside the value, so this is not an attribute.
-        if (position >= page.length) return { attributes, end: position };
+        if (position >= page.length) {
+          return { name: tagName, attributes, end: position };
+        }
         position += 1;
       } else {
         value = take(
