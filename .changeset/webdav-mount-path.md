@@ -1,6 +1,5 @@
 ---
 "@dwk/solid-pod": minor
-"@dwk/webdav": minor
 ---
 
 A new pod can be mounted over WebDAV, and the mount can show the files of the pod.
