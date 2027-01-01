@@ -378,7 +378,8 @@ Tusky:
 ## Version 4.3.0 in real apps (2026-12-31 Ice Cubes and Phanpy, dwk.io)
 
 Not a full run of this procedure: the owner used the apps on a live site that reports
-version 4.3.0, and looked only at the notifications. All four steps passed:
+version 4.3.0, and looked only at the notifications. The report of the run does not name the device, the
+browser or the versions of the apps. All four steps passed:
 
 - [x] Ice Cubes, after a restart: the likes of one post share one line, and no line
       shows two times.
@@ -387,8 +388,9 @@ version 4.3.0, and looked only at the notifications. All four steps passed:
 - [x] Phanpy: sign in, open the notifications, and open a group. All its accounts show.
 - [x] Phanpy: the notification filter opens with no error.
 
-The link timeline is not tested. Ice Cubes opens it only from a trending link, and the
-site has none.
+The link timeline is not tested. Ice Cubes opens it only from a trending link, and this
+package never has one (`trends/links` is always empty). Test it with a request to
+`GET /api/v1/timelines/link?url=…` and the token of the owner.
 
 The steps did not test a filter that is on, a request, a new notification in an open
 app, or the dot on the bell of Phanpy. The next two sections have those.
