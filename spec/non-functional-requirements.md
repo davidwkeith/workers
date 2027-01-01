@@ -86,6 +86,8 @@ Implications:
   fields), not free text, so they are queryable. Security-relevant events (a
   blocked SSRF attempt, auth/authz rejections, validation rejections) MUST be
   first-class and MUST NOT be silently swallowed.
+- Logs MUST follow the [console standard](https://console.spec.whatwg.org/): see
+  [observability.md](observability.md#the-console-standard).
 - **Redaction:** tokens, credentials, and full request/response bodies MUST NOT
   be logged; URLs are logged as host-only.
 - See [observability.md](observability.md) for the full requirement, the

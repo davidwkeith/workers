@@ -1,7 +1,9 @@
 import { describe, it, expect, afterAll, beforeEach, afterEach } from "vitest";
+import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { Logger } from "@dwk/log";
 import {
   parseArgs,
@@ -69,6 +71,42 @@ function portFrom({ events }: Captured): number {
 
 afterAll(() => {
   for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
+});
+
+/** Run the `dwk-serve` executable; stop it once `until` is in its stdout. */
+function runBin(config: string, until?: string) {
+  const bin = join(fileURLToPath(import.meta.url), "../../bin/dwk-serve.mjs");
+  const child = spawn(process.execPath, [bin, config, "--port", "0"]);
+  return new Promise<{ code: number | null; stdout: string; stderr: string }>(
+    (resolve) => {
+      let stdout = "";
+      let stderr = "";
+      child.stdout.on("data", (chunk: Buffer) => {
+        stdout += chunk.toString();
+        if (until && stdout.includes(until)) child.kill("SIGTERM");
+      });
+      child.stderr.on("data", (chunk: Buffer) => (stderr += chunk.toString()));
+      child.on("close", (code) => resolve({ code, stdout, stderr }));
+    },
+  );
+}
+
+describe("dwk-serve executable", () => {
+  it("logs info to stdout through the console, one line per event", async () => {
+    const { stdout, stderr } = await runBin(
+      configFile(pingConfig()),
+      "cli.listening",
+    );
+    expect(stderr).not.toContain("dwk-serve");
+    expect(stdout).toMatch(/^dwk-serve cli\.listening \{"baseUrl":.*\}$/m);
+  }, 20_000);
+
+  it("logs a failed start to stderr and exits 1", async () => {
+    const { code, stdout, stderr } = await runBin(join(workdir(), "none.mjs"));
+    expect(code).toBe(1);
+    expect(stdout).toBe("");
+    expect(stderr).toMatch(/^dwk-serve: .*none\.mjs/m);
+  }, 20_000);
 });
 
 describe("dwk-serve CLI", () => {

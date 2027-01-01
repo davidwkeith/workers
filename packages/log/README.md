@@ -58,6 +58,20 @@ const logger = consoleLogger({ minLevel: "info", base: { service: "wm" } });
 const handler = createWebmention({ baseUrl, logger });
 ```
 
+### The console standard
+
+`consoleLogger` follows the WHATWG
+[console standard](https://console.spec.whatwg.org/). Each record goes to the
+`console` method of its level, as one JSON string. The `Logger` methods have the
+same names, so you can also pass the global `console`:
+
+```ts
+const handler = createWebmention({ baseUrl, logger: console });
+```
+
+The runtime then selects the output form, and there is no `time`, no `base` and
+no `minLevel`. Use `consoleLogger` when a tool parses your logs.
+
 ### Exports
 
 | Export                       | Purpose                                                         |

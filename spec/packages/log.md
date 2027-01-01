@@ -24,7 +24,12 @@ requirement this package implements.
   (`{ ...base, ...fields, level, event, time }` — the envelope spread last, so
   a caller field named `level`/`event`/`time` can never clobber it) to
   `console`, suitable for Cloudflare Workers structured logs / Logpush. It MUST
-  support a minimum-level threshold and base fields.
+  support a minimum-level threshold and base fields. Each record is **one JSON
+  string argument** to the method of its level, as
+  [the console standard](../observability.md#the-console-standard) section
+  requires.
+- The global `console` MUST satisfy the `Logger` interface, so a composer can
+  pass `logger: console`.
 - Provide **`withContext`** to bind request-/pod-scoped fields onto every record
   at the composition boundary.
 - Provide a **redaction helper** (`hostFromUrl`) returning a URL's host only, so
@@ -41,5 +46,6 @@ requirement this package implements.
 ## Testing
 
 - Unit tests under Node: no-op is silent; `consoleLogger` serialization, level
-  filtering, base/field merge, and `undefined`-field omission; `withContext`
+  filtering, base/field merge, `undefined`-field omission, and one argument per
+  record with format specifiers left as they are; `console` as a `Logger`; `withContext`
   merge precedence; `hostFromUrl` host extraction and parse failure.
