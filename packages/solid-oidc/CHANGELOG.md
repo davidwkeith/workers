@@ -1,5 +1,13 @@
 # @dwk/solid-oidc
 
+## 1.1.1
+
+### Patch Changes
+
+- Updated dependencies [8303f1f]
+  - @dwk/safe-fetch@1.2.0
+  - @dwk/oauth@1.0.2
+
 ## 1.1.0
 
 ### Minor Changes
