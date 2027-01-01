@@ -1,5 +1,12 @@
 # @dwk/conformance-target
 
+## 1.0.0-beta.24
+
+### Patch Changes
+
+- Updated dependencies [a6b23f4]
+  - @dwk/atproto-pds@1.0.0-beta.7
+
 ## 1.0.0-beta.23
 
 ### Patch Changes

@@ -1,5 +1,11 @@
 # @dwk/server
 
+## 1.0.0-beta.8
+
+### Patch Changes
+
+- a6b23f4: `dwk-serve`, `dwk-migrate` and the entry of the image write their logs through `console.info`, `console.warn` and `console.error`, as the [console standard](https://console.spec.whatwg.org/) describes. The lines and their streams do not change.
+
 ## 1.0.0-beta.7
 
 ### Minor Changes
