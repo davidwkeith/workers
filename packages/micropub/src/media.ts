@@ -12,6 +12,7 @@
  * @see spec/packages/micropub.md#proposed-media-endpoint-extensions
  */
 
+import { MEDIA_EXTENSIONS } from "./media-type.js";
 import type { PageRequest } from "./pagination.js";
 import { ensureTables, makeTables, readRows } from "./schema.js";
 
@@ -20,22 +21,6 @@ export interface MediaStoreEnv {
   /** D1 database holding media metadata rows (shared with the post store). */
   readonly MICROPUB_DB: D1Database;
 }
-
-/**
- * Upload content types mapped to the R2 key extension the generator appends.
- * Doubles as the allowlist of types safe to serve inline (see the handler's
- * blob `GET` route): anything else is served as an opaque
- * `application/octet-stream` attachment.
- */
-export const MEDIA_EXTENSIONS: Record<string, string> = {
-  "image/jpeg": ".jpg",
-  "image/png": ".png",
-  "image/gif": ".gif",
-  "image/webp": ".webp",
-  "image/avif": ".avif",
-  "video/mp4": ".mp4",
-  "audio/mpeg": ".mp3",
-};
 
 /** R2 key prefix holding recoverable (soft-deleted) media blobs. */
 export const MEDIA_TRASH_PREFIX = ".trash/";
@@ -172,7 +157,10 @@ export function parseMediaSourceParams(
 export interface MediaRecord {
   /** R2 key (primary key); the public URL is `${mediaEndpoint}/${key}`. */
   readonly key: string;
-  /** Stored content type, as declared at upload. */
+  /**
+   * Stored content type: the one found in the file, or else the one declared at
+   * upload.
+   */
   readonly contentType: string;
   /** Blob size in bytes. */
   readonly sizeBytes: number;

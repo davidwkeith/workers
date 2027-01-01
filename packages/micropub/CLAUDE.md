@@ -59,6 +59,7 @@ toggled by maturity group via the `extensions` config
 - **JTI dedup in D1.** DPoP proof `jti` values are stored in D1 (`AUTH_DB`) and
   checked for replay on every request.
 - **Media endpoint.** Uploads go to R2 (`MEDIA` bucket). The `media` scope is
-  separate from `create` for least privilege.
+  separate from `create` for least privilege. The stored type comes from the
+  file's first bytes (`media-type.ts`), so a test needs bytes that fit its type.
 - **Scope enforcement.** Each operation requires its specific scope; `create`
   does not grant `update` or `delete`.
