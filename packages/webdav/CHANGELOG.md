@@ -5,6 +5,8 @@
 ### Minor Changes
 
 - be3eb13: A new pod can be mounted over WebDAV, and the mount can show the files of the pod.
+  The storage root and the `mountPath` of `createSolidPodWebdav` need
+  `@dwk/solid-pod` 1.0.0-beta.12 or later.
 
   - The storage root is there before the first write, as an empty container, at the
     Solid door and at the WebDAV door. Before, a `PROPFIND` or a `GET` of it gave `404`.

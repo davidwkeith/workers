@@ -175,6 +175,26 @@ curl -sS -X DELETE "https://conformance.dwk.io/dav-credentials?id=<credentialId>
 | Invocation path    | ☐ Local / ☑ CI ([run 30052950880](https://github.com/davidwkeith/workers/actions/runs/30052950880))                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | Notes / follow-ups | This run followed #407 (fixed `mintAppPassword`'s PBKDF2 iteration count exceeding workerd's ceiling, which blocked credential minting entirely) and #409 (fixed four RFC 4918 conformance bugs: `MKCOL`/`PUT`/`COPY`/`MOVE` onto a missing parent silently succeeding instead of `409`, `MKCOL` over a plain resource silently succeeding instead of `405`, `DELETE` of a nonexistent resource silently succeeding instead of `404`). `basic` now passes 15/16 (up from 12/16 pre-#409, and 0/16 pre-#407); the one remaining failure is a narrower UTF-8-segment-reuse edge case in `mkcol_over_plain` — see the Step 3 table. `copymove`/`props`/`locks` are still unrun since litmus stops after the first group with failures. Filed as a residual gap, not a fresh regression — worth its own follow-up increment. |
 
+## Follow-up: 2027-01-01 hosted CI run — fully green (`mountPath`, QA for `webdav` 1.2.0)
+
+The first hosted run after #813, where the `/dav` mount of `conformance.dwk.io`
+uses the `mountPath` setting of `createSolidPodWebdav`. Dispatched with
+`standard=webdav` on `main` at `be3eb13`, which the push run had already
+deployed. All 102 tests passed: `basic` 16/16, `copymove` 13/13, `props` 33/33
+and `locks` 40/40, with the two known warnings that the 2026-12-16 entry
+explains. The job minted its own password and revoked it.
+
+Not tested: a mount in a real Finder.
+
+|                 |                                                                                           |
+| --------------- | ----------------------------------------------------------------------------------------- |
+| Overall result  | ☑ Passing                                                                                 |
+| Run date        | 2027-01-01                                                                                |
+| Tester          | Claude (on behalf of David W. Keith)                                                      |
+| Invocation path | ☑ CI ([run 53126214859](https://github.com/davidwkeith/workers/actions/runs/53126214859)) |
+
+`status.json` records this run.
+
 ## Follow-up: 2026-12-16 hosted CI run — fully green (per-run credential)
 
 The first run to mint its own app password. #609 (#446) added that to the
@@ -227,7 +247,6 @@ The weekly scheduled run on 2026-12-21
 ([run 50815125638](https://github.com/davidwkeith/workers/actions/runs/50815125638),
 `main` at `911a951`) passed the same way, with the same group counts and its
 own minted and revoked password. Every other suite in that run passed too.
-`status.json` records that run, the newest pass.
 
 ## Follow-up: 2026-07-30 hosted CI run — fully green (pre-release QA)
 
