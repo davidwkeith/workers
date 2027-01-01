@@ -147,7 +147,10 @@ export interface IndieAuthConfig {
    * Opt in to OAuth Client ID Metadata Documents, which MCP clients need. The
    * server fetches the JSON document at each `https` `client_id`, and accepts
    * only a `redirect_uri` that it lists, for a native app also one at
-   * `http://localhost`. A client without a document keeps the same-origin rule.
+   * `http://localhost`. A client without a list keeps the same-origin rule, and
+   * one whose document cannot be read is refused. `approveAuthorization` MUST
+   * then show the host of the `redirect_uri`, and not approve a loopback one
+   * because of the `client_id`: each program on that computer can use it.
    * The metadata advertises `client_id_metadata_document_supported`. Off by
    * default: no request makes the server fetch.
    */
@@ -156,7 +159,8 @@ export interface IndieAuthConfig {
   readonly fetch?: FetchLike;
   /**
    * Exact `host[:port]` entries that the document fetch may reach although they
-   * are not public, for local development and tests.
+   * are not public, for local development and tests. Without an entry, a client
+   * at `http://127.0.0.1` counts as one that has no document.
    */
   readonly fetchAllowedHosts?: readonly string[];
   /**

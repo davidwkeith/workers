@@ -46,6 +46,12 @@ export const IndieAuthLogEvent = {
    */
   ClientDocumentBlocked: "indieauth.client_document.blocked",
   /**
+   * The server could not read what is at the `client_id`, so it refused the
+   * client. Fields: `reason` (`status_503`, `fetch_failed`, `body_unreadable`,
+   * `json_invalid`, or a reason of `@dwk/safe-fetch`), `clientHost`.
+   */
+  ClientDocumentUnreadable: "indieauth.client_document.unreadable",
+  /**
    * An unexpected exception escaped route dispatch (e.g. a D1 failure) instead
    * of being reported as a structured rejection. Field: `message` (the
    * exception's message, logged only — never returned to the client).

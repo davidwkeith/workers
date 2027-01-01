@@ -26,7 +26,8 @@ tokens, and audience restriction via RFC 8707 resource indicators.
   narrowed in scope and lifetime; an invalid proof is never downgraded.
 - **Client ID Metadata Documents are opt-in** (`clientIdMetadataDocuments`). The
   document at the `client_id` then decides which `redirect_uri` is good, and only
-  it can permit `http://localhost`. Without a document, the same-origin rule stays.
+  it can permit `http://localhost`. Without a list, the same-origin rule stays; a document
+  that cannot be read refuses the client.
 - **Introspection is opt-in.** The RFC 7662 endpoint (IndieAuth §6.1) is served
   and advertised only when `authorizeIntrospection` is configured, because the
   spec requires it to demand authorization.

@@ -1741,29 +1741,43 @@ describe("@dwk/indieauth client ID metadata documents", () => {
     }
   });
 
-  it("refuses a document for another client, or without a list", async () => {
+  it("refuses a document for another client, or with a bad list", async () => {
     for (const body of [
       { ...document, client_id: "https://other.example/client" },
-      { ...document, redirect_uris: undefined },
-      { ...document, redirect_uris: [1, "not a url"] },
+      { ...document, redirect_uris: [1, "http://[bad"] },
+      { ...document, redirect_uris: "https://claude.ai/callback" },
     ]) {
-      const { status } = await authorize(
-        CLAUDE_CODE,
+      for (const redirectUri of [
         "http://localhost:3118/callback",
-        () => Response.json(body),
-      );
-      expect(status).toBe(400);
+        "https://claude.ai/callback",
+      ]) {
+        const { status } = await authorize(CLAUDE_CODE, redirectUri, () =>
+          Response.json(body),
+        );
+        expect(status, JSON.stringify(body)).toBe(400);
+      }
     }
   });
 
-  it("keeps the same-origin rule for a client without a document", async () => {
+  it("resolves a relative entry against the client_id", async () => {
+    const body = () =>
+      Response.json({ client_id: CLIENT_ID, redirect_uris: ["/callback"] });
+    expect((await authorize(CLIENT_ID, REDIRECT_URI, body)).status).toBe(302);
+    expect(
+      (await authorize(CLIENT_ID, "https://app.example.org/other", body))
+        .status,
+    ).toBe(400);
+  });
+
+  it("keeps the same-origin rule for a client that publishes no list", async () => {
     const none = [
       () =>
         new Response("<html></html>", {
           headers: { "content-type": "text/html" },
         }),
       () => new Response(null, { status: 404 }),
-      () => Promise.reject(new TypeError("no network")),
+      () => Response.json({ hello: "world" }),
+      () => Response.json({ client_id: CLIENT_ID, client_name: "App" }),
     ];
     for (const body of none) {
       expect((await authorize(CLIENT_ID, REDIRECT_URI, body)).status).toBe(302);
@@ -1776,6 +1790,57 @@ describe("@dwk/indieauth client ID metadata documents", () => {
         );
       }
     }
+  });
+
+  it("refuses a client whose document it cannot read, and logs why", async () => {
+    const json = { headers: { "content-type": "application/json" } };
+    const failures: [string, () => Response | Promise<Response>][] = [
+      ["status_503", () => new Response("busy", { status: 503 })],
+      ["status_403", () => new Response("no", { status: 403 })],
+      ["fetch_failed", () => Promise.reject(new TypeError("no network"))],
+      ["json_invalid", () => new Response("{", json)],
+      ["body_unreadable", () => new Response(`"${"x".repeat(70_000)}"`, json)],
+      [
+        "too_many_redirects",
+        () =>
+          new Response(null, {
+            status: 302,
+            headers: { location: "https://app.example.org/new" },
+          }),
+      ],
+    ];
+    for (const [reason, body] of failures) {
+      const logged: [string, unknown][] = [];
+      const record = (event: string, fields?: unknown) => {
+        logged.push([event, fields]);
+      };
+      const { status } = await authorize(CLIENT_ID, REDIRECT_URI, body, {
+        logger: { debug: record, info: record, warn: record, error: record },
+      });
+      expect(status, reason).toBe(400);
+      expect(logged).toContainEqual([
+        "indieauth.client_document.unreadable",
+        { reason, clientHost: "app.example.org" },
+      ]);
+    }
+  });
+
+  it("reads the document of a local client only from an allowed host", async () => {
+    const local = "http://127.0.0.1:4321/id";
+    const body = () =>
+      Response.json({
+        client_id: local,
+        redirect_uris: ["http://localhost/callback"],
+      });
+    const redirectUri = "http://localhost:3118/callback";
+    const allowed = await authorize(local, redirectUri, body, {
+      fetchAllowedHosts: ["127.0.0.1:4321"],
+    });
+    expect(allowed.status).toBe(302);
+    expect(allowed.fetched).toEqual([local]);
+    const refused = await authorize(local, redirectUri, body);
+    expect(refused.status).toBe(400);
+    expect(refused.fetched).toEqual([]);
   });
 
   it("never fetches from a private host", async () => {

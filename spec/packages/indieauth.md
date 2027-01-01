@@ -77,12 +77,19 @@ redirect to an external IdP, …).
   [IndieAuth § Client Information Discovery](https://indieauth.spec.indieweb.org/)),
   opt-in via `clientIdMetadataDocuments`, because each authorization request then makes
   the server fetch the `client_id`. The fetch MUST go through `@dwk/safe-fetch`, with
-  no redirect and a 64 KiB limit. A JSON document MUST have the same `client_id`, and its
-  `redirect_uris` MUST list the `redirect_uri`, compared after URL normalization. On a
-  loopback host (`127.0.0.1`, `[::1]`, `localhost`, `http` only) the port is not compared
-  (RFC 8252 §7.3). `http://localhost` is accepted only this way. When there is no JSON
-  document, the `redirect_uri` MUST be on the origin of the `client_id`, as without the
-  option. The metadata then has `client_id_metadata_document_supported: true`, which
+  no redirect and a 64 KiB limit. The document MUST have the same `client_id`, and its
+  `redirect_uris` MUST list the `redirect_uri`, compared after URL normalization, with
+  the `client_id` as the base of a relative entry. On a loopback host (`127.0.0.1`,
+  `[::1]`, `localhost`, `http` only) the port is not compared (RFC 8252 §7.3).
+  `http://localhost` is accepted only this way. The `redirect_uri` MUST be on the origin
+  of the `client_id`, as without the option, when the client publishes no list: the answer
+  is not JSON (a web page), is a `404` or `410`, or is JSON without `client_id` or without
+  `redirect_uris`. When the document cannot be read (any other status, a redirect, a network
+  error, a body that is too large or not valid), the request MUST be refused, because the
+  same-origin rule is wider than a list that the client can have. The consent page of the
+  deployer MUST show the host of the `redirect_uri`, and MUST NOT approve a loopback one on
+  the `client_id` alone: the document cannot prove which program listens there. With the
+  option on, the metadata has `client_id_metadata_document_supported: true`, which
   [MCP clients](https://modelcontextprotocol.io/specification/latest/basic/authorization/client-registration)
   look for. A deployer's own `redirectUriPolicy` replaces the check.
 - **Token introspection** (RFC 7662; [IndieAuth §6.1](https://indieauth.spec.indieweb.org/#access-token-verification)),
