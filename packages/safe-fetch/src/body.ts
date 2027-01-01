@@ -12,9 +12,10 @@
  * @packageDocumentation
  */
 
+import { decodeText } from "./encoding.js";
 import { DEFAULT_TIMEOUT_MS } from "./safe-fetch.js";
 
-/** Tunables for {@link readBodyCapped} / {@link readBytesCapped}. */
+/** Tunables for the body readers, such as {@link readBodyCapped}. */
 export interface ReadBodyOptions {
   /** Time limit in ms for the complete body (default {@link DEFAULT_TIMEOUT_MS}). */
   readonly timeoutMs?: number;
@@ -132,7 +133,8 @@ export function limitRequestBody(request: Request, maxBytes: number): Request {
 }
 
 /**
- * Read a response body as text, refusing bodies larger than `maxBytes`.
+ * Read a response body as UTF-8 text, refusing bodies larger than `maxBytes`.
+ * For a page or a feed of another site, use {@link readTextCapped}.
  * Returns `null` when the body is too large, too slow or cannot be read.
  */
 export async function readBodyCapped(
@@ -149,6 +151,23 @@ export async function readBodyCapped(
     return null;
   }
   return new TextDecoder().decode(bytes);
+}
+
+/**
+ * {@link readBodyCapped} for a page or a feed of another site, which may not be
+ * UTF-8: the text is in the encoding that the response or the document names.
+ * Not for a body that is parsed as JSON: that is UTF-8, whatever the `charset`
+ * of its `Content-Type` says.
+ */
+export async function readTextCapped(
+  response: Response,
+  maxBytes: number = MAX_BODY_BYTES,
+  options?: ReadBodyOptions,
+): Promise<string | null> {
+  const bytes = await readBytesCapped(response, maxBytes, options);
+  return bytes === null
+    ? null
+    : decodeText(bytes, response.headers.get("content-type"));
 }
 
 /**

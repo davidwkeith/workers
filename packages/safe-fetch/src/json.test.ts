@@ -71,6 +71,18 @@ describe("safeFetchJson", () => {
     }
   });
 
+  it("reads JSON as UTF-8 whatever the charset says", async () => {
+    const doFetch: FetchLike = vi.fn(
+      async () =>
+        new Response(JSON.stringify({ name: "José" }), {
+          headers: { "content-type": "text/plain; charset=iso-8859-1" },
+        }),
+    );
+    await expect(
+      safeFetchJson(doFetch, "https://example.com/data"),
+    ).resolves.toEqual({ name: "José" });
+  });
+
   it("propagates SsrfError for a blocked host", async () => {
     const doFetch: FetchLike = vi.fn(async () => new Response("{}"));
     await expect(

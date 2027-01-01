@@ -33,6 +33,17 @@ runtime dependency (plain-data inputs, injectable `fetch`).
 - **`readBodyCapped` / `readBytesCapped`** — body readers that refuse to
   buffer past a byte cap, ignoring a lying `Content-Length`, or to wait longer
   than a time limit for the complete body (default 10 s).
+- **`readTextCapped`** — `readBodyCapped` for a page or a feed of another site.
+  `readBodyCapped` always decodes UTF-8; this decodes with the first of these
+  that names an encoding which the runtime's `TextDecoder` has: the byte order
+  mark, the `charset` of `Content-Type`, and the document itself (a `<meta>` in
+  the head of an HTML page, or the XML declaration). This is the order of the
+  [HTML standard](https://html.spec.whatwg.org/multipage/parsing.html#determining-the-character-encoding)
+  and of [RFC 7303](https://www.rfc-editor.org/rfc/rfc7303#section-3).
+  Without a name, the text is UTF-8, except an HTML page that is not correct
+  UTF-8: that is windows-1252. A body with the media type of JSON or of a
+  URL-encoded form is always UTF-8. A caller that parses JSON whatever the
+  media type MUST use `readBodyCapped`.
 - **`limitRequestBody(request, maxBytes)`** — the same incoming `Request` with
   a limit on its streamed body: `json()`, `formData()`, … fail after
   `maxBytes`, or at once on a larger stated `Content-Length`.

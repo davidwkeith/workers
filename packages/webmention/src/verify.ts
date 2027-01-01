@@ -27,7 +27,7 @@ import {
   scanElements,
 } from "./html.js";
 import {
-  readBodyCapped,
+  readTextCapped,
   safeFetch,
   SsrfError,
   type FetchLike,
@@ -337,7 +337,7 @@ export async function verifySource(
   }
 
   const contentType = response.headers.get("content-type") ?? "";
-  const body = await readBodyCapped(response);
+  const body = await readTextCapped(response);
   if (body === null) {
     return recordVerifyOutcome(logger, metrics, source, target, {
       links: false,
@@ -496,7 +496,7 @@ export async function verifyVouch(
     return record(false, "not-html");
   }
 
-  const body = await readBodyCapped(response);
+  const body = await readTextCapped(response);
   if (body === null) {
     return record(false, "body-unreadable");
   }

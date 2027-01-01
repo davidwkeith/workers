@@ -122,7 +122,7 @@ rationale; issue [#247](https://github.com/davidwkeith/workers/issues/247).
   runtime dependency; unit-tests entirely under Node
   (`environment: "node"`).
 - **No SSRF guard of its own.** Depends on [`@dwk/safe-fetch`](safe-fetch.md)
-  (`safeFetch`, `readBodyCapped`) for every fragment fetch rather than
+  (`safeFetch`, `readTextCapped`) for every fragment fetch rather than
   re-deriving one.
 - **Not a `createX(config)` endpoint factory.** `processEsi` is a pure
   response transform, not a routed handler — it doesn't fit the composition

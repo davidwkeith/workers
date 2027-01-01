@@ -11,6 +11,9 @@ Provides:
   cross-origin credential-header stripping on redirect.
 - `readBodyCapped` / `readBytesCapped` — a response body reader that refuses
   to buffer past a byte cap, ignoring a lying `Content-Length`.
+- `readTextCapped` — the same for a page or a feed of another site: the text is
+  in the encoding that the response or the document names, so an older page
+  keeps its quotes and accents. `readBodyCapped` always reads UTF-8.
 
 ## Local development (`allowedHosts`)
 

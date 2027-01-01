@@ -225,6 +225,21 @@ describe("verifySource", () => {
     });
   });
 
+  it("keeps the accents of a source that is not UTF-8", async () => {
+    const html =
+      `<div class="h-entry"><a class="u-in-reply-to" href="${target}">re</a>` +
+      `<p class="e-content">Caf\xe9</p></div>`;
+    const bytes = Uint8Array.from(html, (c) => c.charCodeAt(0));
+    const fetchMock = vi.fn(
+      async () =>
+        new Response(bytes, {
+          headers: { "content-type": "text/html; charset=iso-8859-1" },
+        }),
+    );
+    const result = await verifySource(source, target, { fetch: fetchMock });
+    expect(result).toMatchObject({ links: true, content: "Café" });
+  });
+
   it("classifies a non-HTML source that links as a plain mention", async () => {
     const fetchImpl = vi.fn(
       async () =>
