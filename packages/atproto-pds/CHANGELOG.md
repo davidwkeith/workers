@@ -1,5 +1,11 @@
 # @dwk/atproto-pds
 
+## 1.0.0-beta.7
+
+### Patch Changes
+
+- a6b23f4: The log of a PLC registration that failed 10 times has fixed text first. The number of attempts and the error are arguments of their own, as the [console standard](https://console.spec.whatwg.org/) describes, so the log keeps the stack of the error.
+
 ## 1.0.0-beta.6
 
 ### Minor Changes
