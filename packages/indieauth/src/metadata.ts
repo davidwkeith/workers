@@ -29,6 +29,8 @@ export interface ServerMetadata {
   readonly token_endpoint_auth_methods_supported: readonly string[];
   readonly dpop_signing_alg_values_supported: readonly string[];
   readonly scopes_supported?: readonly string[];
+  /** Present when the server reads the document at a `client_id`. */
+  readonly client_id_metadata_document_supported?: true;
 }
 
 /** Build the metadata document from resolved config. */
@@ -48,6 +50,9 @@ export function buildServerMetadata(config: ResolvedConfig): ServerMetadata {
     code_challenge_methods_supported: SUPPORTED_CODE_CHALLENGE_METHODS,
     token_endpoint_auth_methods_supported: ["none"],
     dpop_signing_alg_values_supported: DPOP_SIGNING_ALG_VALUES_SUPPORTED,
+    ...(config.clientIdMetadataDocuments
+      ? { client_id_metadata_document_supported: true as const }
+      : {}),
   };
   if (config.scopesSupported.length > 0) {
     return { ...metadata, scopes_supported: config.scopesSupported };
