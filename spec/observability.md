@@ -91,6 +91,52 @@ never tokens, bodies, or full URLs.
   SHOULD each emit a distinct event so they are never indistinguishable from a
   dead link or a timeout.
 
+## The console standard
+
+Each log goes out through a method of the
+[console standard](https://console.spec.whatwg.org/), so it reads the same in
+each runtime that has a `console` (Workers, Node.js, Deno, browsers).
+
+- **Methods:** a log MUST use `console.debug`, `console.info`, `console.warn` or
+  `console.error`: the method with the same name as its level in
+  [Severity](#severity). The runtime takes the level from the method
+  ([severity of a log level](https://console.spec.whatwg.org/#loglevel-severity)).
+- **A record is one argument:** `consoleLogger`, and code in a Durable Object
+  that writes the same record, MUST pass one JSON string and no second argument.
+  The standard sends a single argument to the output with
+  [no format step](https://console.spec.whatwg.org/#logger), so `%s` in a field
+  stays as it is.
+- **A direct message has fixed text first:** where no logger can be reached,
+  a package MAY write a message and then its values, such as
+  `console.error("@dwk/webdav: unexpected error", error)`. With more than one
+  argument, the standard reads
+  [format specifiers](https://console.spec.whatwg.org/#formatter) in the first
+  one. Thus the first argument MUST be a string literal without `%`, and each
+  value MUST be an argument of its own. Pass a caught error as the error itself:
+  the runtime then keeps its stack.
+- **A host program writes text lines:** `dwk-serve` and `dwk-migrate` are
+  commands, and a person reads their output. They use the same methods, and do
+  not write to `process.stdout` or `process.stderr`. Each log is one string
+  argument: `dwk-serve <event> <JSON of the fields>`, or
+  `dwk-serve: <error message>` without a stack when the program stops.
+- **No format specifiers:** do not use `%s`, `%o` and the others. A Tail Worker
+  gets the arguments before the format step, so it would show the specifier.
+- **Event names:** an event name MUST NOT contain `%`. The global `console`
+  satisfies the `Logger` interface, and the event name is then its first
+  argument.
+
+The lint configuration (`eslint.config.js`) enforces the methods, the first
+argument of a direct message, and that no code under `packages/` writes to the
+process streams. The [redaction policy](#redaction-policy) applies to each
+argument.
+
+**Why a JSON string and not an object.** The standard permits both. Workers Logs
+[indexes the fields](https://developers.cloudflare.com/workers/observability/logs/workers-logs/#logging-structured-json-objects)
+of both. But the output form of an object is
+[a decision of the runtime](https://console.spec.whatwg.org/#printer): Node.js
+writes it as JavaScript, not JSON, and replaces deep levels with `[Object]`. The
+string is the same JSON in each runtime, so a log tool can always parse it.
+
 ## Severity
 
 | Level   | Use for                                                              |

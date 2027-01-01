@@ -124,7 +124,11 @@ describe("isOwner", () => {
     expect(await check(headers)).toBe(false);
     expect(fetches).toBe(1);
     expect(log).toHaveBeenCalledTimes(1);
-    expect(String(log.mock.calls[0])).toContain("HTTP 503");
+    expect(log.mock.calls[0]).toEqual([
+      "@dwk/conformance-target: cannot read the Access keys",
+      { host: "team.cloudflareaccess.test" },
+      new Error("HTTP 503"),
+    ]);
     expect(String(log.mock.calls[0])).not.toContain(
       headers["cf-access-jwt-assertion"],
     );

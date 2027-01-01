@@ -28,6 +28,7 @@
  * family, same injection discipline) answers "how often / how much?" for the
  * same events. See {@link ./metrics}.
  *
+ * @see https://console.spec.whatwg.org/
  * @see spec/observability.md
  * @see spec/packages/log.md
  * @packageDocumentation
@@ -53,6 +54,10 @@ export type LogFields = Record<string, unknown>;
 
 /**
  * The logging seam every `@dwk` package writes to.
+ *
+ * The method names are those of the WHATWG console standard, so the global
+ * `console` is itself a valid `Logger`. An `event` must not contain `%`: as the
+ * first of two arguments, `console` would read it for format specifiers.
  *
  * Each method takes a stable, dotted `event` name and an optional bag of
  * structured `fields`. Implementations MUST NOT throw — a logging failure must
@@ -124,6 +129,10 @@ export interface ConsoleLoggerOptions {
  * coincidentally using one of those names as a field key. Records below
  * `minLevel` are dropped. The matching `console` method is used per level so a
  * platform's level routing still applies.
+ *
+ * The record is the only argument of the call. The console standard reads format
+ * specifiers (`%s`, `%o`, …) only when more arguments follow, so text from
+ * outside in a field is never read as one.
  *
  * Honors the {@link Logger} non-throwing contract: if a field is not
  * JSON-serializable (a circular reference, a `BigInt`, …) the record is replaced

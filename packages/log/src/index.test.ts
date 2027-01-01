@@ -5,6 +5,7 @@ import {
   noopLogger,
   withContext,
   type ConsoleLike,
+  type Logger,
 } from "./index.js";
 
 function spySink(): ConsoleLike & {
@@ -134,6 +135,30 @@ describe("consoleLogger", () => {
     const parsed = JSON.parse(sink.records[0]?.line ?? "");
     expect(parsed).not.toHaveProperty("host");
     expect(parsed.kept).toBe("yes");
+  });
+});
+
+// https://console.spec.whatwg.org/#logger
+describe("the console standard", () => {
+  it("passes each record as one argument, so no format specifier is read", () => {
+    const calls: unknown[][] = [];
+    const push = (...args: unknown[]) => void calls.push(args);
+    const sink = { debug: push, info: push, warn: push, error: push };
+    const logger = consoleLogger({ console: sink, now: () => "t" });
+    logger.warn("evt", { text: "%s %d %i %f %o %O %c %%" });
+    logger.error("evt", { text: "%s", big: 1n });
+    expect(calls.map((args) => args.length)).toEqual([1, 1]);
+    expect(JSON.parse(String(calls[0]?.[0])).text).toBe(
+      "%s %d %i %f %o %O %c %%",
+    );
+  });
+
+  it("accepts the global console as a Logger", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const logger: Logger = console;
+    logger.warn("evt", { a: 1 });
+    expect(warn.mock.calls).toEqual([["evt", { a: 1 }]]);
+    warn.mockRestore();
   });
 });
 

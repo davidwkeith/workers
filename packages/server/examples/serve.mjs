@@ -6,20 +6,20 @@ import { startServer } from "@dwk/server/cli";
 import { loadDwkEnv } from "@dwk/server";
 import composition from "./composition.mjs";
 
-const write = (stream) => (event, fields) =>
-  stream.write(
-    `dwk-serve ${event}${fields ? ` ${JSON.stringify(fields)}` : ""}\n`,
+const write = (level) => (event, fields) =>
+  console[level](
+    `dwk-serve ${event}${fields ? ` ${JSON.stringify(fields)}` : ""}`,
   );
 
 const logger = {
   debug: () => {},
-  info: write(process.stdout),
-  warn: write(process.stderr),
-  error: write(process.stderr),
+  info: write("info"),
+  warn: write("warn"),
+  error: write("error"),
 };
 
 loadDwkEnv();
 startServer(composition(), { logger }).catch((err) => {
-  process.stderr.write(`dwk-serve: ${err?.message ?? String(err)}\n`);
+  console.error(`dwk-serve: ${err?.message ?? String(err)}`);
   process.exit(1);
 });

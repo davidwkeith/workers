@@ -1567,8 +1567,17 @@ describe("an error or a stop between two writes", () => {
       await did();
       await vi.waitFor(async () => expect(await attempts()).toBe("1"));
       await putKv(host, [["plc_attempts", "9"]]);
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
       await fire();
       expect(await attempts()).toBe("10");
+      expect(warn.mock.calls).toEqual([
+        [
+          "@dwk/atproto-pds: PLC genesis submission failed, next try in a day",
+          { attempts: 10 },
+          expect.any(Error),
+        ],
+      ]);
+      warn.mockRestore();
       expect(await alarmIn()).toBeGreaterThan(86_000_000);
       state.status = 200;
       await fire();

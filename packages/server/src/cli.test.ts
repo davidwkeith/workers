@@ -1,7 +1,9 @@
 import { describe, it, expect, afterAll, beforeEach, afterEach } from "vitest";
+import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { Logger } from "@dwk/log";
 import {
   parseArgs,
@@ -69,6 +71,59 @@ function portFrom({ events }: Captured): number {
 
 afterAll(() => {
   for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
+});
+
+/**
+ * Run an executable of `bin/`; stop it once `until` is in its stdout, or after
+ * 15 seconds, so that a failed test shows the output and leaves no process.
+ */
+function runBin(name: string, args: string[], until?: string) {
+  const bin = join(fileURLToPath(import.meta.url), `../../bin/${name}.mjs`);
+  const child = spawn(process.execPath, [bin, ...args], {
+    timeout: 15_000,
+    killSignal: "SIGKILL",
+  });
+  return new Promise<{ code: number | null; stdout: string; stderr: string }>(
+    (resolve) => {
+      let stdout = "";
+      let stderr = "";
+      child.stdout.on("data", (chunk: Buffer) => {
+        stdout += chunk.toString();
+        if (until && stdout.includes(until)) child.kill("SIGTERM");
+      });
+      child.stderr.on("data", (chunk: Buffer) => (stderr += chunk.toString()));
+      child.on("close", (code) => resolve({ code, stdout, stderr }));
+    },
+  );
+}
+
+describe("the executables", () => {
+  it("logs info to stdout through the console, one line per event", async () => {
+    const { stdout, stderr } = await runBin(
+      "dwk-serve",
+      [configFile(pingConfig()), "--port", "0"],
+      "cli.listening",
+    );
+    expect(stderr).not.toContain("dwk-serve");
+    expect(stdout).toMatch(/^dwk-serve cli\.listening \{"baseUrl":.*\}$/m);
+  }, 20_000);
+
+  it.each([
+    ["dwk-serve", [], /^$/],
+    ["dwk-migrate", ["to-central"], /^dwk-migrate migrate\.start \{.*\}\n$/],
+  ])(
+    "%s logs a failed start to stderr and exits 1",
+    async (name, args, output) => {
+      const { code, stdout, stderr } = await runBin(name, [
+        ...args,
+        join(workdir(), "none.mjs"),
+      ]);
+      expect(code).toBe(1);
+      expect(stdout).toMatch(output);
+      expect(stderr).toMatch(new RegExp(`^${name}: .*none\\.mjs`, "m"));
+    },
+    20_000,
+  );
 });
 
 describe("dwk-serve CLI", () => {

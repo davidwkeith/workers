@@ -147,7 +147,7 @@ const server = await createCentralServer(config, {
   d1: { AUTH_DB: env.AUTH_DB },
 });
 const { port } = await server.listen(process.env.PORT ?? 3000);
-process.stdout.write(`dwk-serve (central mode) listening on :${port}\n`);
+console.info(`dwk-serve (central mode) listening on :${port}`);
 
 // Every replica MUST run this: @dwk/deno-host's Durable Object namespace
 // never arms a timer of its own (spec/scale-out.md §6.3) — without a poller,

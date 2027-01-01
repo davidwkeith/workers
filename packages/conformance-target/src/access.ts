@@ -65,7 +65,8 @@ async function fetchKeys(team: string): Promise<AccessKey[]> {
     return (await response.json<{ keys: AccessKey[] }>()).keys;
   } catch (error) {
     console.error(
-      `@dwk/conformance-target: cannot read the Access keys at ${url}`,
+      "@dwk/conformance-target: cannot read the Access keys",
+      { host: team },
       error,
     );
     return [];
