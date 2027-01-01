@@ -2778,6 +2778,16 @@ describe("@dwk/micropub media-endpoint extensions", () => {
     expect(get.headers.get("content-disposition")).toBe("attachment");
   });
 
+  it("keeps `audio/mp4` for an M4A with an mp4 brand", async () => {
+    const m4a = [..."\0\0\0\x18ftypM4A \0\0\0\0mp42isom"].map((character) =>
+      character.charCodeAt(0),
+    );
+    const res = await upload(handler, m4a, "audio/mp4");
+    expect(res.status).toBe(201);
+    const key = res.headers.get("location")!.slice(`${MEDIA}/`.length);
+    expect((await mediaStore.get(key))?.contentType).toBe("audio/mp4");
+  });
+
   it("400s a multipart create with a file of another type, and keeps none of its files", async () => {
     const minted = await mintToken("create");
     const form = new FormData();

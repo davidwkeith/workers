@@ -13,4 +13,4 @@ not change.
 (JPEG, PNG, GIF, WebP, AVIF, MP4 or MP3) and the file is none of these, the
 answer is `400 invalid_request` and nothing is stored. This applies to the media
 endpoint and to files in a multipart create. Examples are a HEIC picture sent as
-`image/jpeg`, and a QuickTime video sent as `video/mp4`.
+`image/jpeg`, and a QuickTime video or an M4A sound sent as `video/mp4`.

@@ -71,6 +71,9 @@ describe("sniffMediaType", () => {
     ["a WAVE", "RIFF\0\0\0\0WAVEfmt "],
     ["a HEIC with an mp4 brand", ftyp("heic", "mif1", "heic", "mp41")],
     ["a QuickTime video", ftyp("qt  ", "qt  ")],
+    ["a QuickTime video with an mp4 brand", ftyp("qt  ", "mp42")],
+    ["an M4A sound", ftyp("M4A ", "M4A ", "mp42", "isom")],
+    ["an M4B audio book", ftyp("M4B ", "mp42", "isom")],
     ["a camera's raw picture", ftyp("crx ", "crx ", "isom")],
     [
       "an `ftyp` box that is longer than the file",

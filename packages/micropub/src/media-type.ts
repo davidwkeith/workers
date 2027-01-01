@@ -8,7 +8,8 @@
  *
  * - AVIF is not in the standard. It is found by the brands of its `ftyp` box.
  * - An MP4 that names only the ISO base format as its main brand (`isom`, for
- *   example) matches too, and a HEIC picture with an `mp4` brand does not.
+ *   example) matches too. A HEIC picture, an M4A sound or a QuickTime file
+ *   with an `mp4` brand does not.
  * - The frame length of an MP3 is calculated as the MP3 format says. The
  *   standard has its two tables of bit rates the wrong way round.
  *
@@ -84,6 +85,13 @@ export function sniffMediaType(start: Uint8Array): MediaType | null {
 /** The main brands of an MP4 that can have no `mp4` brand. */
 const MP4_MAIN_BRAND = /^(?:isom|iso[2-9]|avc1|M4V )$/;
 
+/**
+ * The main brands of a sound in an MP4 container (M4A, and the M4B and M4P of
+ * audio books and music shops), and of a QuickTime file. Each can have an `mp4`
+ * brand too, but is not a `video/mp4`.
+ */
+const NO_MP4_MAIN_BRAND = /^(?:M4[ABP] |qt {2})$/;
+
 /** The brands of a HEIC or HEIF picture or sequence. */
 const HEIF_BRAND = /^(?:hei[cxms]|hev[cxms]|mif1|msf1)$/;
 
@@ -105,6 +113,7 @@ function boxType(bytes: Uint8Array, text: string): MediaType | null {
   // First, because an AVIF has the general HEIF brands too.
   if (brands.includes("avif") || brands.includes("avis")) return "image/avif";
   if (brands.some((brand) => HEIF_BRAND.test(brand))) return null;
+  if (NO_MP4_MAIN_BRAND.test(main)) return null;
   return MP4_MAIN_BRAND.test(main) ||
     brands.some((brand) => brand.startsWith("mp4"))
     ? "video/mp4"

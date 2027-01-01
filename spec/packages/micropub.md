@@ -410,9 +410,10 @@ nothing can be refused here:
 - **AVIF** is not in the standard. It is found by an `avif` or `avis` brand in
   the `ftyp` box.
 - **MP4:** the standard looks only for a brand that starts with `mp4`. A main
-  brand of `isom`, `iso2` to `iso9`, `avc1` or `M4V ` is accepted too. A HEIC
-  or HEIF picture is not an MP4, even with an `mp4` brand. A QuickTime file is
-  not one either.
+  brand of `isom`, `iso2` to `iso9`, `avc1` or `M4V ` is accepted too. Some
+  files are not a `video/mp4`, even with an `mp4` brand: a HEIC or HEIF picture,
+  an M4A, M4B or M4P sound, and a QuickTime file. So an M4A sent as `audio/mp4`
+  keeps that type and is a download.
 - **MP3 with no ID3 tag:** the frame length is calculated as the MP3 format
   says. The standard's text has the two tables of bit rates the wrong way round,
   so an ordinary MP3 would not match.
