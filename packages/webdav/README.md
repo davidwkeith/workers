@@ -33,7 +33,9 @@ gives the user a way to touch their files from hardware they already own.
   `COPY`/`MOVE`, and `LOCK`/`UNLOCK`. It generates the `multistatus` /
   `lockdiscovery` XML, infers content types, applies the optional OS-litter
   denylist, and maps backend errors to `412`/`409`/`423`. Auxiliary `.acl` /
-  `.meta` resources are `404` to every verb and omitted from listings. (spec §3)
+  `.meta` resources are `404` to every verb and omitted from listings. With
+  `mountPath`, the handler shows the storage root at that path: `/dav/x` is the
+  resource `/pod/x`. (spec §3)
 - **Auth bridge** — HTTPS-only HTTP Basic resolving an app password to a WebID,
   with `scope ∩ WAC` least privilege. (spec §1)
 

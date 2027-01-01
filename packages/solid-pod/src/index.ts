@@ -30,6 +30,7 @@ export type { SolidPodMcpToolsConfig } from "./mcp-tools.js";
 export {
   resolveConfig,
   type SolidPodConfig,
+  type SolidPodWebdavConfig,
   type SolidPodEnv,
   type SolidPodGcEnv,
   type AuthContext,

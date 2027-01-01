@@ -80,6 +80,7 @@ export { DEFAULT_OS_LITTER, isOsLitter } from "./litter.js";
 
 export {
   resolveLockPolicy,
+  resolveMountPath,
   CollectionNotEmpty,
   PreconditionFailed,
   ResourceConflict,

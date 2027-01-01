@@ -10,6 +10,7 @@
  */
 
 import { hostFromUrl, type LogFields } from "@dwk/log";
+import { resolveMountPath } from "@dwk/webdav";
 
 import {
   INTERNAL_HEADERS,
@@ -17,6 +18,7 @@ import {
   type ResolvedConfig,
   type SolidPodConfig,
   type SolidPodEnv,
+  type SolidPodWebdavConfig,
 } from "./config.js";
 import { authenticate } from "./auth.js";
 import { PodOutcome, SolidPodLogEvent } from "./log.js";
@@ -64,14 +66,19 @@ function assertBindings(env: SolidPodEnv): void {
  * shape the HTTP front door sends, without duplicating (and risking drift
  * from) this wire format.
  */
-export function forwardedConfig(config: ResolvedConfig): string {
+export function forwardedConfig(
+  config: ResolvedConfig,
+  mountPath?: string,
+): string {
   return JSON.stringify({
     owners: config.owners,
     allowAnonymousWrites: config.allowAnonymousWrites,
+    origin: config.origin,
     storageRoot: config.storageRoot,
     ...(config.maxInlineBytes !== undefined
       ? { maxInlineBytes: config.maxInlineBytes }
       : {}),
+    ...(mountPath !== undefined ? { webdavMountPath: mountPath } : {}),
   });
 }
 
@@ -242,13 +249,14 @@ export function createSolidPod(config: SolidPodConfig): SolidPodHandler {
 function internalWebdavRequest(
   request: Request,
   config: ResolvedConfig,
+  mountPath: string | undefined,
 ): Request {
   const headers = new Headers();
   for (const name of WEBDAV_FORWARDED_HEADERS) {
     const value = request.headers.get(name);
     if (value !== null) headers.set(name, value);
   }
-  headers.set(INTERNAL_HEADERS.config, forwardedConfig(config));
+  headers.set(INTERNAL_HEADERS.config, forwardedConfig(config, mountPath));
   headers.set(INTERNAL_HEADERS.webdav, "1");
 
   const method = request.method.toUpperCase();
@@ -265,14 +273,21 @@ function internalWebdavRequest(
  * pod's storage, reachable as a network drive by OS file managers over HTTP
  * Basic app-passwords. It shares the per-pod {@link SolidPodObject} with
  * {@link createSolidPod}, so locks and writes live in one consistency domain.
- * Mount it under a distinct path/subdomain from the Solid door.
+ * Mount it under a distinct path/subdomain from the Solid door, and give that
+ * path as `mountPath`, so that both doors show the same files.
  */
-export function createSolidPodWebdav(config: SolidPodConfig): SolidPodHandler {
+export function createSolidPodWebdav(
+  config: SolidPodWebdavConfig,
+): SolidPodHandler {
   const resolved = resolveConfig(config);
+  const mountPath =
+    config.mountPath === undefined
+      ? undefined
+      : `${resolveMountPath(config.mountPath)}/`;
 
   return async (request, env, _ctx) => {
     assertBindings(env);
-    const forwarded = internalWebdavRequest(request, resolved);
+    const forwarded = internalWebdavRequest(request, resolved, mountPath);
     const id = env.POD.idFromName(resolved.baseUrl);
     const response = await env.POD.get(id).fetch(forwarded);
     return logPodOutcome(resolved, request, response);

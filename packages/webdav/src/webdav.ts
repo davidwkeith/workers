@@ -19,6 +19,7 @@
 
 import {
   resolveLockPolicy,
+  resolveMountPath,
   type DeadProperty,
   type ResolvedLockPolicy,
   type ResourceStat,
@@ -67,7 +68,7 @@ const XML_LIMITS = { maxBytes: 256 * 1024, maxDepth: 64 } as const;
 const ALL_METHODS =
   "OPTIONS, GET, HEAD, PUT, DELETE, PROPFIND, PROPPATCH, MKCOL, COPY, MOVE, LOCK, UNLOCK";
 const ROOT_METHODS =
-  "OPTIONS, GET, HEAD, PUT, PROPFIND, PROPPATCH, MKCOL, COPY, MOVE, LOCK, UNLOCK";
+  "OPTIONS, GET, HEAD, PUT, PROPFIND, PROPPATCH, MKCOL, COPY, LOCK, UNLOCK";
 
 const STATUS_TEXT: Record<number, string> = {
   200: "OK",
@@ -90,7 +91,8 @@ function statusLine(code: number): string {
 interface Resolved {
   readonly origin: string;
   readonly storageRoot: string;
-  readonly mountPrefix: string;
+  /** The mount path without its last slash; `null` when nothing is mapped. */
+  readonly mountPrefix: string | null;
   readonly lockPolicy: ResolvedLockPolicy;
   readonly litter: readonly RegExp[] | null;
   readonly now: () => number;
@@ -116,8 +118,6 @@ function normalizePercentEncoding(pathname: string): string {
 
 function resolve(config: WebdavConfig): Resolved {
   const url = new URL(config.baseUrl);
-  const rawMount = normalizePercentEncoding(config.mountPath ?? "/");
-  const mount = rawMount.endsWith("/") ? rawMount.slice(0, -1) : rawMount;
   const rawStorageRoot = normalizePercentEncoding(url.pathname);
   const storageRoot = rawStorageRoot.endsWith("/")
     ? rawStorageRoot
@@ -131,7 +131,10 @@ function resolve(config: WebdavConfig): Resolved {
   return {
     origin: url.origin,
     storageRoot,
-    mountPrefix: mount,
+    mountPrefix:
+      config.mountPath === undefined
+        ? null
+        : normalizePercentEncoding(resolveMountPath(config.mountPath)),
     lockPolicy: resolveLockPolicy(config.lock),
     litter,
     now: config.now ?? Date.now,
@@ -173,17 +176,9 @@ function problem(
   });
 }
 
-/**
- * The `Allow` set advertised for `path` (the root is undeletable). The mount
- * root can surface either as `resolved.storageRoot` or — when `pathOf` strips a
- * trailing-slash mount prefix down to nothing — as a bare `/`; treat both as the
- * root so its advertised methods never include `DELETE`. (Actual root-delete
- * protection is enforced in the backend; this only keeps the header honest.)
- */
+/** The `Allow` set for `path`: the storage root cannot be deleted or moved. */
 function allowFor(path: string, resolved: Resolved): string {
-  return path === resolved.storageRoot || path === "/"
-    ? ROOT_METHODS
-    : ALL_METHODS;
+  return path === resolved.storageRoot ? ROOT_METHODS : ALL_METHODS;
 }
 
 /** A `405 Method Not Allowed` with the mandatory `Allow` header (RFC 7231). */
@@ -244,6 +239,17 @@ export function createWebdav(config: WebdavConfig): WebdavHandler {
 
     const path = pathOf(url, resolved);
     if (path === null) return problem(404, "Not found");
+
+    if (
+      (method === "DELETE" || method === "MOVE") &&
+      path === resolved.storageRoot
+    ) {
+      return methodNotAllowed(
+        "The storage root cannot be moved or deleted",
+        resolved,
+        path,
+      );
+    }
 
     // Auxiliary resources are Solid control-plane, never files: every verb
     // against `.acl`/`.meta` is 404 (spec §3) — not merely hidden.
@@ -406,20 +412,31 @@ function isWithinPathPrefix(path: string, prefix: string): boolean {
 // Path helpers
 // ---------------------------------------------------------------------------
 
-/** Map a request URL to a pod path, or `null` when outside the mount. */
+/**
+ * Map a URL to a pod path, or `null` when it is outside the mount. `URL` already
+ * resolved each `..`, also as `%2e%2e`, so the result is always in the storage
+ * root. An escaped slash (`%2F`) stays escaped: it is a part of a name.
+ */
 function pathOf(url: URL, resolved: Resolved): string | null {
   const pathname = normalizePercentEncoding(url.pathname);
-  if (resolved.mountPrefix === "") return pathname || "/";
-  if (pathname === resolved.mountPrefix) return resolved.storageRoot;
-  if (pathname.startsWith(`${resolved.mountPrefix}/`)) {
-    return pathname.slice(resolved.mountPrefix.length);
-  }
-  return null;
+  const { mountPrefix, storageRoot } = resolved;
+  if (mountPrefix === null) return pathname;
+  // A client can name the collection without its slash (RFC 4918 §5.2).
+  if (pathname === mountPrefix) return storageRoot;
+  return pathname.startsWith(`${mountPrefix}/`)
+    ? storageRoot + pathname.slice(mountPrefix.length + 1)
+    : null;
 }
 
 /** Map a pod path back to the client-visible href under the mount. */
 function hrefOf(path: string, resolved: Resolved): string {
-  return `${resolved.mountPrefix}${path}`;
+  const { mountPrefix, storageRoot } = resolved;
+  if (mountPrefix === null) return path;
+  // The lock of a collection above the storage root also governs the mount.
+  const member = path.startsWith(storageRoot)
+    ? path.slice(storageRoot.length)
+    : "";
+  return `${mountPrefix}/${member}`;
 }
 
 function isCollectionPath(path: string): boolean {
@@ -432,7 +449,14 @@ function isAuxiliary(path: string): boolean {
 
 function basename(path: string): string {
   const trimmed = path.endsWith("/") ? path.slice(0, -1) : path;
-  return decodeURIComponent(trimmed.slice(trimmed.lastIndexOf("/") + 1));
+  const name = trimmed.slice(trimmed.lastIndexOf("/") + 1);
+  try {
+    return decodeURIComponent(name);
+  } catch {
+    // Not valid UTF-8 escapes, such as `100%.txt`. One such name must not fail the
+    // listing of its folder.
+    return name;
+  }
 }
 
 /** Every lock token the request's `If:` header submits (RFC 4918 §7.1). */
@@ -697,7 +721,7 @@ async function copyMove(
 ): Promise<Response> {
   let destination = destinationOf(ctx.request, ctx.url, resolved);
   if (destination === "foreign")
-    return problem(502, "Destination is on a different server");
+    return problem(502, "Destination is outside this mount");
   if (destination === null)
     return problem(400, "Missing or invalid Destination");
   // A collection's destination must be a collection path; without this a client
@@ -1391,8 +1415,8 @@ function depthOf(
 
 /**
  * Resolve a COPY/MOVE `Destination` to a pod path under the mount. `null` is a
- * missing/invalid/out-of-mount header (`400`); `"foreign"` is a syntactically
- * valid URL on another origin, which RFC 4918 §9.8.5/§9.9 answers `502`.
+ * missing or invalid header (`400`); `"foreign"` is a valid URL on another origin
+ * or outside the mount, which RFC 4918 §9.8.5/§9.9.4 answers `502`.
  */
 function destinationOf(
   request: Request,
@@ -1408,5 +1432,5 @@ function destinationOf(
     return null;
   }
   if (target.origin !== url.origin) return "foreign";
-  return pathOf(target, resolved);
+  return pathOf(target, resolved) ?? "foreign";
 }

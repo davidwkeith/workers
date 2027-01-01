@@ -153,6 +153,21 @@ export interface SolidPodConfig {
   readonly metrics?: Metrics;
 }
 
+/** Configuration passed to {@link createSolidPodWebdav}. */
+export interface SolidPodWebdavConfig extends SolidPodConfig {
+  /**
+   * The URL path that the WebDAV door answers at, e.g. `/dav`. With it, the door
+   * shows the files of the pod: `/dav/x` is the resource `/pod/x` of a pod with
+   * the `baseUrl` `https://example.com/pod`. The door can also be on another host
+   * than the pod.
+   *
+   * Without it, the URL path of a request is the name of the file, so a door at
+   * `/dav` has a folder of its own, next to the one of the pod. Move those files
+   * before you set this (see the README): the door does not show them after.
+   */
+  readonly mountPath?: string;
+}
+
 /** The authenticated facts the front door hands to the Durable Object. */
 export interface AuthContext {
   /** The authenticated agent's WebID. */

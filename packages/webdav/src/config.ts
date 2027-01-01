@@ -225,7 +225,12 @@ export interface LockPolicy {
 export interface WebdavConfig {
   /** Pod origin + base path, e.g. `https://pod.example`. */
   readonly baseUrl: string;
-  /** Path prefix the façade is mounted under (default `/`). */
+  /**
+   * The URL path that this door answers at, e.g. `/dav`. It shows the storage
+   * root, which is the path of {@link WebdavConfig.baseUrl}: with `/pod` there,
+   * `/dav/x` is the resource `/pod/x`, also in an `href`, a `Destination` and an
+   * `If`. Unset, nothing is mapped: the URL path of a request names the resource.
+   */
   readonly mountPath?: string;
   /** Builds the storage seam from the request-time bindings (fails loudly). */
   readonly backend: (env: WebdavEnv) => WebdavBackend;
@@ -260,6 +265,20 @@ export interface ResolvedLockPolicy {
   readonly defaultTimeoutSeconds: number;
   readonly maxTimeoutSeconds: number;
   readonly maxInfinityDepth: number;
+}
+
+/**
+ * Check a mount path, and give it the form that a request URL has: escaped, and
+ * without a slash at the end (`/dav/` → `/dav`, `/` → an empty string).
+ */
+export function resolveMountPath(mountPath: string): string {
+  const url = URL.parse(mountPath, "https://mount.invalid");
+  if (!/^\/(?![/\\])[^?#]*$/.test(mountPath) || url?.host !== "mount.invalid") {
+    throw new Error(
+      `@dwk/webdav: \`mountPath\` must be a URL path such as "/dav", not ${JSON.stringify(mountPath)}`,
+    );
+  }
+  return url.pathname.replace(/\/+$/, "");
 }
 
 /** Apply lock-policy defaults. */

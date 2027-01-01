@@ -562,15 +562,8 @@ describe("storage and identity endpoints", () => {
     const res = await call("/pod/", {
       headers: { authorization: "Bearer conformance-test-admin-token" },
     });
-    // Deviation from the brief: the owner bypasses WAC entirely (no 401/403),
-    // but the pod root container is lazily materialized — on a freshly
-    // provisioned pod with nothing ever written, `store.head("/")` finds
-    // nothing and `#read` 404s even for the owner (see
-    // packages/solid-pod/src/pod.ts `#read`, and the LDP suite's root-GET
-    // test at packages/solid-pod/src/index.test.ts:1415, which only gets 200
-    // after a prior POST creates a child). 404 here proves WAC let the owner
-    // through (not a 401/403 auth denial); it is not "not implemented".
-    expect(res.status).toBe(404);
+    // The storage root is there before the first write.
+    expect(res.status).toBe(200);
   });
 
   it("webdav door challenges with Basic", async () => {

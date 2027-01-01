@@ -28,6 +28,9 @@ Durable Object.
   `OPTIONS` and successful responses) omits `DELETE` for that one container. The
   storage root is the pod `baseUrl`'s pathname as a container (`/` for an
   origin-root pod).
+- **The storage root is always there.** The pod creates it, as an empty container,
+  on the first request of any kind. A client finds it at both doors before the
+  first write.
 
 ### RDF content negotiation
 
@@ -153,6 +156,8 @@ Durable Object.
 ## Config
 
 - `baseUrl` / WebID identity root.
+- `mountPath`, for `createSolidPodWebdav` only: where the WebDAV door is, so that it
+  shows the files of this pod ([webdav.md §3](webdav.md)).
 - Token issuer / JWKS configuration and accepted `aud`.
 - DO-cell size threshold that triggers R2 offload.
 - Read replay-window duration (the documented tradeoff above).
