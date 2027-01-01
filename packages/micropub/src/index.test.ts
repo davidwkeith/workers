@@ -21,6 +21,9 @@ const CLIENT_ID = "https://app.example.org/";
 const MICROPUB = `${BASE}/micropub`;
 const MEDIA = `${BASE}/media`;
 const ctx = {} as ExecutionContext;
+/** What a PNG and a JPEG start with: the media endpoint looks at the bytes. */
+const PNG = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+const JPEG = [0xff, 0xd8, 0xff, 0xe0];
 
 // --- base64url + DPoP proof helpers (real ES256 signatures, no mocking) ------
 
@@ -814,7 +817,7 @@ describe("@dwk/micropub media endpoint", () => {
     const form = new FormData();
     form.set(
       "file",
-      new File([new Uint8Array([1, 2, 3, 4])], "photo.png", {
+      new File([new Uint8Array(PNG)], "photo.png", {
         type: "image/png",
       }),
     );
@@ -837,7 +840,7 @@ describe("@dwk/micropub media endpoint", () => {
     expect(get.headers.get("content-type")).toBe("image/png");
     expect(get.headers.get("x-content-type-options")).toBe("nosniff");
     const bytes = new Uint8Array(await get.arrayBuffer());
-    expect(Array.from(bytes)).toEqual([1, 2, 3, 4]);
+    expect(Array.from(bytes)).toEqual(PNG);
   });
 
   it("serves an uploaded text/html blob as a non-executable download (stored-XSS guard)", async () => {
@@ -900,7 +903,7 @@ describe("@dwk/micropub media endpoint", () => {
     form.set("content", "with a photo");
     form.set(
       "photo",
-      new File([new Uint8Array([9, 9])], "p.jpg", { type: "image/jpeg" }),
+      new File([new Uint8Array(JPEG)], "p.jpg", { type: "image/jpeg" }),
     );
     const res = await handler(
       new Request(MICROPUB, {
@@ -935,7 +938,7 @@ describe("@dwk/micropub media endpoint", () => {
     form.set("content", "no auth");
     form.set(
       "photo",
-      new File([new Uint8Array([9, 9])], "p.jpg", { type: "image/jpeg" }),
+      new File([new Uint8Array(JPEG)], "p.jpg", { type: "image/jpeg" }),
     );
     // No Authorization header and no DPoP proof: authorization must fail…
     const res = await handler(
@@ -2367,7 +2370,7 @@ describe("@dwk/micropub proposed contacts", () => {
     form.set("name", "Photo Contact");
     form.set(
       "photo",
-      new File([new Uint8Array([8, 6, 7, 5, 3, 0, 9])], "photo.png", {
+      new File([new Uint8Array(PNG)], "photo.png", {
         type: "image/png",
       }),
     );
@@ -2569,7 +2572,7 @@ describe("@dwk/micropub media-endpoint extensions", () => {
 
   async function upload(
     handlerFn: typeof handler,
-    bytes: number[] = [1, 2, 3],
+    bytes: number[] = PNG,
     type = "image/png",
   ): Promise<Response> {
     const minted = await mintToken("media");
@@ -2680,7 +2683,7 @@ describe("@dwk/micropub media-endpoint extensions", () => {
     const key = res.headers.get("location")!.slice(`${MEDIA}/`.length);
     const record = await mediaStore.get(key);
     expect(record?.contentType).toBe("image/png");
-    expect(record?.sizeBytes).toBe(3);
+    expect(record?.sizeBytes).toBe(PNG.length);
   });
 
   it("still 201s a disabled-path upload when the metadata insert fails", async () => {
@@ -2724,6 +2727,87 @@ describe("@dwk/micropub media-endpoint extensions", () => {
     }
   });
 
+  // --- The type of an upload --------------------------------------------------
+
+  it("stores an upload with the type of its bytes, not the one the client names", async () => {
+    for (const [type, bytes, real, extension] of [
+      ["image/jpeg", PNG, "image/png", ".png"],
+      ["image/png", JPEG, "image/jpeg", ".jpg"],
+      ["image/jpg", JPEG, "image/jpeg", ".jpg"],
+      ["text/html", PNG, "image/png", ".png"],
+      ["", PNG, "image/png", ".png"],
+    ] as const) {
+      const res = await upload(handler, [...bytes], type);
+      expect(res.status).toBe(201);
+      const url = res.headers.get("location")!;
+      expect(url.endsWith(extension)).toBe(true);
+      const get = await handler(new Request(url), harness, ctx);
+      expect(get.headers.get("content-type")).toBe(real);
+      expect(get.headers.get("content-disposition")).toBeNull();
+      const key = url.slice(`${MEDIA}/`.length);
+      expect((await mediaStore.get(key))?.contentType).toBe(real);
+    }
+  });
+
+  it("400s a file that is not the media type the client names, and stores nothing", async () => {
+    for (const [type, bytes] of [
+      ["image/png", [1, 2, 3]],
+      ["image/png", []],
+      ["Image/PNG; x=1", [1, 2, 3]],
+      ["video/mp4", [0x25, 0x50, 0x44, 0x46]],
+    ] as const) {
+      const res = await upload(handler, [...bytes], type);
+      expect(res.status).toBe(400);
+      expect(((await res.json()) as { error: string }).error).toBe(
+        "invalid_request",
+      );
+    }
+    expect((await harness.MEDIA.list()).objects.length).toBe(0);
+    expect(await mediaStore.list({ limit: 10, offset: 0 })).toEqual([]);
+  });
+
+  it("keeps the client's type for a file that is no known media", async () => {
+    const pdf = [0x25, 0x50, 0x44, 0x46, 0x2d];
+    const res = await upload(handler, pdf, "application/pdf");
+    expect(res.status).toBe(201);
+    const url = res.headers.get("location")!;
+    const key = url.slice(`${MEDIA}/`.length);
+    expect(key).not.toContain(".");
+    expect((await mediaStore.get(key))?.contentType).toBe("application/pdf");
+    const get = await handler(new Request(url), harness, ctx);
+    expect(get.headers.get("content-disposition")).toBe("attachment");
+  });
+
+  it("400s a multipart create with a file of another type, and keeps none of its files", async () => {
+    const minted = await mintToken("create");
+    const form = new FormData();
+    form.set("h", "entry");
+    form.set("content", "two photos");
+    form.append(
+      "photo[]",
+      new File([new Uint8Array(PNG)], "a.png", { type: "image/png" }),
+    );
+    form.append(
+      "photo[]",
+      new File(["<html>"], "b.jpg", { type: "image/jpeg" }),
+    );
+    const res = await handler(
+      new Request(MICROPUB, {
+        method: "POST",
+        headers: await authHeaders(minted, "POST", MICROPUB),
+        body: form,
+      }),
+      harness,
+      ctx,
+    );
+    expect(res.status).toBe(400);
+    expect(
+      ((await res.json()) as { error_description: string }).error_description,
+    ).toContain('"b.jpg"');
+    expect((await harness.MEDIA.list()).objects.length).toBe(0);
+    expect(await mediaStore.list({ limit: 10, offset: 0 })).toEqual([]);
+  });
+
   // --- Enabled: advertisement and upload body --------------------------------
 
   it("advertises the media-endpoint extensions in q=config when enabled", async () => {
@@ -2752,8 +2836,8 @@ describe("@dwk/micropub media-endpoint extensions", () => {
   // --- Enabled: q=source at the media endpoint --------------------------------
 
   it("lists uploads newest-first with url, published, and mime_type", async () => {
-    const first = await upload(mediaExt, [1], "image/png");
-    const second = await upload(mediaExt, [2, 2], "image/jpeg");
+    const first = await upload(mediaExt, PNG, "image/png");
+    const second = await upload(mediaExt, JPEG, "image/jpeg");
     const firstUrl = first.headers.get("location")!;
     const secondUrl = second.headers.get("location")!;
     // Force distinct upload times for a deterministic order.
@@ -2777,8 +2861,8 @@ describe("@dwk/micropub media-endpoint extensions", () => {
   });
 
   it("paginates the media listing with limit and offset", async () => {
-    await upload(mediaExt, [1]);
-    await upload(mediaExt, [2]);
+    await upload(mediaExt);
+    await upload(mediaExt);
     const res = await mediaQuery("media", "q=source&limit=1&offset=1");
     const body = (await res.json()) as { items: unknown[] };
     expect(body.items.length).toBe(1);
@@ -2803,7 +2887,7 @@ describe("@dwk/micropub media-endpoint extensions", () => {
   });
 
   it("returns a single media object by url", async () => {
-    const uploaded = await upload(mediaExt, [7, 7], "image/png");
+    const uploaded = await upload(mediaExt, PNG, "image/png");
     const url = uploaded.headers.get("location")!;
     const res = await mediaQuery(
       "media",
@@ -2845,7 +2929,7 @@ describe("@dwk/micropub media-endpoint extensions", () => {
   });
 
   it("soft-deletes media into the trash prefix and undeletes it back", async () => {
-    const uploaded = await upload(mediaExt, [5, 5, 5], "image/png");
+    const uploaded = await upload(mediaExt, PNG, "image/png");
     const url = uploaded.headers.get("location")!;
     const key = url.slice(`${MEDIA}/`.length);
 
@@ -2891,11 +2975,11 @@ describe("@dwk/micropub media-endpoint extensions", () => {
   });
 
   it("resumes a mid-failure delete where the trash copy already exists", async () => {
-    const uploaded = await upload(mediaExt, [9], "image/png");
+    const uploaded = await upload(mediaExt, PNG, "image/png");
     const url = uploaded.headers.get("location")!;
     const key = url.slice(`${MEDIA}/`.length);
     // Simulate a crash between the trash copy and the live delete.
-    await harness.MEDIA.put(`.trash/${key}`, new Uint8Array([9]));
+    await harness.MEDIA.put(`.trash/${key}`, new Uint8Array(PNG));
     const res = await mediaAction("delete media", "delete", url);
     expect(res.status).toBe(204);
     expect(await harness.MEDIA.get(key)).toBeNull();
@@ -2929,7 +3013,7 @@ describe("@dwk/micropub media-endpoint extensions", () => {
   });
 
   it("never serves the trash prefix from the public GET route", async () => {
-    const uploaded = await upload(mediaExt, [3], "image/png");
+    const uploaded = await upload(mediaExt, PNG, "image/png");
     const url = uploaded.headers.get("location")!;
     const key = url.slice(`${MEDIA}/`.length);
     await mediaAction("delete media", "delete", url);
@@ -2948,7 +3032,7 @@ describe("@dwk/micropub media-endpoint extensions", () => {
     form.set("content", "with a photo");
     form.set(
       "photo",
-      new File([new Uint8Array([9, 9])], "p.jpg", { type: "image/jpeg" }),
+      new File([new Uint8Array(JPEG)], "p.jpg", { type: "image/jpeg" }),
     );
     const res = await mediaExt(
       new Request(MICROPUB, {
@@ -3013,11 +3097,11 @@ describe("@dwk/micropub media-endpoint extensions", () => {
       form.set("content", "two photos");
       form.append(
         "photo[]",
-        new File([new Uint8Array([1])], "a.png", { type: "image/png" }),
+        new File([new Uint8Array(PNG)], "a.png", { type: "image/png" }),
       );
       form.append(
         "photo[]",
-        new File([new Uint8Array([2])], "b.jpg", { type: "image/jpeg" }),
+        new File([new Uint8Array(JPEG)], "b.jpg", { type: "image/jpeg" }),
       );
       const res = await mediaExt(
         new Request(MICROPUB, {

@@ -276,14 +276,17 @@ describe("@dwk/micropub action logging", () => {
   });
 });
 
+/** What a PNG starts with. */
+const PNG = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+
 describe("@dwk/micropub media logging", () => {
-  it("logs media.stored on a successful upload", async () => {
+  it("logs media.stored with the type that was found", async () => {
     const { logger, handler } = build();
     const minted = await mintToken("media");
     const form = new FormData();
     form.append(
       "file",
-      new File([new Uint8Array([1, 2, 3])], "x.png", { type: "image/png" }),
+      new File([new Uint8Array(PNG)], "x.jpg", { type: "image/jpeg" }),
     );
     const res = await handler(
       new Request(MEDIA, {
@@ -298,6 +301,26 @@ describe("@dwk/micropub media logging", () => {
     const rec = find(logger.records, MicropubLogEvent.MediaStored);
     expect(rec?.level).toBe("info");
     expect(rec?.fields).toMatchObject({ contentType: "image/png" });
+  });
+
+  it("logs the refusal of a file that is not of the type the client named", async () => {
+    const { logger, handler } = build();
+    const minted = await mintToken("media");
+    const form = new FormData();
+    form.append("file", new File(["text"], "x.png", { type: "image/png" }));
+    const res = await handler(
+      new Request(MEDIA, {
+        method: "POST",
+        headers: await authHeaders(minted, "POST", MEDIA),
+        body: form,
+      }),
+      harness,
+      ctx,
+    );
+    expect(res.status).toBe(400);
+    const rec = find(logger.records, MicropubLogEvent.RequestRejected);
+    expect(rec?.level).toBe("warn");
+    expect(rec?.fields).toMatchObject({ reason: "media_type_mismatch" });
   });
 
   it("logs the D1 failure and does not leak its message to the client", async () => {
@@ -315,8 +338,8 @@ describe("@dwk/micropub media logging", () => {
     const form = new FormData();
     form.append(
       "file",
-      new File([new Uint8Array([1, 2, 3])], "test.jpg", {
-        type: "image/jpeg",
+      new File([new Uint8Array(PNG)], "test.png", {
+        type: "image/png",
       }),
     );
 

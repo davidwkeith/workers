@@ -26,13 +26,13 @@ export const MicropubLogEvent = {
   AuthRejected: "micropub.auth.rejected",
   /**
    * A well-formed-but-invalid request was rejected before any mutation (bad
-   * body, oversized media, missing `url`, unsupported query/action). Field:
-   * `reason`.
+   * body, oversized media, media that is not of the type the client named,
+   * missing `url`, unsupported query/action). Field: `reason`.
    */
   RequestRejected: "micropub.request.rejected",
   /** A create/update/delete/undelete action completed. Field: `action`. */
   ActionCompleted: "micropub.action.completed",
-  /** A media upload was streamed to R2. */
+  /** A media upload was streamed to R2. Field: `contentType`, as stored. */
   MediaStored: "micropub.media.stored",
   /**
    * A media blob was soft-deleted into the trash prefix

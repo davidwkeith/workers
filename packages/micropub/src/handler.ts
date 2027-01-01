@@ -68,13 +68,19 @@ import {
 } from "./auth.js";
 import {
   createMicropubMediaStore,
-  MEDIA_EXTENSIONS,
   MediaValidationError,
   mediaKeyFromUrl,
   mediaTrashKey,
   parseMediaSourceParams,
   type MediaRecord,
 } from "./media.js";
+import {
+  isMediaType,
+  MEDIA_EXTENSIONS,
+  mediaTypeEssence,
+  SNIFF_BYTES,
+  sniffMediaType,
+} from "./media-type.js";
 import {
   ownFediverseCopies,
   retractFediverseCopies,
@@ -411,7 +417,7 @@ async function foldUploadedMedia(
           `file "${file.name}" exceeds the ${config.maxMediaBytes}-byte limit`,
         );
       }
-      const url = await storeMedia(file, env, config);
+      const { url } = await storeMedia(file, env, config);
       storedUrls.push(url);
       const prop = field.endsWith("[]") ? field.slice(0, -2) : field;
       (properties[prop] ??= []).push(url);
@@ -444,12 +450,10 @@ async function foldUploadedMedia(
 // --- Media ------------------------------------------------------------------
 
 /**
- * Content types safe to serve inline with their declared type — the media this
- * endpoint exists for. Anything else (notably `text/html`, `image/svg+xml`, …)
- * is served as an opaque `application/octet-stream` attachment so a `media`-scope
- * client cannot upload active content that renders as stored XSS on this origin.
+ * The client named a type that this endpoint serves inline, and the file is of
+ * none of these types. That file is not stored.
  */
-const SAFE_INLINE_TYPES = new Set(Object.keys(MEDIA_EXTENSIONS));
+class MediaTypeError extends Error {}
 
 /**
  * The `micropub_media` metadata insert failed after a successful R2 write
@@ -459,7 +463,13 @@ const SAFE_INLINE_TYPES = new Set(Object.keys(MEDIA_EXTENSIONS));
 class MediaMetadataError extends Error {}
 
 /**
- * Stream a file to R2 under a random key and return its public media URL.
+ * Stream a file to R2 under a random key and return its public media URL and
+ * its stored content type.
+ *
+ * The type, and the extension of the key, come from the first bytes of the
+ * file. Only a file that is no known media keeps the type that the client
+ * named, and is then served as a download; if the client named a known media
+ * type for it, this throws {@link MediaTypeError}.
  *
  * Every stored blob also gets a `micropub_media` metadata row, regardless of
  * `extensions.proposed` (invisible to clients; avoids a listing history gap
@@ -473,10 +483,18 @@ async function storeMedia(
   file: File,
   env: MicropubEnv,
   config: ResolvedConfig,
-): Promise<string> {
-  const ext = MEDIA_EXTENSIONS[file.type] ?? "";
-  const key = `${crypto.randomUUID()}${ext}`;
-  const contentType = file.type || "application/octet-stream";
+): Promise<{ readonly url: string; readonly contentType: string }> {
+  const found = sniffMediaType(
+    new Uint8Array(await file.slice(0, SNIFF_BYTES).arrayBuffer()),
+  );
+  const declared = mediaTypeEssence(file.type);
+  if (!found && isMediaType(declared)) {
+    throw new MediaTypeError(
+      `file "${file.name}" is sent as ${declared}, but its first bytes match no supported media type`,
+    );
+  }
+  const key = `${crypto.randomUUID()}${found ? MEDIA_EXTENSIONS[found] : ""}`;
+  const contentType = found ?? (file.type || "application/octet-stream");
   await env.MEDIA.put(key, file.stream(), {
     httpMetadata: { contentType },
   });
@@ -503,7 +521,18 @@ async function storeMedia(
     }
     emit(config, "warn", MicropubLogEvent.MediaMetadataFailed, {});
   }
-  return `${config.mediaEndpoint}/${key}`;
+  return { url: `${config.mediaEndpoint}/${key}`, contentType };
+}
+
+/** The `400` for a file that is not of the type the client named. */
+function mediaTypeRefused(
+  err: MediaTypeError,
+  config: ResolvedConfig,
+): Response {
+  emit(config, "warn", MicropubLogEvent.RequestRejected, {
+    reason: "media_type_mismatch",
+  });
+  return error("invalid_request", err.message, 400);
 }
 
 /** Handle `POST` to the media endpoint: authorize, then store the upload. */
@@ -570,18 +599,18 @@ async function handleMediaUpload(
     );
   }
   if (file.size > config.maxMediaBytes) return tooLarge();
-  let url: string;
+  let stored: Awaited<ReturnType<typeof storeMedia>>;
   try {
-    url = await storeMedia(file, env, config);
+    stored = await storeMedia(file, env, config);
   } catch (err) {
+    if (err instanceof MediaTypeError) return mediaTypeRefused(err, config);
     if (err instanceof MediaMetadataError) {
       return error("server_error", err.message, 500);
     }
     throw err;
   }
-  emit(config, "info", MicropubLogEvent.MediaStored, {
-    contentType: file.type || "application/octet-stream",
-  });
+  const { url, contentType } = stored;
+  emit(config, "info", MicropubLogEvent.MediaStored, { contentType });
   if (config.extensions.proposed) {
     await pruneExpiredMediaRows(env, config);
     // Upstream Response-from-Media-Endpoint minimum: mirror the authoritative
@@ -857,16 +886,12 @@ async function handleMediaGet(
   const headers = new Headers(CORS_HEADERS);
   object.writeHttpMetadata(headers);
   headers.set("etag", object.httpEtag);
-  // The stored content type is client-controlled (from the upload). Never let
+  // The stored content type can be the client's (from the upload). Never let
   // the browser sniff, and only serve known media types inline; force anything
   // else (e.g. an uploaded `text/html`) to download as an opaque blob so it
   // cannot execute as script on this origin.
   headers.set("x-content-type-options", "nosniff");
-  const baseType = (headers.get("content-type") ?? "")
-    .split(";")[0]
-    ?.trim()
-    .toLowerCase();
-  if (!baseType || !SAFE_INLINE_TYPES.has(baseType)) {
+  if (!isMediaType(mediaTypeEssence(headers.get("content-type") ?? ""))) {
     headers.set("content-type", "application/octet-stream");
     headers.set("content-disposition", "attachment");
   }
@@ -1356,6 +1381,7 @@ async function handleAction(
         });
         return error("invalid_request", err.message, 400);
       }
+      if (err instanceof MediaTypeError) return mediaTypeRefused(err, config);
       if (err instanceof MediaMetadataError) {
         return error("server_error", err.message, 500);
       }

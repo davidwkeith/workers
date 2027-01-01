@@ -387,6 +387,38 @@ URI/parameter validation, malformed-query HTTP errors, disabled-group
 non-advertisement, store ordering/pagination, and missing store/binding startup
 failures.
 
+### Type of an upload
+
+A file's type comes from its first bytes, not from what the client says. This is
+the same for a file at the media endpoint and a file in a multipart create
+(`src/media-type.ts`). The byte patterns are those of the
+[WHATWG MIME Sniffing standard][mimesniff], for the types that the endpoint
+serves inline: JPEG, PNG, GIF, WebP, AVIF, MP4 and MP3.
+
+| First bytes   | Type the client names | Result                                                                                |
+| ------------- | --------------------- | ------------------------------------------------------------------------------------- |
+| one of these  | any, or none          | stored with the type that was found, and its extension                                |
+| none of these | one of these          | `400 invalid_request`, not stored; a multipart create makes no post and keeps no file |
+| none of these | another one, or none  | stored with the client's type (or `application/octet-stream`) and no extension        |
+
+A file of the last row is always served as an `application/octet-stream`
+download. Files that were stored before this rule keep their type.
+
+There are three differences from the standard, because a file that matches
+nothing can be refused here:
+
+- **AVIF** is not in the standard. It is found by an `avif` or `avis` brand in
+  the `ftyp` box.
+- **MP4:** the standard looks only for a brand that starts with `mp4`. A main
+  brand of `isom`, `iso2` to `iso9`, `avc1` or `M4V ` is accepted too. A HEIC
+  or HEIF picture is not an MP4, even with an `mp4` brand. A QuickTime file is
+  not one either.
+- **MP3 with no ID3 tag:** the frame length is calculated as the MP3 format
+  says. The standard's text has the two tables of bit rates the wrong way round,
+  so an ordinary MP3 would not match.
+
+[mimesniff]: https://mimesniff.spec.whatwg.org/
+
 ### Proposed media-endpoint extensions
 
 This is the design for issue #363 (roadmap #354), now **implemented** (media

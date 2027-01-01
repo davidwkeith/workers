@@ -54,7 +54,9 @@ The handler fails loudly at startup if any of these are missing:
   bodies — the latter folds uploaded files (e.g. `photo`) into the post.
 - **Update** (JSON `replace`/`add`/`delete`), **delete**, and **undelete**
   (soft, reversible).
-- **Media endpoint**: streams uploads to R2 and serves them back.
+- **Media endpoint**: streams uploads to R2 and serves them back. The type comes
+  from the file's first bytes; a file that is not the picture, video or sound
+  that the client says is refused with `400`.
 - **Queries**: `q=config`, `q=source` (with a `properties[]` filter), and
   `q=syndicate-to`.
 - **Opt-in Contacts** (`q=contact`): a private h-card address book with

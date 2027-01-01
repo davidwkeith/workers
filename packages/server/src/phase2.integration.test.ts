@@ -332,9 +332,11 @@ describe("Phase 2 — IndieWeb trio + discovery on the shims", () => {
   it("uploads media that lands on disk and serves it back", async () => {
     const minted = await mintToken(env, "media");
     const form = new FormData();
+    // The media endpoint refuses a PNG that does not start as one.
+    const png = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
     form.set(
       "file",
-      new File([new Uint8Array([1, 2, 3, 4])], "photo.png", {
+      new File([new Uint8Array(png)], "photo.png", {
         type: "image/png",
       }),
     );
@@ -356,9 +358,7 @@ describe("Phase 2 — IndieWeb trio + discovery on the shims", () => {
     const got = await fetch(`${base}${path}`);
     expect(got.status).toBe(200);
     expect(got.headers.get("content-type")).toBe("image/png");
-    expect(Array.from(new Uint8Array(await got.arrayBuffer()))).toEqual([
-      1, 2, 3, 4,
-    ]);
+    expect(Array.from(new Uint8Array(await got.arrayBuffer()))).toEqual(png);
   });
 
   it("accepts a Webmention (sync path) and enqueues verification", async () => {
