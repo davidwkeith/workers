@@ -281,6 +281,26 @@ describe("fetchFeed", () => {
     });
     expect(result?.entries[0]?.name).toBe("X");
   });
+
+  it("keeps the accents of a feed or page that is not UTF-8", async () => {
+    const title = async (body: string, type: string) => {
+      const bytes = Uint8Array.from(body, (c) => c.charCodeAt(0));
+      const doFetch: FetchLike = async () =>
+        new Response(bytes, { headers: { "content-type": type } });
+      const result = await fetchFeed("https://blog.example/feed", {
+        fetch: doFetch,
+      });
+      return result?.entries[0]?.name;
+    };
+    const rss =
+      `<?xml version="1.0" encoding="ISO-8859-1"?><rss version="2.0"><channel>` +
+      `<item><guid>a</guid><title>\x93Caf\xe9\x94</title></item></channel></rss>`;
+    expect(await title(rss, "application/rss+xml")).toBe("“Café”");
+    const page =
+      `<meta charset="shift_jis"><div class="h-entry">` +
+      `<a class="u-url" href="/x"></a><p class="p-name">\x93\xfa\x96\x7b</p></div>`;
+    expect(await title(page, "text/html")).toBe("日本");
+  });
 });
 
 describe("fetchAllowedHosts (local-dev opt-in, issue #257)", () => {

@@ -12,6 +12,7 @@
  * @packageDocumentation
  */
 
+import { decodeText } from "./encoding.js";
 import { DEFAULT_TIMEOUT_MS } from "./safe-fetch.js";
 
 /** Tunables for {@link readBodyCapped} / {@link readBytesCapped}. */
@@ -132,7 +133,10 @@ export function limitRequestBody(request: Request, maxBytes: number): Request {
 }
 
 /**
- * Read a response body as text, refusing bodies larger than `maxBytes`.
+ * Read a response body as text, refusing bodies larger than `maxBytes`. The
+ * text is in the encoding that the response or the document names (see
+ * `spec/packages/safe-fetch.md`). Use {@link readBytesCapped} for a body that is
+ * always UTF-8, whatever its `Content-Type` says.
  * Returns `null` when the body is too large, too slow or cannot be read.
  */
 export async function readBodyCapped(
@@ -148,7 +152,7 @@ export async function readBodyCapped(
   if (bytes === null) {
     return null;
   }
-  return new TextDecoder().decode(bytes);
+  return decodeText(bytes, response.headers.get("content-type"));
 }
 
 /**
