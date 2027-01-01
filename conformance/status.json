@@ -269,8 +269,8 @@
             },
             "fedify": {
               "status": "passing",
-              "report": "https://github.com/davidwkeith/workers/actions/runs/52952458838",
-              "lastRun": "2026-12-31T11:01:11Z"
+              "report": "https://github.com/davidwkeith/workers/actions/runs/53087429729",
+              "lastRun": "2027-01-01T04:18:46Z"
             },
             "pixelfed": {
               "status": "passing",
@@ -420,8 +420,8 @@
       "suites": {
         "remotestorage-api-test-suite": {
           "status": "passing",
-          "report": "https://github.com/davidwkeith/workers/actions/runs/52952469879",
-          "lastRun": "2026-12-31T11:01:20Z",
+          "report": "https://github.com/davidwkeith/workers/actions/runs/53087431612",
+          "lastRun": "2027-01-01T04:19:25Z",
           "targets": {
             "node": {
               "status": "pending",
