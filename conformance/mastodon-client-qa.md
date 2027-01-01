@@ -375,7 +375,29 @@ Tusky:
 - [ ] Clear all notifications. They do not come back after a restart of the app,
       and the replies are still in the threads.
 
-## Notification policy and requests (not run yet)
+## Version 4.3.0 in real apps (2026-12-31 Ice Cubes and Phanpy, dwk.io)
+
+Not a full run of this procedure: the owner used the apps on a live site that reports
+version 4.3.0, and looked only at the notifications. All four steps passed:
+
+- [x] Ice Cubes, after a restart: the likes of one post share one line, and no line
+      shows two times.
+- [x] Ice Cubes: the filter settings in the notifications open, and each one is on
+      "accept".
+- [x] Phanpy: sign in, open the notifications, and open a group. All its accounts show.
+- [x] Phanpy: the notification filter opens with no error.
+
+The link timeline is not tested. Ice Cubes opens it only from a trending link, and the
+site has none.
+
+The steps did not test a filter that is on, a request, a new notification in an open
+app, or the dot on the bell of Phanpy. The next two sections have those.
+
+## Notification policy and requests (run in part)
+
+On 2026-12-31 the settings opened in the two apps (see
+[the run](#version-430-in-real-apps-2026-12-31-ice-cubes-and-phanpy-dwkio)). The steps
+below are not run yet.
 
 In Ice Cubes, open the filter settings in the notifications. An app shows them only
 when the site reports version 4.3.0 or later. Do it again in Phanpy.
@@ -389,7 +411,11 @@ when the site reports version 4.3.0 or later. Do it again in Phanpy.
 - [ ] Set the policy to "drop" and like a post from a third account: it shows nowhere.
 - [ ] Set all settings back to "accept".
 
-## Grouped notifications (not run yet)
+## Grouped notifications (run in part)
+
+On 2026-12-31 the groups showed correctly in Ice Cubes and Phanpy (see
+[the run](#version-430-in-real-apps-2026-12-31-ice-cubes-and-phanpy-dwkio)). A step
+below without a mark is not run yet.
 
 Ice Cubes, Phanpy and the official Mastodon apps use the groups for their list when the
 site reports version 4.3.0 or later. An app that was open before the upgrade can need a
@@ -407,7 +433,7 @@ From two other accounts:
 - [ ] Scroll to the end of the list: no line shows two times.
 - [ ] Like the post from a third account and pull to refresh: the line goes to the
       top, with three accounts.
-- [ ] In Phanpy, open a group: all its accounts show.
+- [x] In Phanpy, open a group: all its accounts show. (2026-12-31, dwk.io)
 - [ ] Leave Ice Cubes open on the list, and like the post from a fourth account: the
       account comes into the same line, and no second line shows.
 - [ ] In Phanpy, open the notifications, and go back to the home timeline: the dot on
@@ -565,12 +591,12 @@ lists each call that is not supported.
 
 ## Result
 
-|                    |                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Overall result     | ☐ Tusky passing (2026-07-27). Ice Cubes **failing** since 2026-12-24: sign-in and home work, five other views do not (see Quirks above). Its first run on 2026-07-23 passed steps 1 to 3                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| Run date           | 2026-07-23 (Ice Cubes); 2026-07-27 (Tusky); 2026-12-24 (Ice Cubes on iPhone, not a full run)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| Tester             | David W. Keith                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| Notes / follow-ups | Server-side preflight all green. Pixelfed app rejected the instance at its own preflight — root-caused to its Pixelfed-server-only gate and descoped (see Scope; re-confirmed still accurate 2026-07-27). Ice Cubes substituted; its first run surfaced three quirks (see Quirks above), fixed in #388, redeployed, and all three steps then passed end-to-end (re-login required — Ice Cubes caches the login-time account entity, so the stale epoch join date persisted until sign-out/sign-in). Tusky run (2026-07-27, issue #449) against an Android emulator (arm64 AVD, `system-images;android-34;google_apis;arm64-v8a`, Tusky v29.0 sideloaded from GitHub releases) passed all three steps end-to-end with no code changes needed; the only finding (missing avatar) is expected behavior, not a bug — see Quirks above. |
+|                    |                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Overall result     | ☐ Tusky passing (2026-07-27). Ice Cubes **failing** since 2026-12-24: sign-in and home work, five other views do not (see Quirks above). Its first run on 2026-07-23 passed steps 1 to 3                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| Run date           | 2026-07-23 (Ice Cubes); 2026-07-27 (Tusky); 2026-12-24 (Ice Cubes on iPhone, not a full run); 2026-12-31 (Ice Cubes and Phanpy on dwk.io, only the notifications)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| Tester             | David W. Keith                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| Notes / follow-ups | Server-side preflight all green. Pixelfed app rejected the instance at its own preflight — root-caused to its Pixelfed-server-only gate and descoped (see Scope; re-confirmed still accurate 2026-07-27). Ice Cubes substituted; its first run surfaced three quirks (see Quirks above), fixed in #388, redeployed, and all three steps then passed end-to-end (re-login required — Ice Cubes caches the login-time account entity, so the stale epoch join date persisted until sign-out/sign-in). Tusky run (2026-07-27, issue #449) against an Android emulator (arm64 AVD, `system-images;android-34;google_apis;arm64-v8a`, Tusky v29.0 sideloaded from GitHub releases) passed all three steps end-to-end with no code changes needed; the only finding (missing avatar) is expected behavior, not a bug — see Quirks above. The run of 2026-12-31 passed its four steps on notifications; it did not open the views that failed on 2026-12-24, so the overall result of Ice Cubes does not change. |
 
 ## Recording the result
 
