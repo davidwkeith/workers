@@ -121,6 +121,28 @@ of it on the same origin.
 An authorization with no scope gives no access token (`invalid_scope`): it is a
 sign-in only, which the client finishes at the authorization endpoint.
 
+### Client ID Metadata Documents (opt-in)
+
+By default, a `redirect_uri` must be on the origin of the `client_id`. With
+`clientIdMetadataDocuments: true`, the server reads the JSON
+[metadata document](https://datatracker.ietf.org/doc/html/draft-ietf-oauth-client-id-metadata-document)
+at the `client_id`, and accepts only an address that its `redirect_uris` lists. On
+`127.0.0.1`, `[::1]` and `localhost` the port can differ. A client that
+publishes no document keeps the same-origin rule.
+
+```ts
+createIndieAuth({
+  // ...
+  clientIdMetadataDocuments: true,
+});
+```
+
+[MCP](https://modelcontextprotocol.io/specification/latest/basic/authorization/client-registration)
+apps such as Claude sign in this way, and only when the metadata has
+`client_id_metadata_document_supported`, which this option adds. The fetch goes
+through [`@dwk/safe-fetch`](../safe-fetch). A `redirectUriPolicy` of your own replaces
+this check.
+
 ### Bearer tokens (opt-in)
 
 Every token is DPoP-bound by default. For IndieWeb clients that predate DPoP,

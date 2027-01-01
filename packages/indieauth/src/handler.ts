@@ -169,7 +169,7 @@ async function handleAuthorizationGet(
       "`client_id` must be a valid URL without a fragment",
     );
   }
-  if (!isHttpUrl(redirectUri)) {
+  if (!isHttpUrl(redirectUri, config.clientIdMetadataDocuments)) {
     emit(config, "warn", IndieAuthLogEvent.AuthorizeRejected, {
       reason: "redirect_uri_invalid",
       clientHost: hostFromUrl(clientId),
@@ -782,8 +782,12 @@ function isWellFormedResource(resource: string): boolean {
  * check here: WHATWG URL parsing always yields at least a `/` path for an
  * `http(s)` URL, and the spec treats `/` as a valid path, so the constraint is
  * satisfied by construction.
+ *
+ * `allowLocalhost` also takes `http://localhost`, for a `redirect_uri` that a
+ * client metadata document must list. Without a document, the redirect policy
+ * refuses it: no `client_id` is on that origin.
  */
-function isHttpUrl(value: string): boolean {
+function isHttpUrl(value: string, allowLocalhost = false): boolean {
   try {
     const url = new URL(value);
     if (url.hash !== "") return false;
@@ -798,7 +802,12 @@ function isHttpUrl(value: string): boolean {
       /^\d{1,3}(\.\d{1,3}){3}$/.test(url.hostname);
     if (isIpLiteral && !isLoopbackHost(url.hostname)) return false;
     if (url.protocol === "https:") return true;
-    if (url.protocol === "http:") return isLoopbackHost(url.hostname);
+    if (url.protocol === "http:") {
+      return (
+        isLoopbackHost(url.hostname) ||
+        (allowLocalhost && url.hostname === "localhost")
+      );
+    }
     return false;
   } catch {
     return false;

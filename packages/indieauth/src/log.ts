@@ -41,6 +41,11 @@ export const IndieAuthLogEvent = {
   /** A token was revoked at the revocation endpoint. */
   TokenRevoked: "indieauth.token.revoked",
   /**
+   * The `client_id` is on a host that the server must not fetch from, or its
+   * address redirects. Fields: those of `@dwk/safe-fetch`.
+   */
+  ClientDocumentBlocked: "indieauth.client_document.blocked",
+  /**
    * An unexpected exception escaped route dispatch (e.g. a D1 failure) instead
    * of being reported as a structured rejection. Field: `message` (the
    * exception's message, logged only — never returned to the client).

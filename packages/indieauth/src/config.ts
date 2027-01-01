@@ -7,6 +7,9 @@
  */
 
 import { noopLogger, noopMetrics, type Logger, type Metrics } from "@dwk/log";
+import type { FetchLike } from "@dwk/safe-fetch";
+
+import { isClientRedirect } from "./client-document.js";
 
 /** DPoP proof signing algorithms advertised in the metadata document. */
 export const DPOP_SIGNING_ALG_VALUES_SUPPORTED = [
@@ -135,9 +138,27 @@ export interface IndieAuthConfig {
   readonly authorizationCodeLifetimeSeconds?: number;
   /**
    * Redirect-URI policy. Defaults to same-origin as `client_id`, the IndieAuth
-   * baseline when no client metadata is registered.
+   * baseline when no client metadata is registered, or, with
+   * {@link clientIdMetadataDocuments}, to the client's own list. A policy here
+   * replaces both, so it must read the document itself.
    */
   readonly redirectUriPolicy?: RedirectUriPolicy;
+  /**
+   * Opt in to OAuth Client ID Metadata Documents, which MCP clients need. The
+   * server fetches the JSON document at each `https` `client_id`, and accepts
+   * only a `redirect_uri` that it lists, for a native app also one at
+   * `http://localhost`. A client without a document keeps the same-origin rule.
+   * The metadata advertises `client_id_metadata_document_supported`. Off by
+   * default: no request makes the server fetch.
+   */
+  readonly clientIdMetadataDocuments?: boolean;
+  /** `fetch` for these documents; defaults to the global one. */
+  readonly fetch?: FetchLike;
+  /**
+   * Exact `host[:port]` entries that the document fetch may reach although they
+   * are not public, for local development and tests.
+   */
+  readonly fetchAllowedHosts?: readonly string[];
   /**
    * Policy gating which RFC 8707 `resource` indicators may audience-restrict an
    * issued token. Defaults to accepting any well-formed resource URI; deployers
@@ -187,6 +208,7 @@ export interface ResolvedConfig {
   readonly accessTokenLifetimeSeconds: number;
   readonly authorizationCodeLifetimeSeconds: number;
   readonly redirectUriPolicy: RedirectUriPolicy;
+  readonly clientIdMetadataDocuments: boolean;
   readonly resourceIndicatorPolicy: ResourceIndicatorPolicy;
   readonly approveAuthorization: ApproveAuthorization;
   /** The resolved Bearer-token policy; absent when Bearer tokens are off. */
@@ -290,6 +312,21 @@ export function resolveConfig(config: IndieAuthConfig): ResolvedConfig {
     scopesSupported,
   );
 
+  const logger = config.logger ?? noopLogger;
+  const metrics = config.metrics ?? noopMetrics;
+  const clientIdMetadataDocuments = config.clientIdMetadataDocuments ?? false;
+  const defaultRedirectPolicy: RedirectUriPolicy = clientIdMetadataDocuments
+    ? (clientId, redirectUri) =>
+        isClientRedirect(clientId, redirectUri, {
+          fetch: config.fetch ?? ((input, init) => fetch(input, init)),
+          ...(config.fetchAllowedHosts
+            ? { fetchAllowedHosts: config.fetchAllowedHosts }
+            : {}),
+          logger,
+          metrics,
+        })
+    : sameOriginRedirect;
+
   const introspectionEndpoint =
     config.introspectionEndpoint ?? `${origin}/introspect`;
   const introspection = config.authorizeIntrospection
@@ -316,13 +353,14 @@ export function resolveConfig(config: IndieAuthConfig): ResolvedConfig {
     authorizationCodeLifetimeSeconds:
       config.authorizationCodeLifetimeSeconds ??
       DEFAULT_AUTHORIZATION_CODE_LIFETIME_SECONDS,
-    redirectUriPolicy: config.redirectUriPolicy ?? sameOriginRedirect,
+    redirectUriPolicy: config.redirectUriPolicy ?? defaultRedirectPolicy,
+    clientIdMetadataDocuments,
     resourceIndicatorPolicy:
       config.resourceIndicatorPolicy ?? acceptAnyResource,
     approveAuthorization: config.approveAuthorization,
     ...(bearerTokens ? { bearerTokens } : {}),
-    logger: config.logger ?? noopLogger,
-    metrics: config.metrics ?? noopMetrics,
+    logger,
+    metrics,
   };
 }
 

@@ -73,6 +73,18 @@ redirect to an external IdP, …).
   downgrade. `verifyAccessToken` accepts a token without `cnf`; each resource
   server decides whether to (`acceptBearerTokens` in micropub/microsub, never
   in `@dwk/mcp`).
+- **Client ID Metadata Documents** ([draft](https://datatracker.ietf.org/doc/html/draft-ietf-oauth-client-id-metadata-document);
+  [IndieAuth § Client Information Discovery](https://indieauth.spec.indieweb.org/)),
+  opt-in via `clientIdMetadataDocuments`, because each authorization request then makes
+  the server fetch the `client_id`. The fetch MUST go through `@dwk/safe-fetch`, with
+  no redirect and a 64 KiB limit. A JSON document MUST have the same `client_id`, and its
+  `redirect_uris` MUST list the `redirect_uri`, compared after URL normalization. On a
+  loopback host (`127.0.0.1`, `[::1]`, `localhost`, `http` only) the port is not compared
+  (RFC 8252 §7.3). `http://localhost` is accepted only this way. When there is no JSON
+  document, the `redirect_uri` MUST be on the origin of the `client_id`, as without the
+  option. The metadata then has `client_id_metadata_document_supported: true`, which
+  [MCP clients](https://modelcontextprotocol.io/specification/latest/basic/authorization/client-registration)
+  look for. A deployer's own `redirectUriPolicy` replaces the check.
 - **Token introspection** (RFC 7662; [IndieAuth §6.1](https://indieauth.spec.indieweb.org/#access-token-verification)),
   opt-in via `authorizeIntrospection(request)`: IndieAuth requires the endpoint
   to demand authorization, so it is served (default `/introspect`) and

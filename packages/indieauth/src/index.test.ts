@@ -1647,3 +1647,155 @@ describe("@dwk/indieauth token introspection (RFC 7662, IndieAuth §6.1)", () =>
     }
   });
 });
+
+describe("@dwk/indieauth client ID metadata documents", () => {
+  const CLAUDE_CODE = "https://claude.ai/oauth/claude-code-client-metadata";
+  const document = {
+    client_id: CLAUDE_CODE,
+    client_name: "Claude Code",
+    redirect_uris: ["http://localhost/callback", "http://127.0.0.1/callback"],
+  };
+
+  /** Starts a sign-in where the address of the client has `body`. */
+  async function authorize(
+    clientId: string,
+    redirectUri: string,
+    body: () => Response | Promise<Response>,
+    extra: Partial<IndieAuthConfig> = {},
+  ) {
+    const fetched: string[] = [];
+    const handler = createIndieAuth({
+      ...baseConfig(() => ({ me: ME })),
+      clientIdMetadataDocuments: true,
+      fetch: async (input) => {
+        fetched.push(String(input));
+        return body();
+      },
+      ...extra,
+    });
+    const url = new URL(await authorizeUrl(await s256(CODE_VERIFIER)));
+    url.searchParams.set("client_id", clientId);
+    url.searchParams.set("redirect_uri", redirectUri);
+    const res = await handler(
+      new Request(url, { redirect: "manual" }),
+      harness,
+      ctx,
+    );
+    return {
+      status: res.status,
+      location: res.headers.get("location"),
+      fetched,
+    };
+  }
+
+  it("is advertised only when it is on", async () => {
+    const read = async (clientIdMetadataDocuments: boolean) => {
+      const handler = createIndieAuth({
+        ...baseConfig(() => ({ me: ME })),
+        clientIdMetadataDocuments,
+      });
+      const res = await handler(
+        new Request(`${BASE}/.well-known/oauth-authorization-server`),
+        harness,
+        ctx,
+      );
+      return (await res.json()) as Record<string, unknown>;
+    };
+    expect(await read(true)).toMatchObject({
+      client_id_metadata_document_supported: true,
+      token_endpoint_auth_methods_supported: ["none"],
+    });
+    expect(await read(false)).not.toHaveProperty(
+      "client_id_metadata_document_supported",
+    );
+  });
+
+  it("sends the code to a listed loopback address on any port", async () => {
+    for (const redirectUri of [
+      "http://localhost:3118/callback",
+      "http://127.0.0.1:50000/callback",
+    ]) {
+      const { status, location, fetched } = await authorize(
+        CLAUDE_CODE,
+        redirectUri,
+        () => Response.json(document),
+      );
+      expect(status, redirectUri).toBe(302);
+      expect(location!.startsWith(`${redirectUri}?code=`)).toBe(true);
+      expect(fetched).toEqual([CLAUDE_CODE]);
+    }
+  });
+
+  it("refuses an address that the document does not list, also on the client's origin", async () => {
+    for (const redirectUri of [
+      "http://localhost:3118/other",
+      "https://localhost:3118/callback",
+      "http://localhost.evil.example/callback",
+      "https://evil.example/callback",
+      "https://claude.ai/callback",
+    ]) {
+      const { status } = await authorize(CLAUDE_CODE, redirectUri, () =>
+        Response.json(document),
+      );
+      expect(status, redirectUri).toBe(400);
+    }
+  });
+
+  it("refuses a document for another client, or without a list", async () => {
+    for (const body of [
+      { ...document, client_id: "https://other.example/client" },
+      { ...document, redirect_uris: undefined },
+      { ...document, redirect_uris: [1, "not a url"] },
+    ]) {
+      const { status } = await authorize(
+        CLAUDE_CODE,
+        "http://localhost:3118/callback",
+        () => Response.json(body),
+      );
+      expect(status).toBe(400);
+    }
+  });
+
+  it("keeps the same-origin rule for a client without a document", async () => {
+    const none = [
+      () =>
+        new Response("<html></html>", {
+          headers: { "content-type": "text/html" },
+        }),
+      () => new Response(null, { status: 404 }),
+      () => Promise.reject(new TypeError("no network")),
+    ];
+    for (const body of none) {
+      expect((await authorize(CLIENT_ID, REDIRECT_URI, body)).status).toBe(302);
+      for (const redirectUri of [
+        "https://evil.example/cb",
+        "http://localhost:3118/callback",
+      ]) {
+        expect((await authorize(CLIENT_ID, redirectUri, body)).status).toBe(
+          400,
+        );
+      }
+    }
+  });
+
+  it("never fetches from a private host", async () => {
+    const { status, fetched } = await authorize(
+      "https://internal.localhost/client",
+      "http://localhost:3118/callback",
+      () => Response.json(document),
+    );
+    expect(status).toBe(400);
+    expect(fetched).toEqual([]);
+  });
+
+  it("fetches nothing and refuses localhost when it is off", async () => {
+    const { status, fetched } = await authorize(
+      CLAUDE_CODE,
+      "http://localhost:3118/callback",
+      () => Response.json(document),
+      { clientIdMetadataDocuments: false },
+    );
+    expect(status).toBe(400);
+    expect(fetched).toEqual([]);
+  });
+});

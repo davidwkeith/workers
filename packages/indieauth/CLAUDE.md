@@ -24,6 +24,9 @@ tokens, and audience restriction via RFC 8707 resource indicators.
   exception is the opt-in `bearerTokens` policy (off by default): a token
   request with no `DPoP` header gets an unbound Bearer token (no `cnf`),
   narrowed in scope and lifetime; an invalid proof is never downgraded.
+- **Client ID Metadata Documents are opt-in** (`clientIdMetadataDocuments`). The
+  document at the `client_id` then decides which `redirect_uri` is good, and only
+  it can permit `http://localhost`. Without a document, the same-origin rule stays.
 - **Introspection is opt-in.** The RFC 7662 endpoint (IndieAuth §6.1) is served
   and advertised only when `authorizeIntrospection` is configured, because the
   spec requires it to demand authorization.
